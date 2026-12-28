@@ -24,6 +24,10 @@
       "rangeStrategy": "replace"
     },
     {
+      "matchDepTypes": ["/^pnpm\\.catalog\\./"],
+      "rangeStrategy": "replace"
+    },
+    {
       "matchPackageNames": [
         "typescript",
         "i18next",
@@ -110,12 +114,7 @@
     {
       "groupName": "tier-3 dev tooling",
       "matchPackageNames": [
-        "eslint",
-        "@eslint/js",
-        "typescript-eslint",
-        "eslint-plugin-react-compiler",
-        "eslint-plugin-react-hooks",
-        "eslint-plugin-react-refresh",
+        "oxlint",
         "knip",
         "turbo",
         "typescript",
@@ -144,7 +143,6 @@
         "postcss",
         "autoprefixer",
         "jsdom",
-        "globals",
         "@types/*"
       ]
     },

@@ -186,6 +186,18 @@ const devRule = (cfg.packageRules || []).find(
 assert.ok(devRule, 'no devDependencies rangeStrategy: replace rule — :pinDevDependencies would win');
 console.log('PASS (h) devDependencies use rangeStrategy: replace');
 
+// (h2) pnpm catalog entries get depType `pnpm.catalog.<name>`, which is
+// outside devDependencies; keep the caret convention explicit with a
+// rangeStrategy: replace rule (CAT-01).
+const catalogRule = (cfg.packageRules || []).find(
+  (rule) =>
+    Array.isArray(rule.matchDepTypes) &&
+    rule.matchDepTypes.includes('/^pnpm\\.catalog\\./') &&
+    rule.rangeStrategy === 'replace',
+);
+assert.ok(catalogRule, 'no pnpm.catalog.* rangeStrategy: replace rule — catalog carets could be pinned');
+console.log('PASS (h2) pnpm.catalog.* entries use rangeStrategy: replace');
+
 // (i) the birth window and its timezone.
 assert.ok(Array.isArray(cfg.schedule) && cfg.schedule.includes('* 8-11 * * 1'), 'schedule must include "* 8-11 * * 1"');
 assert.strictEqual(cfg.timezone, 'Europe/Rome', 'timezone must be Europe/Rome');
@@ -240,4 +252,4 @@ assert.ok(
 );
 console.log('PASS (k) workflow contains no PAT-shaped literal');
 
-console.log('\nrenovate-config self-test: 14 passed, 0 failed');
+console.log('\nrenovate-config self-test: 15 passed, 0 failed');

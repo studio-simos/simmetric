@@ -181,6 +181,522 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 
+catalogs:
+  default:
+    '@aws-sdk/client-s3':
+      specifier: 3.1193.0
+      version: 3.1193.0
+    '@aws-sdk/lib-storage':
+      specifier: 3.1193.0
+      version: 3.1193.0
+    '@axe-core/playwright':
+      specifier: ^4.14.1
+      version: 4.14.1
+    '@babel/core':
+      specifier: ^8.1.8
+      version: 8.1.8
+    '@fontsource-variable/geist':
+      specifier: 5.3.1
+      version: 5.3.1
+    '@fontsource-variable/geist-mono':
+      specifier: 5.3.1
+      version: 5.3.1
+    '@fontsource-variable/inter':
+      specifier: ^5.3.2
+      version: 5.3.2
+    '@hookform/resolvers':
+      specifier: ^7.0.22
+      version: 7.0.22
+    '@huggingface/transformers':
+      specifier: ^4.3.2
+      version: 4.3.2
+    '@json2csv/plainjs':
+      specifier: ^7.0.8
+      version: 7.0.8
+    '@lancedb/lancedb':
+      specifier: ^0.42.1
+      version: 0.42.1
+    '@langchain/core':
+      specifier: ^1.5.6
+      version: 1.5.6
+    '@langchain/textsplitters':
+      specifier: ^1.0.2
+      version: 1.0.2
+    '@microsoft/fetch-event-source':
+      specifier: ^2.0.1
+      version: 2.0.1
+    '@modelcontextprotocol/client':
+      specifier: 2.6.0
+      version: 2.6.0
+    '@modelcontextprotocol/node':
+      specifier: 2.1.3
+      version: 2.1.3
+    '@modelcontextprotocol/server':
+      specifier: 2.6.0
+      version: 2.6.0
+    '@mozilla/readability':
+      specifier: ^0.6.0
+      version: 0.6.0
+    '@playwright/test':
+      specifier: ^1.66.1
+      version: 1.66.1
+    '@preact/preset-vite':
+      specifier: ^2.10.6
+      version: 2.10.6
+    '@prisma/adapter-pg':
+      specifier: ^7.10.1
+      version: 7.10.1
+    '@prisma/client':
+      specifier: ^7.10.1
+      version: 7.10.1
+    '@prisma/client-runtime-utils':
+      specifier: ^7.10.1
+      version: 7.10.1
+    '@radix-ui/react-accordion':
+      specifier: ^1.3.6
+      version: 1.3.6
+    '@radix-ui/react-alert-dialog':
+      specifier: ^1.2.6
+      version: 1.2.6
+    '@radix-ui/react-aspect-ratio':
+      specifier: ^1.2.4
+      version: 1.2.4
+    '@radix-ui/react-avatar':
+      specifier: ^1.3.5
+      version: 1.3.5
+    '@radix-ui/react-checkbox':
+      specifier: ^1.4.6
+      version: 1.4.6
+    '@radix-ui/react-collapsible':
+      specifier: ^1.2.6
+      version: 1.2.6
+    '@radix-ui/react-context-menu':
+      specifier: ^2.5.1
+      version: 2.5.1
+    '@radix-ui/react-dialog':
+      specifier: ^1.3.6
+      version: 1.3.6
+    '@radix-ui/react-dropdown-menu':
+      specifier: ^2.3.1
+      version: 2.3.1
+    '@radix-ui/react-hover-card':
+      specifier: ^1.3.1
+      version: 1.3.1
+    '@radix-ui/react-label':
+      specifier: ^2.1.21
+      version: 2.1.21
+    '@radix-ui/react-menubar':
+      specifier: ^1.3.1
+      version: 1.3.1
+    '@radix-ui/react-navigation-menu':
+      specifier: ^1.4.6
+      version: 1.4.6
+    '@radix-ui/react-popover':
+      specifier: ^1.4.1
+      version: 1.4.1
+    '@radix-ui/react-progress':
+      specifier: ^1.2.5
+      version: 1.2.5
+    '@radix-ui/react-radio-group':
+      specifier: ^1.5.6
+      version: 1.5.6
+    '@radix-ui/react-scroll-area':
+      specifier: ^1.4.5
+      version: 1.4.5
+    '@radix-ui/react-select':
+      specifier: ^2.5.1
+      version: 2.5.1
+    '@radix-ui/react-separator':
+      specifier: ^1.2.4
+      version: 1.2.4
+    '@radix-ui/react-slider':
+      specifier: ^1.7.1
+      version: 1.7.1
+    '@radix-ui/react-slot':
+      specifier: ^1.5.4
+      version: 1.5.4
+    '@radix-ui/react-switch':
+      specifier: ^1.4.6
+      version: 1.4.6
+    '@radix-ui/react-tabs':
+      specifier: ^1.2.6
+      version: 1.2.6
+    '@radix-ui/react-toggle':
+      specifier: ^1.2.5
+      version: 1.2.5
+    '@radix-ui/react-toggle-group':
+      specifier: ^1.2.6
+      version: 1.2.6
+    '@radix-ui/react-tooltip':
+      specifier: ^1.5.1
+      version: 1.5.1
+    '@rolldown/plugin-babel':
+      specifier: ^0.3.1
+      version: 0.3.2
+    '@swc/core':
+      specifier: ^1.16.31
+      version: 1.16.31
+    '@swc/jest':
+      specifier: ^0.2.39
+      version: 0.2.39
+    '@tailwindcss/postcss':
+      specifier: ^4.3.5
+      version: 4.3.5
+    '@tailwindcss/vite':
+      specifier: ^4.3.5
+      version: 4.3.5
+    '@tanstack/charts':
+      specifier: 1.5.1
+      version: 1.5.1
+    '@tanstack/devtools-vite':
+      specifier: ^0.8.8
+      version: 0.8.8
+    '@tanstack/react-query':
+      specifier: ^5.108.8
+      version: 5.108.8
+    '@tanstack/react-start':
+      specifier: 1.168.61
+      version: 1.168.61
+    '@tauri-apps/cli':
+      specifier: ^2.12.4
+      version: 2.13.0
+    '@tavily/core':
+      specifier: ^1.1.0
+      version: 1.1.0
+    '@testing-library/dom':
+      specifier: ^10.4.2
+      version: 10.4.2
+    '@testing-library/jest-dom':
+      specifier: ^8.0.0
+      version: 8.0.0
+    '@testing-library/react':
+      specifier: ^16.3.3
+      version: 16.3.3
+    '@types/archiver':
+      specifier: ^8.0.0
+      version: 8.0.0
+    '@types/babel__core':
+      specifier: ^7.20.5
+      version: 7.20.5
+    '@types/cookie-parser':
+      specifier: ^1.4.10
+      version: 1.4.10
+    '@types/cors':
+      specifier: ^2.8.19
+      version: 2.8.19
+    '@types/express':
+      specifier: ^5.0.6
+      version: 5.0.6
+    '@types/jest':
+      specifier: ^30.0.0
+      version: 30.0.0
+    '@types/jsdom':
+      specifier: ^30.0.0
+      version: 30.0.0
+    '@types/jsonwebtoken':
+      specifier: ^9.0.10
+      version: 9.0.10
+    '@types/multer':
+      specifier: ^2.3.0
+      version: 2.3.0
+    '@types/node':
+      specifier: ^26.6.12
+      version: 26.6.12
+    '@types/pg':
+      specifier: ^8.23.1
+      version: 8.23.1
+    '@types/react':
+      specifier: ^19.3.4
+      version: 19.3.4
+    '@types/react-dom':
+      specifier: ^19.3.0
+      version: 19.3.0
+    '@types/supertest':
+      specifier: ^7.2.1
+      version: 7.2.1
+    '@types/swagger-ui-express':
+      specifier: ^4.1.8
+      version: 4.1.8
+    '@types/turndown':
+      specifier: ^5.0.6
+      version: 5.0.6
+    '@types/web-push':
+      specifier: ^3.6.4
+      version: 3.6.4
+    '@types/ws':
+      specifier: ^8.18.2
+      version: 8.18.2
+    '@vitejs/plugin-react':
+      specifier: ^6.3.1
+      version: 6.3.1
+    adm-zip:
+      specifier: 0.6.1
+      version: 0.6.1
+    apache-arrow:
+      specifier: 21.2.0
+      version: 21.2.0
+    archiver:
+      specifier: ^8.0.0
+      version: 8.0.0
+    autoprefixer:
+      specifier: ^10.7.0
+      version: 10.7.1
+    axios:
+      specifier: ^1.22.0
+      version: 1.22.0
+    babel-plugin-react-compiler:
+      specifier: ^1.0.0
+      version: 1.0.0
+    bcryptjs:
+      specifier: ^3.0.3
+      version: 3.0.3
+    chromadb:
+      specifier: ^3.5.0
+      version: 3.5.0
+    class-variance-authority:
+      specifier: ^0.7.1
+      version: 0.7.1
+    clsx:
+      specifier: ^2.1.1
+      version: 2.1.1
+    cmdk:
+      specifier: ^1.1.1
+      version: 1.1.1
+    commander:
+      specifier: ^15.1.0
+      version: 15.1.0
+    cookie-parser:
+      specifier: ^1.4.7
+      version: 1.4.7
+    cors:
+      specifier: ^2.8.6
+      version: 2.8.6
+    dompurify:
+      specifier: ^3.5.1
+      version: 3.5.1
+    dotenv:
+      specifier: ^18.0.10
+      version: 18.0.10
+    embla-carousel-react:
+      specifier: ^8.6.0
+      version: 8.6.0
+    express:
+      specifier: ^5.3.0
+      version: 5.3.0
+    express-rate-limit:
+      specifier: ^8.7.6
+      version: 8.7.6
+    graphology:
+      specifier: 0.26.0
+      version: 0.26.0
+    graphology-communities-louvain:
+      specifier: 2.0.2
+      version: 2.0.2
+    gray-matter:
+      specifier: ^4.0.3
+      version: 4.0.3
+    helmet:
+      specifier: ^9.0.0
+      version: 9.0.0
+    http-proxy-middleware:
+      specifier: 4.2.2
+      version: 4.2.2
+    i18next:
+      specifier: ^26.7.2
+      version: 26.7.2
+    input-otp:
+      specifier: ^1.5.0
+      version: 1.5.0
+    jest:
+      specifier: ^30.5.2
+      version: 30.5.2
+    jsonrepair:
+      specifier: ^3.15.0
+      version: 3.15.0
+    jsonwebtoken:
+      specifier: ^9.0.3
+      version: 9.0.3
+    knip:
+      specifier: ^6.56.2
+      version: 6.56.2
+    license-checker-rseidelsohn:
+      specifier: 5.0.1
+      version: 5.0.1
+    lucide-react:
+      specifier: ^1.94.0
+      version: 1.94.0
+    mammoth:
+      specifier: ^1.13.1
+      version: 1.13.1
+    markdown-it:
+      specifier: ^15.1.0
+      version: 15.1.0
+    multer:
+      specifier: ^2.5.0
+      version: 2.5.0
+    nitro:
+      specifier: 3.0.261103-rc
+      version: 3.0.261103-rc
+    nodemailer:
+      specifier: 10.6.7
+      version: 10.6.7
+    officeparser:
+      specifier: ^8.4.1
+      version: 8.9.0
+    ollama:
+      specifier: ^0.6.4
+      version: 0.6.4
+    otpauth:
+      specifier: 9.6.0
+      version: 9.6.0
+    oxlint:
+      specifier: 1.99.0
+      version: 1.99.0
+    pdf-parse:
+      specifier: ^1.1.1
+      version: 1.1.4
+    pdfjs-dist:
+      specifier: ^6.5.438
+      version: 6.5.438
+    pg:
+      specifier: ^8.23.1
+      version: 8.23.1
+    pg-boss:
+      specifier: ^12.43.0
+      version: 12.43.0
+    pgvector:
+      specifier: ^0.3.1
+      version: 0.3.1
+    postcss:
+      specifier: ^8.5.35
+      version: 8.5.35
+    preact:
+      specifier: ^10.29.8
+      version: 10.29.8
+    prism-react-renderer:
+      specifier: ^2.4.1
+      version: 2.4.1
+    prisma:
+      specifier: ^7.10.1
+      version: 7.10.1
+    puppeteer:
+      specifier: ^26.3.0
+      version: 26.3.0
+    qrcode.react:
+      specifier: 4.2.0
+      version: 4.2.0
+    rate-limit-redis:
+      specifier: ^6.0.2
+      version: 6.0.2
+    react:
+      specifier: 19.3.1
+      version: 19.3.1
+    react-day-picker:
+      specifier: ^10.0.3
+      version: 10.0.3
+    react-dom:
+      specifier: 19.3.1
+      version: 19.3.1
+    react-hook-form:
+      specifier: ^7.93.0
+      version: 7.93.0
+    react-i18next:
+      specifier: ^17.1.13
+      version: 17.1.13
+    react-markdown:
+      specifier: ^10.1.0
+      version: 10.1.0
+    react-resizable-panels:
+      specifier: ^4.27.5
+      version: 4.27.5
+    read-excel-file:
+      specifier: ^9.3.29
+      version: 9.3.29
+    recharts:
+      specifier: ^3.11.0
+      version: 3.11.3
+    redlock:
+      specifier: 5.0.0-beta.2
+      version: 5.0.0-beta.2
+    remark-gfm:
+      specifier: ^4.0.1
+      version: 4.0.1
+    rolldown:
+      specifier: ~1.5.0
+      version: 1.5.1
+    simple-git:
+      specifier: ^4.3.0
+      version: 4.3.0
+    sonner:
+      specifier: ^2.0.8
+      version: 2.0.8
+    stdnum:
+      specifier: ^1.17.4
+      version: 1.17.5
+    supertest:
+      specifier: ^7.3.2
+      version: 7.3.2
+    swagger-jsdoc:
+      specifier: ^6.3.0
+      version: 6.3.0
+    swagger-ui-express:
+      specifier: ^5.0.1
+      version: 5.0.1
+    tailwind-merge:
+      specifier: ^3.7.1
+      version: 3.7.3
+    tailwindcss:
+      specifier: ^4.3.5
+      version: 4.3.5
+    tesseract.js:
+      specifier: ^7.0.0
+      version: 7.0.0
+    tsx:
+      specifier: ^4.23.16
+      version: 4.23.16
+    turbo:
+      specifier: ^2.11.17
+      version: 2.11.17
+    turndown:
+      specifier: ^7.2.5
+      version: 7.2.5
+    tw-animate-css:
+      specifier: ^1.5.0
+      version: 1.5.0
+    typescript:
+      specifier: ^6.0.3
+      version: 6.0.3
+    uuid:
+      specifier: ^14.0.3
+      version: 14.0.3
+    vaul:
+      specifier: ^1.1.2
+      version: 1.1.2
+    vite-plugin-css-injected-by-js:
+      specifier: ^5.0.3
+      version: 5.0.3
+    vitest:
+      specifier: ^5.1.1
+      version: 5.1.2
+    web-push:
+      specifier: ^3.6.7
+      version: 3.6.7
+    winston:
+      specifier: ^3.19.0
+      version: 3.19.0
+    ws:
+      specifier: 8.23.3
+      version: 8.23.3
+    youtube-transcript-plus:
+      specifier: ^2.0.5
+      version: 2.0.5
+    zod:
+      specifier: ^4.6.7
+      version: 4.6.7
+    zustand:
+      specifier: ^5.1.0
+      version: 5.1.0
+
 overrides:
   '@tanstack/react-router': 1.170.46
   '@tanstack/router-plugin': 1.168.48
@@ -228,50 +744,50 @@ importers:
   .:
     dependencies:
       '@prisma/client':
-        specifier: ^7.10.1
+        specifier: 'catalog:'
         version: 7.10.1(prisma@7.10.1(@types/node@26.6.12)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3))(typescript@6.0.3)
       dotenv:
-        specifier: ^18.0.10
+        specifier: 'catalog:'
         version: 18.0.10
       typescript:
-        specifier: ^6.0.3
+        specifier: 'catalog:'
         version: 6.0.3
     devDependencies:
       '@axe-core/playwright':
-        specifier: ^4.14.1
+        specifier: 'catalog:'
         version: 4.14.1(playwright-core@1.66.1)
       '@playwright/test':
-        specifier: ^1.66.1
+        specifier: 'catalog:'
         version: 1.66.1
       '@tauri-apps/cli':
-        specifier: ^2.12.4
+        specifier: 'catalog:'
         version: 2.13.0
       knip:
-        specifier: ^6.56.2
+        specifier: 'catalog:'
         version: 6.56.2
       license-checker-rseidelsohn:
-        specifier: 5.0.1
+        specifier: 'catalog:'
         version: 5.0.1(supports-color@8.1.1)
       oxlint:
-        specifier: 1.99.0
+        specifier: 'catalog:'
         version: 1.99.0
       turbo:
-        specifier: ^2.11.17
+        specifier: 'catalog:'
         version: 2.11.17
 
   packages/collector:
     dependencies:
       '@huggingface/transformers':
-        specifier: ^4.3.2
+        specifier: 'catalog:'
         version: 4.3.2(@types/node@26.6.12)
       '@lancedb/lancedb':
-        specifier: ^0.42.1
+        specifier: 'catalog:'
         version: 0.42.1(@types/node@26.6.12)(apache-arrow@21.2.0)
       '@langchain/core':
-        specifier: ^1.5.6
+        specifier: 'catalog:'
         version: 1.5.6(@opentelemetry/api@1.10.0)(openai@4.29.2)(ws@8.23.1)
       '@langchain/textsplitters':
-        specifier: ^1.0.2
+        specifier: 'catalog:'
         version: 1.0.2(@langchain/core@1.5.6(@opentelemetry/api@1.10.0)(openai@4.29.2)(ws@8.23.1))
       '@simmetric-chat/shared':
         specifier: workspace:*
@@ -280,318 +796,318 @@ importers:
         specifier: ^3.0.12
         version: 3.0.12
       apache-arrow:
-        specifier: 21.2.0
+        specifier: 'catalog:'
         version: 21.2.0
       axios:
-        specifier: ^1.22.0
+        specifier: 'catalog:'
         version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       chromadb:
-        specifier: ^3.5.0
+        specifier: 'catalog:'
         version: 3.5.0
       cors:
-        specifier: ^2.8.6
+        specifier: 'catalog:'
         version: 2.8.6
       express:
-        specifier: ^5.3.0
+        specifier: 'catalog:'
         version: 5.3.0(supports-color@8.1.1)
       mammoth:
-        specifier: ^1.13.1
+        specifier: 'catalog:'
         version: 1.13.1
       multer:
-        specifier: ^2.5.0
+        specifier: 'catalog:'
         version: 2.5.0
       officeparser:
-        specifier: ^8.4.1
+        specifier: 'catalog:'
         version: 8.9.0(puppeteer@26.3.0)(supports-color@8.1.1)
       ollama:
-        specifier: ^0.6.4
+        specifier: 'catalog:'
         version: 0.6.4
       pdf-parse:
-        specifier: ^1.1.1
+        specifier: 'catalog:'
         version: 1.1.4
       pg:
-        specifier: ^8.23.1
+        specifier: 'catalog:'
         version: 8.23.1
       pgvector:
-        specifier: ^0.3.1
+        specifier: 'catalog:'
         version: 0.3.1
       read-excel-file:
-        specifier: ^9.3.29
+        specifier: 'catalog:'
         version: 9.3.29
       winston:
-        specifier: ^3.19.0
+        specifier: 'catalog:'
         version: 3.19.0
       youtube-transcript-plus:
-        specifier: ^2.0.5
+        specifier: 'catalog:'
         version: 2.0.5
       zod:
-        specifier: ^4.6.7
+        specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@swc/core':
-        specifier: ^1.16.31
+        specifier: 'catalog:'
         version: 1.16.31
       '@swc/jest':
-        specifier: ^0.2.39
+        specifier: 'catalog:'
         version: 0.2.39(@swc/core@1.16.31)
       '@types/cors':
-        specifier: ^2.8.19
+        specifier: 'catalog:'
         version: 2.8.19
       '@types/express':
-        specifier: ^5.0.6
+        specifier: 'catalog:'
         version: 5.0.6
       '@types/jest':
-        specifier: ^30.0.0
+        specifier: 'catalog:'
         version: 30.0.0
       '@types/multer':
-        specifier: ^2.3.0
+        specifier: 'catalog:'
         version: 2.3.0
       '@types/pg':
-        specifier: ^8.23.1
+        specifier: 'catalog:'
         version: 8.23.1
       commander:
-        specifier: ^15.1.0
+        specifier: 'catalog:'
         version: 15.1.0
       jest:
-        specifier: ^30.5.2
+        specifier: 'catalog:'
         version: 30.5.2(@types/node@26.6.12)(supports-color@8.1.1)
       tsx:
-        specifier: ^4.23.16
+        specifier: 'catalog:'
         version: 4.23.16
       typescript:
-        specifier: ^6.0.3
+        specifier: 'catalog:'
         version: 6.0.3
 
   packages/frontend:
     dependencies:
       '@fontsource-variable/geist':
-        specifier: 5.3.1
+        specifier: 'catalog:'
         version: 5.3.1
       '@fontsource-variable/geist-mono':
-        specifier: 5.3.1
+        specifier: 'catalog:'
         version: 5.3.1
       '@hookform/resolvers':
-        specifier: ^7.0.22
+        specifier: 'catalog:'
         version: 7.0.22(@standard-schema/spec@1.1.0)(ajv@8.20.0)(react-hook-form@7.93.0(@types/react@19.3.4)(react@19.3.1))(valibot@1.4.2(typescript@6.0.3))(zod@4.6.7)
       '@microsoft/fetch-event-source':
-        specifier: ^2.0.1
+        specifier: 'catalog:'
         version: 2.0.1
       '@radix-ui/react-accordion':
-        specifier: ^1.3.6
+        specifier: 'catalog:'
         version: 1.3.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-alert-dialog':
-        specifier: ^1.2.6
+        specifier: 'catalog:'
         version: 1.2.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-aspect-ratio':
-        specifier: ^1.2.4
+        specifier: 'catalog:'
         version: 1.2.4(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-avatar':
-        specifier: ^1.3.5
+        specifier: 'catalog:'
         version: 1.3.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-checkbox':
-        specifier: ^1.4.6
+        specifier: 'catalog:'
         version: 1.4.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-collapsible':
-        specifier: ^1.2.6
+        specifier: 'catalog:'
         version: 1.2.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-context-menu':
-        specifier: ^2.5.1
+        specifier: 'catalog:'
         version: 2.5.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dialog':
-        specifier: ^1.3.6
+        specifier: 'catalog:'
         version: 1.3.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dropdown-menu':
-        specifier: ^2.3.1
+        specifier: 'catalog:'
         version: 2.3.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-hover-card':
-        specifier: ^1.3.1
+        specifier: 'catalog:'
         version: 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-label':
-        specifier: ^2.1.21
+        specifier: 'catalog:'
         version: 2.1.21(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-menubar':
-        specifier: ^1.3.1
+        specifier: 'catalog:'
         version: 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-navigation-menu':
-        specifier: ^1.4.6
+        specifier: 'catalog:'
         version: 1.4.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-popover':
-        specifier: ^1.4.1
+        specifier: 'catalog:'
         version: 1.4.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-progress':
-        specifier: ^1.2.5
+        specifier: 'catalog:'
         version: 1.2.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-radio-group':
-        specifier: ^1.5.6
+        specifier: 'catalog:'
         version: 1.5.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-scroll-area':
-        specifier: ^1.4.5
+        specifier: 'catalog:'
         version: 1.4.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-select':
-        specifier: ^2.5.1
+        specifier: 'catalog:'
         version: 2.5.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-separator':
-        specifier: ^1.2.4
+        specifier: 'catalog:'
         version: 1.2.4(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-slider':
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-slot':
-        specifier: ^1.5.4
+        specifier: 'catalog:'
         version: 1.5.4(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-switch':
-        specifier: ^1.4.6
+        specifier: 'catalog:'
         version: 1.4.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-tabs':
-        specifier: ^1.2.6
+        specifier: 'catalog:'
         version: 1.2.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-toggle':
-        specifier: ^1.2.5
+        specifier: 'catalog:'
         version: 1.2.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-toggle-group':
-        specifier: ^1.2.6
+        specifier: 'catalog:'
         version: 1.2.6(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-tooltip':
-        specifier: ^1.5.1
+        specifier: 'catalog:'
         version: 1.5.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@simmetric-chat/shared':
         specifier: workspace:*
         version: link:../shared
       '@tailwindcss/vite':
-        specifier: ^4.3.5
+        specifier: 'catalog:'
         version: 4.3.5(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       '@tanstack/charts':
-        specifier: 1.5.1
+        specifier: 'catalog:'
         version: 1.5.1(preact@10.29.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/react-query':
-        specifier: ^5.108.8
+        specifier: 'catalog:'
         version: 5.108.8(@types/react@19.3.4)(react@19.3.1)
       '@tanstack/react-router':
         specifier: 1.170.46
         version: 1.170.46(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/react-start':
-        specifier: 1.168.61
+        specifier: 'catalog:'
         version: 1.168.61(@types/react@19.3.4)(crossws@0.4.17(srvx@1.0.8))(esbuild@0.28.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(rolldown@1.5.1)(supports-color@8.1.1)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       class-variance-authority:
-        specifier: ^0.7.1
+        specifier: 'catalog:'
         version: 0.7.1
       clsx:
-        specifier: ^2.1.1
+        specifier: 'catalog:'
         version: 2.1.1
       cmdk:
-        specifier: ^1.1.1
+        specifier: 'catalog:'
         version: 1.1.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       embla-carousel-react:
-        specifier: ^8.6.0
+        specifier: 'catalog:'
         version: 8.6.0(react@19.3.1)
       i18next:
-        specifier: ^26.7.2
+        specifier: 'catalog:'
         version: 26.7.2(typescript@6.0.3)
       input-otp:
-        specifier: ^1.5.0
+        specifier: 'catalog:'
         version: 1.5.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       lucide-react:
-        specifier: ^1.94.0
+        specifier: 'catalog:'
         version: 1.94.0(@types/react@19.3.4)(react@19.3.1)
       prism-react-renderer:
-        specifier: ^2.4.1
+        specifier: 'catalog:'
         version: 2.4.1(react@19.3.1)
       qrcode.react:
-        specifier: 4.2.0
+        specifier: 'catalog:'
         version: 4.2.0(react@19.3.1)
       react:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-day-picker:
-        specifier: ^10.0.3
+        specifier: 'catalog:'
         version: 10.0.3(@types/react@19.3.4)(react@19.3.1)
       react-dom:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react@19.3.1)
       react-hook-form:
-        specifier: ^7.93.0
+        specifier: 'catalog:'
         version: 7.93.0(@types/react@19.3.4)(react@19.3.1)
       react-i18next:
-        specifier: ^17.1.13
+        specifier: 'catalog:'
         version: 17.1.13(i18next@26.7.2(typescript@6.0.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
       react-markdown:
-        specifier: ^10.1.0
+        specifier: 'catalog:'
         version: 10.1.0(@types/react@19.3.4)(react@19.3.1)(supports-color@8.1.1)
       react-resizable-panels:
-        specifier: ^4.27.5
+        specifier: 'catalog:'
         version: 4.27.5(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       recharts:
-        specifier: ^3.11.0
+        specifier: 'catalog:'
         version: 3.11.3(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1)
       remark-gfm:
-        specifier: ^4.0.1
+        specifier: 'catalog:'
         version: 4.0.1(supports-color@8.1.1)
       sonner:
-        specifier: ^2.0.8
+        specifier: 'catalog:'
         version: 2.0.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tailwind-merge:
-        specifier: ^3.7.1
+        specifier: 'catalog:'
         version: 3.7.3
       tailwindcss:
-        specifier: ^4.3.5
+        specifier: 'catalog:'
         version: 4.3.5
       tw-animate-css:
-        specifier: ^1.5.0
+        specifier: 'catalog:'
         version: 1.5.0
       vaul:
-        specifier: ^1.1.2
+        specifier: 'catalog:'
         version: 1.1.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       zod:
-        specifier: ^4.6.7
+        specifier: 'catalog:'
         version: 4.6.7
       zustand:
-        specifier: ^5.1.0
+        specifier: 'catalog:'
         version: 5.1.0(@types/react@19.3.4)(immer@11.2.14)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
     devDependencies:
       '@babel/core':
-        specifier: ^8.1.8
+        specifier: 'catalog:'
         version: 8.1.8
       '@rolldown/plugin-babel':
-        specifier: ^0.3.1
+        specifier: 'catalog:'
         version: 0.3.2(@babel/core@8.1.8)(@babel/runtime@7.29.16)(rolldown@1.5.1)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       '@tanstack/devtools-vite':
-        specifier: ^0.8.8
+        specifier: 'catalog:'
         version: 0.8.8(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       '@testing-library/dom':
-        specifier: ^10.4.2
+        specifier: 'catalog:'
         version: 10.4.2
       '@testing-library/jest-dom':
-        specifier: ^8.0.0
+        specifier: 'catalog:'
         version: 8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)))
       '@testing-library/react':
-        specifier: ^16.3.3
+        specifier: 'catalog:'
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@types/babel__core':
-        specifier: ^7.20.5
+        specifier: 'catalog:'
         version: 7.20.5
       '@types/node':
-        specifier: ^26.6.12
+        specifier: 'catalog:'
         version: 26.6.12
       '@types/react':
-        specifier: ^19.3.4
+        specifier: 'catalog:'
         version: 19.3.4
       '@types/react-dom':
-        specifier: ^19.3.0
+        specifier: 'catalog:'
         version: 19.3.0(@types/react@19.3.4)
       '@vitejs/plugin-react':
-        specifier: ^6.3.1
+        specifier: 'catalog:'
         version: 6.3.1(@rolldown/plugin-babel@0.3.2(@babel/core@8.1.8)(@babel/runtime@7.29.16)(rolldown@1.5.1)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       babel-plugin-react-compiler:
-        specifier: ^1.0.0
+        specifier: 'catalog:'
         version: 1.0.0
       jsdom:
         specifier: ^31.3.0
         version: 31.3.0(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0)
       nitro:
-        specifier: 3.0.261103-rc
+        specifier: 'catalog:'
         version: 3.0.261103-rc
       rolldown:
-        specifier: ~1.5.0
+        specifier: 'catalog:'
         version: 1.5.1
       typescript:
         specifier: ~6.0.3
@@ -600,91 +1116,91 @@ importers:
         specifier: 8.4.4
         version: 8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)
       vitest:
-        specifier: ^5.1.1
+        specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
 
   packages/server:
     dependencies:
       '@aws-sdk/client-s3':
-        specifier: 3.1193.0
+        specifier: 'catalog:'
         version: 3.1193.0
       '@aws-sdk/lib-storage':
-        specifier: 3.1193.0
+        specifier: 'catalog:'
         version: 3.1193.0
       '@json2csv/plainjs':
-        specifier: ^7.0.8
+        specifier: 'catalog:'
         version: 7.0.8
       '@modelcontextprotocol/client':
-        specifier: 2.6.0
+        specifier: 'catalog:'
         version: 2.6.0
       '@modelcontextprotocol/node':
-        specifier: 2.1.3
+        specifier: 'catalog:'
         version: 2.1.3(@modelcontextprotocol/server@2.6.0)
       '@modelcontextprotocol/server':
-        specifier: 2.6.0
+        specifier: 'catalog:'
         version: 2.6.0
       '@mozilla/readability':
-        specifier: ^0.6.0
+        specifier: 'catalog:'
         version: 0.6.0
       '@prisma/adapter-pg':
-        specifier: ^7.10.1
+        specifier: 'catalog:'
         version: 7.10.1
       '@prisma/client':
-        specifier: ^7.10.1
+        specifier: 'catalog:'
         version: 7.10.1(prisma@7.10.1(@types/node@26.6.12)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3))(typescript@6.0.3)
       '@prisma/client-runtime-utils':
-        specifier: ^7.10.1
+        specifier: 'catalog:'
         version: 7.10.1
       '@simmetric-chat/shared':
         specifier: workspace:*
         version: link:../shared
       '@tavily/core':
-        specifier: ^1.1.0
+        specifier: 'catalog:'
         version: 1.1.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(zod@4.6.7)
       '@zilliz/milvus2-sdk-node':
         specifier: ^2.6.17
         version: 2.6.17
       adm-zip:
-        specifier: 0.6.1
+        specifier: 'catalog:'
         version: 0.6.1
       archiver:
-        specifier: ^8.0.0
+        specifier: 'catalog:'
         version: 8.0.0(bare-buffer@3.7.4)
       axios:
-        specifier: ^1.22.0
+        specifier: 'catalog:'
         version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       bcryptjs:
-        specifier: ^3.0.3
+        specifier: 'catalog:'
         version: 3.0.3
       cookie-parser:
-        specifier: ^1.4.7
+        specifier: 'catalog:'
         version: 1.4.7
       cors:
-        specifier: ^2.8.6
+        specifier: 'catalog:'
         version: 2.8.6
       dompurify:
-        specifier: ^3.5.1
+        specifier: 'catalog:'
         version: 3.5.1
       dotenv:
-        specifier: ^18.0.10
+        specifier: 'catalog:'
         version: 18.0.10
       express:
-        specifier: ^5.3.0
+        specifier: 'catalog:'
         version: 5.3.0(supports-color@8.1.1)
       express-rate-limit:
-        specifier: ^8.7.6
+        specifier: 'catalog:'
         version: 8.7.6(express@5.3.0(supports-color@8.1.1))(supports-color@8.1.1)
       graphology:
-        specifier: 0.26.0
+        specifier: 'catalog:'
         version: 0.26.0
       graphology-communities-louvain:
-        specifier: 2.0.2
+        specifier: 'catalog:'
         version: 2.0.2
       gray-matter:
-        specifier: ^4.0.3
+        specifier: 'catalog:'
         version: 4.0.3
       helmet:
-        specifier: ^9.0.0
+        specifier: 'catalog:'
         version: 9.0.0
       ioredis:
         specifier: ^5.11.1
@@ -693,177 +1209,177 @@ importers:
         specifier: ^29.1.1
         version: 29.1.1(@noble/hashes@1.8.0)
       jsonrepair:
-        specifier: ^3.15.0
+        specifier: 'catalog:'
         version: 3.15.0
       jsonwebtoken:
-        specifier: ^9.0.3
+        specifier: 'catalog:'
         version: 9.0.3
       markdown-it:
-        specifier: ^15.1.0
+        specifier: 'catalog:'
         version: 15.1.0
       multer:
-        specifier: ^2.5.0
+        specifier: 'catalog:'
         version: 2.5.0
       nodemailer:
-        specifier: 10.6.7
+        specifier: 'catalog:'
         version: 10.6.7
       ollama:
-        specifier: ^0.6.4
+        specifier: 'catalog:'
         version: 0.6.4
       otpauth:
-        specifier: 9.6.0
+        specifier: 'catalog:'
         version: 9.6.0
       pdfjs-dist:
-        specifier: ^6.5.438
+        specifier: 'catalog:'
         version: 6.5.438
       pg:
-        specifier: ^8.23.1
+        specifier: 'catalog:'
         version: 8.23.1
       pg-boss:
-        specifier: ^12.43.0
+        specifier: 'catalog:'
         version: 12.43.0(@opentelemetry/api@1.10.0)
       prisma:
-        specifier: ^7.10.1
+        specifier: 'catalog:'
         version: 7.10.1(@types/node@26.6.12)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
       puppeteer:
-        specifier: ^26.3.0
+        specifier: 'catalog:'
         version: 26.3.0
       rate-limit-redis:
-        specifier: ^6.0.2
+        specifier: 'catalog:'
         version: 6.0.2(express-rate-limit@8.7.6(express@5.3.0(supports-color@8.1.1))(supports-color@8.1.1))
       redlock:
-        specifier: 5.0.0-beta.2
+        specifier: 'catalog:'
         version: 5.0.0-beta.2
       sharp:
         specifier: 0.35.6
         version: 0.35.6(@types/node@26.6.12)
       simple-git:
-        specifier: ^4.3.0
+        specifier: 'catalog:'
         version: 4.3.0(supports-color@8.1.1)
       stdnum:
-        specifier: ^1.17.4
+        specifier: 'catalog:'
         version: 1.17.5
       swagger-jsdoc:
-        specifier: ^6.3.0
+        specifier: 'catalog:'
         version: 6.3.0
       swagger-ui-express:
-        specifier: ^5.0.1
+        specifier: 'catalog:'
         version: 5.0.1(express@5.3.0(supports-color@8.1.1))
       tesseract.js:
-        specifier: ^7.0.0
+        specifier: 'catalog:'
         version: 7.0.0
       tsx:
-        specifier: ^4.23.16
+        specifier: 'catalog:'
         version: 4.23.16
       turndown:
-        specifier: ^7.2.5
+        specifier: 'catalog:'
         version: 7.2.5
       undici:
         specifier: ^7.30.2
         version: 7.30.2
       uuid:
-        specifier: ^14.0.3
+        specifier: 'catalog:'
         version: 14.0.3
       web-push:
-        specifier: ^3.6.7
+        specifier: 'catalog:'
         version: 3.6.7(supports-color@8.1.1)
       winston:
-        specifier: ^3.19.0
+        specifier: 'catalog:'
         version: 3.19.0
       ws:
-        specifier: 8.23.3
+        specifier: 'catalog:'
         version: 8.23.3
       zod:
-        specifier: ^4.6.7
+        specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@swc/core':
-        specifier: ^1.16.31
+        specifier: 'catalog:'
         version: 1.16.31
       '@swc/jest':
-        specifier: ^0.2.39
+        specifier: 'catalog:'
         version: 0.2.39(@swc/core@1.16.31)
       '@types/archiver':
-        specifier: ^8.0.0
+        specifier: 'catalog:'
         version: 8.0.0
       '@types/cookie-parser':
-        specifier: ^1.4.10
+        specifier: 'catalog:'
         version: 1.4.10(@types/express@5.0.6)
       '@types/cors':
-        specifier: ^2.8.19
+        specifier: 'catalog:'
         version: 2.8.19
       '@types/express':
-        specifier: ^5.0.6
+        specifier: 'catalog:'
         version: 5.0.6
       '@types/jest':
-        specifier: ^30.0.0
+        specifier: 'catalog:'
         version: 30.0.0
       '@types/jsdom':
-        specifier: ^30.0.0
+        specifier: 'catalog:'
         version: 30.0.0
       '@types/jsonwebtoken':
-        specifier: ^9.0.10
+        specifier: 'catalog:'
         version: 9.0.10
       '@types/multer':
-        specifier: ^2.3.0
+        specifier: 'catalog:'
         version: 2.3.0
       '@types/pg':
-        specifier: ^8.23.1
+        specifier: 'catalog:'
         version: 8.23.1
       '@types/supertest':
-        specifier: ^7.2.1
+        specifier: 'catalog:'
         version: 7.2.1
       '@types/swagger-ui-express':
-        specifier: ^4.1.8
+        specifier: 'catalog:'
         version: 4.1.8
       '@types/turndown':
-        specifier: ^5.0.6
+        specifier: 'catalog:'
         version: 5.0.6
       '@types/web-push':
-        specifier: ^3.6.4
+        specifier: 'catalog:'
         version: 3.6.4
       '@types/ws':
-        specifier: ^8.18.2
+        specifier: 'catalog:'
         version: 8.18.2
       commander:
-        specifier: ^15.1.0
+        specifier: 'catalog:'
         version: 15.1.0
       http-proxy-middleware:
-        specifier: 4.2.2
+        specifier: 'catalog:'
         version: 4.2.2(supports-color@8.1.1)
       jest:
-        specifier: ^30.5.2
+        specifier: 'catalog:'
         version: 30.5.2(@types/node@26.6.12)(supports-color@8.1.1)
       supertest:
-        specifier: ^7.3.2
+        specifier: 'catalog:'
         version: 7.3.2(supports-color@8.1.1)
       typescript:
-        specifier: ^6.0.3
+        specifier: 'catalog:'
         version: 6.0.3
 
   packages/shared:
     dependencies:
       zod:
-        specifier: ^4.6.7
+        specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@swc/core':
-        specifier: ^1.16.31
+        specifier: 'catalog:'
         version: 1.16.31
       '@swc/jest':
-        specifier: ^0.2.39
+        specifier: 'catalog:'
         version: 0.2.39(@swc/core@1.16.31)
       '@types/jest':
-        specifier: ^30.0.0
+        specifier: 'catalog:'
         version: 30.0.0
       '@types/node':
-        specifier: ^26.6.12
+        specifier: 'catalog:'
         version: 26.6.12
       jest:
-        specifier: ^30.5.2
+        specifier: 'catalog:'
         version: 30.5.2(@types/node@26.6.12)(supports-color@8.1.1)
       typescript:
-        specifier: ^6.0.3
+        specifier: 'catalog:'
         version: 6.0.3
 
   packages/wasm-core: {}
@@ -873,107 +1389,107 @@ importers:
   packages/widget:
     dependencies:
       '@fontsource-variable/inter':
-        specifier: ^5.3.2
+        specifier: 'catalog:'
         version: 5.3.2
       '@microsoft/fetch-event-source':
-        specifier: ^2.0.1
+        specifier: 'catalog:'
         version: 2.0.1
       '@simmetric-chat/shared':
         specifier: workspace:*
         version: link:../shared
       axios:
-        specifier: ^1.22.0
+        specifier: 'catalog:'
         version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       cors:
-        specifier: ^2.8.6
+        specifier: 'catalog:'
         version: 2.8.6
       dompurify:
-        specifier: ^3.5.1
+        specifier: 'catalog:'
         version: 3.5.1
       express:
-        specifier: ^5.3.0
+        specifier: 'catalog:'
         version: 5.3.0(supports-color@8.1.1)
       express-rate-limit:
-        specifier: ^8.7.6
+        specifier: 'catalog:'
         version: 8.7.6(express@5.3.0(supports-color@8.1.1))(supports-color@8.1.1)
       helmet:
-        specifier: ^9.0.0
+        specifier: 'catalog:'
         version: 9.0.0
       i18next:
-        specifier: ^26.5.12
+        specifier: 'catalog:'
         version: 26.7.2(typescript@6.0.3)
       ioredis:
         specifier: ^6.2.0
         version: 6.2.0(supports-color@8.1.1)
       markdown-it:
-        specifier: ^15.1.0
+        specifier: 'catalog:'
         version: 15.1.0
       preact:
-        specifier: ^10.29.8
+        specifier: 'catalog:'
         version: 10.29.8
       rate-limit-redis:
-        specifier: ^6.0.2
+        specifier: 'catalog:'
         version: 6.0.2(express-rate-limit@8.7.6(express@5.3.0(supports-color@8.1.1))(supports-color@8.1.1))
       tw-animate-css:
-        specifier: ^1.5.0
+        specifier: 'catalog:'
         version: 1.5.0
       winston:
-        specifier: ^3.19.0
+        specifier: 'catalog:'
         version: 3.19.0
       zod:
-        specifier: ^4.6.7
+        specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@preact/preset-vite':
-        specifier: ^2.10.6
+        specifier: 'catalog:'
         version: 2.10.6(@babel/core@7.29.16(supports-color@8.1.1))(preact@10.29.8)(supports-color@8.1.1)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       '@swc/core':
-        specifier: ^1.16.31
+        specifier: 'catalog:'
         version: 1.16.31
       '@swc/jest':
-        specifier: ^0.2.39
+        specifier: 'catalog:'
         version: 0.2.39(@swc/core@1.16.31)
       '@tailwindcss/postcss':
-        specifier: ^4.3.5
+        specifier: 'catalog:'
         version: 4.3.5
       '@types/cors':
-        specifier: ^2.8.19
+        specifier: 'catalog:'
         version: 2.8.19
       '@types/express':
-        specifier: ^5.0.6
+        specifier: 'catalog:'
         version: 5.0.6
       '@types/jest':
-        specifier: ^30.0.0
+        specifier: 'catalog:'
         version: 30.0.0
       '@types/supertest':
-        specifier: ^7.2.1
+        specifier: 'catalog:'
         version: 7.2.1
       autoprefixer:
-        specifier: ^10.7.0
+        specifier: 'catalog:'
         version: 10.7.1(postcss@8.5.35)
       jest:
-        specifier: ^30.5.2
+        specifier: 'catalog:'
         version: 30.5.2(@types/node@26.6.12)(supports-color@8.1.1)
       postcss:
-        specifier: ^8.5.35
+        specifier: 'catalog:'
         version: 8.5.35
       supertest:
-        specifier: ^7.3.2
+        specifier: 'catalog:'
         version: 7.3.2(supports-color@8.1.1)
       tailwindcss:
-        specifier: ^4.3.5
+        specifier: 'catalog:'
         version: 4.3.5
       tsx:
-        specifier: ^4.23.16
+        specifier: 'catalog:'
         version: 4.23.16
       typescript:
-        specifier: ^6.0.3
+        specifier: 'catalog:'
         version: 6.0.3
       vite:
         specifier: ^8.4.4
         version: 8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)
       vite-plugin-css-injected-by-js:
-        specifier: ^5.0.3
+        specifier: 'catalog:'
         version: 5.0.3(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
 
 packages:
