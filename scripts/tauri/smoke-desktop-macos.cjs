@@ -56,7 +56,8 @@ const PGVECTOR_VERSION = '0.8.7';
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 const ORPHAN_TIMEOUT_MS = 15_000;
 const DEFAULT_TIMEOUT_SECONDS = 300;
-const MAX_SOCKET_DIR_LENGTH = 100;
+// macOS `sun_path` is 104 bytes including the NUL terminator.
+const UNIX_SOCKET_PATH_MAX_BYTES = 103;
 const PROCESS_NAMES = ['simmetric-node', 'postgres'];
 const GUI_VERIFICATION = 'manual-uat';
 
@@ -213,14 +214,26 @@ function initdbArgs({ pgdata, shareDir, pwfile }) {
   ];
 }
 
+/**
+ * Maximum length of a Unix socket directory for `port`: PostgreSQL creates
+ * `<socketDir>/.s.PGSQL.<port>`, and the whole path must fit macOS `sun_path`
+ * (104 bytes including the NUL terminator -> 103 usable bytes).
+ */
+function maxSocketDirLength(port) {
+  const socketFile = `/.s.PGSQL.${String(port)}`;
+  return UNIX_SOCKET_PATH_MAX_BYTES - socketFile.length;
+}
+
 /** `pg_ctl start` argv; the Unix socket directory must fit the sun_path limit. */
 function pgCtlStartArgs({ pgdata, port, logFile, socketDir }) {
   if (typeof socketDir !== 'string' || socketDir.trim() === '') {
     throw new Error('pgCtlStartArgs requires a non-empty socketDir');
   }
-  if (socketDir.length > MAX_SOCKET_DIR_LENGTH) {
+  const socketDirBytes = Buffer.byteLength(socketDir, 'utf8');
+  const maxLength = maxSocketDirLength(port);
+  if (socketDirBytes > maxLength) {
     throw new Error(
-      `socket directory path is too long for a Unix socket (${socketDir.length} > ${MAX_SOCKET_DIR_LENGTH}): ${socketDir}`,
+      `socket directory path is too long for a Unix socket (${socketDirBytes} > ${maxLength}): ${socketDir}`,
     );
   }
   return [
@@ -1211,13 +1224,21 @@ function selfTest() {
       `start options wrong: ${options}`,
     );
     assert(start[start.length - 1] === 'start', 'start subcommand missing');
+    assert(maxSocketDirLength(54321) === 88, 'a 5-digit port must leave 88 directory bytes');
+    assert(maxSocketDirLength(5432) === 89, 'a 4-digit port must leave 89 directory bytes');
+    const maxDir = maxSocketDirLength(5555);
+    const atLimit = `/${'a'.repeat(maxDir - 1)}`;
+    assert(
+      pgCtlStartArgs({ pgdata: 'D', port: 5555, logFile: 'L', socketDir: atLimit }).length > 0,
+      'socket dir at the sun_path limit must be accepted',
+    );
     assertThrows(
       () =>
         pgCtlStartArgs({
           pgdata: 'D',
           port: 5555,
           logFile: 'L',
-          socketDir: `/${'a'.repeat(101)}`,
+          socketDir: `${atLimit}a`,
         }),
       /too long/,
       'overlong socket dir accepted',
@@ -1281,6 +1302,7 @@ module.exports = {
   dmgAttachArgs,
   dmgDetachArgs,
   initdbArgs,
+  maxSocketDirLength,
   pgCtlStartArgs,
   pgCtlStopArgs,
   psqlArgs,

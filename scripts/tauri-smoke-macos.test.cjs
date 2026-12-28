@@ -252,13 +252,34 @@ try {
     assert.ok(options.includes('listen_addresses=127.0.0.1'), 'start must listen on loopback');
     assert.ok(options.includes('-p 5555'), 'start must pass the port');
     assert.strictEqual(start[start.length - 1], 'start', 'start subcommand missing');
+    assert.strictEqual(
+      harness.maxSocketDirLength(54321),
+      88,
+      'the guard must leave room for /.s.PGSQL.<5-digit port> inside 103 bytes',
+    );
+    assert.strictEqual(
+      harness.maxSocketDirLength(5432),
+      89,
+      'the guard must leave room for /.s.PGSQL.<4-digit port> inside 103 bytes',
+    );
+    const maxDir = harness.maxSocketDirLength(5555);
+    const atLimit = `/${'a'.repeat(maxDir - 1)}`;
+    assert.ok(
+      harness.pgCtlStartArgs({
+        pgdata: 'D',
+        port: 5555,
+        logFile: 'L',
+        socketDir: atLimit,
+      }).length > 0,
+      'a socket directory at the sun_path limit must be accepted',
+    );
     assert.throws(
       () =>
         harness.pgCtlStartArgs({
           pgdata: 'D',
           port: 5555,
           logFile: 'L',
-          socketDir: `/${'a'.repeat(101)}`,
+          socketDir: `${atLimit}a`,
         }),
       /too long/,
       'overlong socket directory must fail closed',
@@ -408,6 +429,7 @@ try {
       'dmgAttachArgs',
       'dmgDetachArgs',
       'initdbArgs',
+      'maxSocketDirLength',
       'pgCtlStartArgs',
       'pgCtlStopArgs',
       'psqlArgs',
