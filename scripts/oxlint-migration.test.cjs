@@ -25,6 +25,7 @@
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { extractCatalogRanges } = require('./check-doc-facts.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -79,19 +80,8 @@ function specFor(pkg, name) {
 }
 
 function parseCatalog() {
-  const lines = read('pnpm-workspace.yaml').split('\n');
-  const start = lines.findIndex((line) => /^catalog:\s*$/.test(line));
-  assert.notStrictEqual(start, -1, 'pnpm-workspace.yaml has no top-level catalog: block');
-  const catalog = {};
-  for (let i = start + 1; i < lines.length; i += 1) {
-    const raw = lines[i];
-    if (/^\S/.test(raw)) break;
-    const line = raw.replace(/\s+#.*$/, '');
-    const match = line.match(/^\s{2}("[^"]+"|[^:]+):\s*(\S+)\s*$/);
-    if (match) {
-      catalog[match[1].replace(/^"|"$/g, '')] = match[2].replace(/^"|"$/g, '');
-    }
-  }
+  const catalog = extractCatalogRanges(read('pnpm-workspace.yaml'));
+  assert.ok(Object.keys(catalog).length > 0, 'pnpm-workspace.yaml has no top-level catalog: block');
   return catalog;
 }
 
