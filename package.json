@@ -58,17 +58,12 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
-    "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.12.4",
-    "eslint": "^10.17.0",
-    "eslint-plugin-react-compiler": "19.1.0-rc.2",
-    "eslint-plugin-react-hooks": "^7.1.1",
     "knip": "^6.56.2",
     "license-checker-rseidelsohn": "5.0.1",
     "oxlint": "1.99.0",
-    "turbo": "^2.11.17",
-    "typescript-eslint": "^8.76.0"
+    "turbo": "^2.11.17"
   },
   "packageManager": "pnpm@12.30.1",
   "engines": {
