@@ -992,7 +992,7 @@ export function ChatView({
             skillsLoading={skillsQuery.isLoading}
             skillsError={skillsQuery.isError}
             onRetrySkills={() => void skillsQuery.refetch()}
-            sendBlocked={selectedModel === null || !isOnline}
+            sendBlocked={selectedModel === null || !isOnline || workspaceId === null}
             imageWorkspaceId={workspaceId}
             imageChatId={threadId ?? null}
             imageDisabled={!isOnline}

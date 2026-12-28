@@ -436,7 +436,9 @@ describe("ChatView", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
 
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Bozza" } });
-    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    const sendButton = screen.getByRole("button", { name: i18n.t("chat.send") });
+    expect((sendButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(sendButton);
     await act(async () => {
       await Promise.resolve();
     });
