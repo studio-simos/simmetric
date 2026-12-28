@@ -18,7 +18,7 @@
  * Modules are resolved from `packages/server/node_modules` via `createRequire`
  * because pnpm strict isolation does NOT hoist `@prisma/client`,
  * `@prisma/adapter-pg`, or `pg` into the root `node_modules`. The root worktree
- * node_modules only contains dev tools (Playwright, ts-jest, etc.).
+ * node_modules only contains dev tools (Playwright, etc.).
  *
  * Security (T-66-DB-LEAK mitigation): this helper MUST NOT log DATABASE_URL.
  * The connection string stays in the gitignored root `.env`.

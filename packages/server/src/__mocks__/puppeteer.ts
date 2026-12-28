@@ -6,7 +6,7 @@
 // Manual CommonJS mock for puppeteer.
 //
 // puppeteer@25 ships as pure ESM (`export * from 'puppeteer-core'`), which throws
-// `SyntaxError: Unexpected token 'export'` under the server's CommonJS ts-jest
+// `SyntaxError: Unexpected token 'export'` under the server's CommonJS Jest/@swc/jest
 // environment because it is not in transformIgnorePatterns. archiveExportService.ts
 // imports it statically (`import puppeteer from "puppeteer"`), so every suite that
 // transitively loads that service (all archive suites) fails to load. This stub

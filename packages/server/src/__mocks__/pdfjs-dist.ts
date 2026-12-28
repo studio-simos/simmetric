@@ -7,7 +7,7 @@
 //
 // The real `pdfjs-dist/legacy/build/pdf.mjs` is pure ESM and uses `import.meta`,
 // which throws `Cannot use 'import.meta' outside a module` under the server's
-// CommonJS ts-jest environment. ragOcrService.ts and ocr/ocrPipeline.ts import it
+// CommonJS Jest/@swc/jest environment. ragOcrService.ts and ocr/ocrPipeline.ts import it
 // statically, so every Jest suite fails to load. This stub satisfies exactly the
 // surface those modules touch (getDocument + GlobalWorkerOptions) and never imports
 // the real package, so suites can load. No test exercises OCR end-to-end.

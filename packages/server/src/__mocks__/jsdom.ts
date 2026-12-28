@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-// Mock for jsdom (ESM-only, incompatible with server's CJS ts-jest environment)
+// Mock for jsdom (ESM-only, incompatible with server's CJS Jest/@swc/jest environment)
 module.exports = {
   JSDOM: jest.fn(),
 };

@@ -73,7 +73,7 @@ describe("useWidgetChat message persistence — D-05 throttle (WID-03)", () => {
   // postStorageToLoader calls window.parent.postMessage. The node test env has
   // no window, so we install a minimal mock before each test and tear it down
   // after. We avoid switching the whole file to jsdom because importing the
-  // Preact hook (preact/hooks ESM) breaks under the widget's ts-jest transform
+  // Preact hook (preact/hooks ESM) breaks under the widget's @swc/jest transform
   // config — the pure-helper approach keeps both the existing dedup tests and
   // these D-05 tests in the same node environment with zero new deps (T-65-SC).
   let postMessageMock: jest.Mock;

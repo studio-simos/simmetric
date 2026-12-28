@@ -23,7 +23,7 @@ import * as path from "path";
 
 // The check script is a .cjs (runs under plain Node in `pnpm start` before any
 // build, mirroring fix-prisma-pnpm.cjs). `require()` of a .cjs file works under
-// ts-jest; the destructured function is `any` so no type directive is needed.
+// Jest/@swc/jest; the destructured function is `any` so no type directive is needed.
 const { findStaleFiles } = require("../../scripts/check-build-freshness.cjs") as {
   findStaleFiles: (srcDir: string, distDir: string) => string[];
 };
