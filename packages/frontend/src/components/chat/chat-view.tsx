@@ -798,13 +798,15 @@ export function ChatView({
     }
   };
 
+  // PWA-03 / DESK no-workspace guard: every send path (composer, Welcome
+  // picks) is gated on connectivity, a usable model and an active workspace,
+  // not just the composer's disabled state.
+  const sendBlocked = selectedModel === null || !isOnline || workspaceId === null;
   const handleSend = (
     text: string,
     skillCall?: { slug: string; params: Record<string, string> },
   ) => {
-    // PWA-03: every send path (composer, welcome picks) is gated on
-    // connectivity, not just the composer's disabled state.
-    if (!isOnline) return;
+    if (sendBlocked) return;
     const createdAt = new Date().toISOString();
     setPendingCreatedAt(createdAt);
     if (threadId === undefined) {
@@ -902,7 +904,7 @@ export function ChatView({
             </button>
           </div>
         ) : displayMessages.length === 0 ? (
-          <Welcome onPick={handleSend} />
+          <Welcome {...(sendBlocked ? {} : { onPick: handleSend })} />
         ) : (
           <>
             {messagesQuery.hasNextPage ? (
@@ -992,7 +994,7 @@ export function ChatView({
             skillsLoading={skillsQuery.isLoading}
             skillsError={skillsQuery.isError}
             onRetrySkills={() => void skillsQuery.refetch()}
-            sendBlocked={selectedModel === null || !isOnline || workspaceId === null}
+            sendBlocked={sendBlocked}
             imageWorkspaceId={workspaceId}
             imageChatId={threadId ?? null}
             imageDisabled={!isOnline}

@@ -448,6 +448,36 @@ describe("ChatView", () => {
     ).toBe(false);
   });
 
+  it("blocks Welcome suggestions on a new chat without a workspace and creates no phantom message", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      if (url.endsWith("/workspaces")) {
+        return Promise.resolve(response([]));
+      }
+      return Promise.resolve(response({}));
+    });
+
+    renderView(null);
+
+    const suggestion = await screen.findByRole("button", {
+      name: new RegExp(i18n.t("chat.welcome.email.title").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    });
+    expect((suggestion as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(suggestion);
+    await flushQueries();
+
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).includes("/chat/stream")),
+    ).toBe(false);
+    expect(fetchEventSource).not.toHaveBeenCalled();
+    expect(screen.queryByText(i18n.t("chat.welcome.email.prompt"))).toBeNull();
+    expect(await screen.findByText(i18n.t("chat.noWorkspaceBanner.title"))).toBeTruthy();
+  });
+
   it("does not show the no-workspace banner while the workspace list is loading", async () => {
     let resolveWorkspaces!: (value: Response) => void;
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
