@@ -31,7 +31,8 @@
  *   5. `engines.node` in package.json ↔ every "Node N" / "Node.js >= N" /
  *      `engines.node >= N` claim in the docs;
  *   6. `packageManager` in package.json ↔ every "pnpm x.y.z" claim;
- *   7. the exact MCP pins in packages/server/package.json ↔ the claims in the
+ *   7. the exact MCP pins in packages/server/package.json directly or through
+ *      its `catalog:` entries in pnpm-workspace.yaml ↔ the claims in the
  *      server README and the codebase maps (phase 254, D-12).
  *
  * Zero dependencies. Runs in CI without install.
@@ -238,15 +239,74 @@ function checkPnpmFact(pkgSource, docMap) {
   return failures;
 }
 
-/** Exact MCP pins from packages/server/package.json dependencies, or null. */
-function extractMcpPins(serverPkgSource) {
+/**
+ * Parse the top-level `catalog:` block in pnpm-workspace.yaml.
+ *
+ * Line-based on purpose (zero dependencies): two-space-indented `name: range`
+ * lines until the next non-indented top-level key. Blank and `#` comment lines
+ * are skipped; optional matching single/double quotes are stripped from keys
+ * and values. Returns a name -> range object (empty when the block is absent).
+ */
+function extractCatalogRanges(yamlSource) {
+  const lines = yamlSource.split('\n');
+  const start = lines.findIndex((line) => /^catalog:\s*$/.test(line));
+  if (start === -1) return {};
+  const catalog = {};
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    if (/^\S/.test(line)) break;
+    const match = line.match(/^\s+("[^"]+"|'[^']+'|[^:]+?)\s*:\s*(.*?)\s*$/);
+    if (!match) continue;
+    const unquote = (token) => {
+      if (
+        (token.startsWith('"') && token.endsWith('"')) ||
+        (token.startsWith("'") && token.endsWith("'"))
+      ) {
+        return token.slice(1, -1);
+      }
+      return token;
+    };
+    const key = unquote(match[1]);
+    const value = unquote(match[2]);
+    if (key && value) catalog[key] = value;
+  }
+  return catalog;
+}
+
+const MCP_EXACT_PIN_RE = /^\d+\.\d+\.\d+$/;
+
+/**
+ * Exact MCP pins from packages/server/package.json dependencies, or null.
+ *
+ * A literal exact `X.Y.Z` pin is accepted as-is. A `catalog:` specifier is
+ * resolved through the parsed default catalog (pnpm-workspace.yaml). A named
+ * catalog specifier, a missing catalog entry or a non-exact catalog value is
+ * unextractable and returns null — never a silent pass.
+ */
+function extractMcpPins(serverPkgSource, catalog) {
   try {
     const pkg = JSON.parse(serverPkgSource);
     const deps = (pkg && pkg.dependencies) || {};
     const pins = {};
     for (const name of MCP_PACKAGES) {
-      const value = deps['@modelcontextprotocol/' + name];
-      if (typeof value !== 'string' || !/^\d+\.\d+\.\d+$/.test(value)) return null;
+      const key = '@modelcontextprotocol/' + name;
+      let value = deps[key];
+      if (typeof value !== 'string') return null;
+      if (value === 'catalog:') {
+        if (
+          !catalog ||
+          typeof catalog !== 'object' ||
+          !Object.prototype.hasOwnProperty.call(catalog, key)
+        ) {
+          return null;
+        }
+        value = catalog[key];
+      } else if (value.startsWith('catalog:')) {
+        // Named catalog specifiers (`catalog:<name>`) are outside the gate.
+        return null;
+      }
+      if (typeof value !== 'string' || !MCP_EXACT_PIN_RE.test(value)) return null;
       pins[name] = value;
     }
     return pins;
@@ -271,9 +331,9 @@ function extractMcpPins(serverPkgSource) {
  * read as a claim. A line that names a package in one of those shapes but
  * carries no parseable version is a failure, not a missing pin.
  */
-function checkMcpPins(serverPkgSource, docMap) {
+function checkMcpPins(serverPkgSource, docMap, catalog) {
   const failures = [];
-  const pins = extractMcpPins(serverPkgSource);
+  const pins = extractMcpPins(serverPkgSource, catalog);
   if (!pins) {
     failures.push(
       'packages/server/package.json: could not extract the exact @modelcontextprotocol/{client,node,server} pins'
@@ -408,7 +468,8 @@ function main() {
   const rootPkgSource = read('package.json');
   failures.push(...checkNodeFact(rootPkgSource, readDocMap(NODE_DOCS)));
   failures.push(...checkPnpmFact(rootPkgSource, readDocMap(PNPM_DOCS)));
-  failures.push(...checkMcpPins(read('packages/server/package.json'), readDocMap(MCP_DOCS)));
+  const catalog = extractCatalogRanges(read('pnpm-workspace.yaml'));
+  failures.push(...checkMcpPins(read('packages/server/package.json'), readDocMap(MCP_DOCS), catalog));
 
   if (failures.length) {
     console.error(`✗ doc-facts gate — ${failures.length} drifted claim(s):`);
@@ -433,6 +494,7 @@ module.exports = {
   checkNodeFact,
   extractPnpmVersion,
   checkPnpmFact,
+  extractCatalogRanges,
   extractMcpPins,
   checkMcpPins,
   readDocMap,

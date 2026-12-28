@@ -23,7 +23,9 @@
  * (k) an absent doc in a closed list is skipped;
  * (l) history-bearing docs are outside every closed list;
  * (m) an unextractable source is a failure, never a silent pass;
- * (n) the CONCERNS.md `/node`/`/server` shorthand is read as a pin.
+ * (n) the CONCERNS.md `/node`/`/server` shorthand is read as a pin;
+ * (o) `catalog:` MCP pins resolve through the default catalog and a missing or
+ *     non-exact catalog entry (or named catalog) fails, never passes silently.
  */
 
 const assert = require('node:assert');
@@ -38,6 +40,8 @@ const {
   checkClaims,
   checkNodeFact,
   checkPnpmFact,
+  extractCatalogRanges,
+  extractMcpPins,
   checkMcpPins,
   readDocMap,
   NODE_DOCS,
@@ -48,6 +52,8 @@ const {
 const REPO_ROOT = path.dirname(__dirname);
 const ROOT_PKG = fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8');
 const SERVER_PKG = fs.readFileSync(path.join(REPO_ROOT, 'packages/server/package.json'), 'utf8');
+const WORKSPACE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'pnpm-workspace.yaml'), 'utf8');
+const CATALOG = extractCatalogRanges(WORKSPACE_YAML);
 
 // (a) real-repo run
 const stdout = execFileSync('node', [gate], { encoding: 'utf8' });
@@ -138,12 +144,14 @@ assert.deepStrictEqual(
 console.log('PASS (i) pnpm fact reads prose forms and skips badge/corepack');
 
 // (j) MCP fact: current trio passes; one altered pin fails.
-// The matching fixtures derive the pins from the same manifest the gate reads,
+// The matching fixtures derive the pins through the same catalog the gate reads,
 // so an MCP bump cannot leave this self-test stale (same contract as (i)).
-const mcpPins = JSON.parse(SERVER_PKG).dependencies;
-const mcpClient = mcpPins['@modelcontextprotocol/client'];
-const mcpNode = mcpPins['@modelcontextprotocol/node'];
-const mcpServer = mcpPins['@modelcontextprotocol/server'];
+const resolvedPins = extractMcpPins(SERVER_PKG, CATALOG);
+assert.ok(
+  resolvedPins,
+  'could not resolve the @modelcontextprotocol/{client,node,server} pins (literal or catalog:)'
+);
+const { client: mcpClient, node: mcpNode, server: mcpServer } = resolvedPins;
 for (const [name, pin] of [
   ['client', mcpClient],
   ['node', mcpNode],
@@ -155,15 +163,23 @@ for (const [name, pin] of [
   );
 }
 assert.deepStrictEqual(
-  checkMcpPins(SERVER_PKG, {
-    'docs/X.md': `- \`@modelcontextprotocol/client\` (${mcpClient}) / \`node\` (${mcpNode}) / \`server\` (${mcpServer})`,
-  }),
+  checkMcpPins(
+    SERVER_PKG,
+    {
+      'docs/X.md': `- \`@modelcontextprotocol/client\` (${mcpClient}) / \`node\` (${mcpNode}) / \`server\` (${mcpServer})`,
+    },
+    CATALOG
+  ),
   []
 );
 const mcpServerDrift = mcpServer.split('.').slice(0, 2).concat('999').join('.');
-const mcpDrift = checkMcpPins(SERVER_PKG, {
-  'docs/X.md': `- \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` ${mcpNode} and \`/server\` ${mcpServerDrift}`,
-});
+const mcpDrift = checkMcpPins(
+  SERVER_PKG,
+  {
+    'docs/X.md': `- \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` ${mcpNode} and \`/server\` ${mcpServerDrift}`,
+  },
+  CATALOG
+);
 assert(
   mcpDrift.some((f) => f.includes(`claims server pin ${mcpServerDrift}`)),
   mcpDrift.join('\n')
@@ -191,7 +207,7 @@ console.log('PASS (l) history docs (CHANGELOG, .planning/phases) are not scanned
 assert(checkNodeFact('{}', {}).some((f) => /could not extract engines\.node/.test(f)));
 assert(checkPnpmFact('{"packageManager":"yarn@1.0.0"}', {}).some((f) => /could not extract packageManager/.test(f)));
 assert(
-  checkMcpPins('{"dependencies":{"@modelcontextprotocol/client":"2.4.0"}}', {}).some((f) =>
+  checkMcpPins('{"dependencies":{"@modelcontextprotocol/client":"2.4.0"}}', {}, CATALOG).some((f) =>
     /could not extract .*MCP|@modelcontextprotocol\/\{client,node,server\}/.test(f)
   ),
   'a partial MCP manifest must fail'
@@ -200,18 +216,108 @@ console.log('PASS (m) an unextractable source fails instead of passing');
 
 // (n) CONCERNS.md:299 shape — the /node//server shorthand is a pin, not "missing"
 const concernsLine = `- Risk: \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` ${mcpNode} and \`/server\` ${mcpServer} are exact pins`;
-assert.deepStrictEqual(checkMcpPins(SERVER_PKG, { 'docs/X.md': concernsLine }), []);
+assert.deepStrictEqual(checkMcpPins(SERVER_PKG, { 'docs/X.md': concernsLine }, CATALOG), []);
 const mcpNodeDrift = mcpNode.split('.').slice(0, 2).concat('999').join('.');
-const shorthandDrift = checkMcpPins(SERVER_PKG, { 'docs/X.md': concernsLine.replace(mcpNode, mcpNodeDrift) });
+const shorthandDrift = checkMcpPins(SERVER_PKG, { 'docs/X.md': concernsLine.replace(mcpNode, mcpNodeDrift) }, CATALOG);
 assert(shorthandDrift.some((f) => f.includes(`claims node pin ${mcpNodeDrift}`)), shorthandDrift.join('\n'));
-assert.deepStrictEqual(checkMcpPins(SERVER_PKG, { 'docs/X.md': `- \`/node\` ${mcpNode} and \`/server\` ${mcpServer}` }), []);
-const namedNoVersion = checkMcpPins(SERVER_PKG, {
-  'docs/X.md': `- \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` and \`/server\``,
-});
+assert.deepStrictEqual(
+  checkMcpPins(SERVER_PKG, { 'docs/X.md': `- \`/node\` ${mcpNode} and \`/server\` ${mcpServer}` }, CATALOG),
+  []
+);
+const namedNoVersion = checkMcpPins(
+  SERVER_PKG,
+  {
+    'docs/X.md': `- \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` and \`/server\``,
+  },
+  CATALOG
+);
 assert(
   namedNoVersion.some((f) => /names the node MCP pin but no version parses/.test(f)),
   namedNoVersion.join('\n')
 );
 console.log('PASS (n) the /node//server shorthand is read as a pin');
+
+// (o) catalog: pins resolve through the default catalog; missing/non-exact
+// entries and named catalog specifiers fail; literal exact pins still pass.
+const fixtureYaml = [
+  'catalog:',
+  '  # comment lines are skipped',
+  '',
+  '  "@modelcontextprotocol/client": 2.6.0',
+  '  "@modelcontextprotocol/node": \'2.1.3\'',
+  '  "@modelcontextprotocol/server": 2.6.0',
+  'overrides:',
+  '  zod: 4.6.7',
+].join('\n');
+const fixtureCatalog = extractCatalogRanges(fixtureYaml);
+assert.deepStrictEqual(fixtureCatalog, {
+  '@modelcontextprotocol/client': '2.6.0',
+  '@modelcontextprotocol/node': '2.1.3',
+  '@modelcontextprotocol/server': '2.6.0',
+});
+const catalogServerPkg = JSON.stringify({
+  dependencies: {
+    '@modelcontextprotocol/client': 'catalog:',
+    '@modelcontextprotocol/node': 'catalog:',
+    '@modelcontextprotocol/server': 'catalog:',
+  },
+});
+assert.deepStrictEqual(extractMcpPins(catalogServerPkg, fixtureCatalog), {
+  client: '2.6.0',
+  node: '2.1.3',
+  server: '2.6.0',
+});
+assert.deepStrictEqual(
+  checkMcpPins(
+    catalogServerPkg,
+    {
+      'docs/X.md': '- `@modelcontextprotocol/client` (2.6.0) / `node` (2.1.3) / `server` (2.6.0)',
+    },
+    fixtureCatalog
+  ),
+  []
+);
+const missingCatalog = { '@modelcontextprotocol/client': '2.6.0', '@modelcontextprotocol/server': '2.6.0' };
+assert.strictEqual(extractMcpPins(catalogServerPkg, missingCatalog), null);
+assert(
+  checkMcpPins(catalogServerPkg, {}, missingCatalog).some((f) =>
+    /could not extract .*MCP|@modelcontextprotocol\/\{client,node,server\}/.test(f)
+  ),
+  'a missing catalog entry must fail'
+);
+assert.strictEqual(
+  extractMcpPins(catalogServerPkg, {
+    ...fixtureCatalog,
+    '@modelcontextprotocol/node': '^2.1.3',
+  }),
+  null
+);
+const namedCatalogPkg = JSON.stringify({
+  dependencies: {
+    '@modelcontextprotocol/client': 'catalog:',
+    '@modelcontextprotocol/node': 'catalog:custom',
+    '@modelcontextprotocol/server': 'catalog:',
+  },
+});
+assert.strictEqual(extractMcpPins(namedCatalogPkg, fixtureCatalog), null);
+const literalPkg = JSON.stringify({
+  dependencies: {
+    '@modelcontextprotocol/client': '2.6.0',
+    '@modelcontextprotocol/node': '2.1.3',
+    '@modelcontextprotocol/server': '2.6.0',
+  },
+});
+assert.deepStrictEqual(extractMcpPins(literalPkg), {
+  client: '2.6.0',
+  node: '2.1.3',
+  server: '2.6.0',
+});
+assert.deepStrictEqual(
+  checkMcpPins(literalPkg, {
+    'docs/X.md': '- `@modelcontextprotocol/client` (2.6.0) / `node` (2.1.3) / `server` (2.6.0)',
+  }),
+  []
+);
+console.log('PASS (o) catalog: MCP pins resolve through the default catalog and unresolvable pins fail');
 
 console.log('\ncheck-doc-facts self-test: OK');

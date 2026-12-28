@@ -57,21 +57,21 @@
     "hooks:install": "cp scripts/git-hooks/pre-commit scripts/git-hooks/pre-push .git/hooks/ && chmod +x .git/hooks/pre-commit .git/hooks/pre-push"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "^1.66.1",
-    "@tauri-apps/cli": "^2.12.4",
-    "knip": "^6.56.2",
-    "license-checker-rseidelsohn": "5.0.1",
-    "oxlint": "1.99.0",
-    "turbo": "^2.11.17"
+    "@axe-core/playwright": "catalog:",
+    "@playwright/test": "catalog:",
+    "@tauri-apps/cli": "catalog:",
+    "knip": "catalog:",
+    "license-checker-rseidelsohn": "catalog:",
+    "oxlint": "catalog:",
+    "turbo": "catalog:"
   },
   "packageManager": "pnpm@12.30.1",
   "engines": {
     "node": ">=26.0.0"
   },
   "dependencies": {
-    "@prisma/client": "^7.10.1",
-    "dotenv": "^18.0.10",
-    "typescript": "^6.0.3"
+    "@prisma/client": "catalog:",
+    "dotenv": "catalog:",
+    "typescript": "catalog:"
   }
 }
