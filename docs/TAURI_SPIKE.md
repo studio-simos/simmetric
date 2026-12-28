@@ -119,8 +119,8 @@ gates.
 
 Dated: 2026-12-26
 
-Target: `x86_64-pc-windows-msvc` (Windows x64 only; arm64 and macOS are out of
-scope — macOS belongs to Phase 285). This is the dated Windows evidence record
+Target: `x86_64-pc-windows-msvc` (Windows x64 only; arm64 is out of scope —
+see the macOS section below). This is the dated Windows evidence record
 for Phase 284 (DESK-01, DESK-02). Measured on the first fully green
 `windows-latest` run, CI run `51934704622` (commit `1a03e199a`, 2026-12-26):
 `tauri-build-windows` and `tauri-smoke-windows` both PASS. The runtime arm is
@@ -198,3 +198,87 @@ GUI, and the whole manual row) are filled by that UAT without changing the
 pinned inputs above.
 
 Windows verdict: PASS (runtime arm, 2026-12-26, run `51934704622`) — GUI + offline WebView2 remain PENDING dated manual Windows 10/11 UAT.
+
+## macOS arm64 / x64 (Node 26.13.1 / PostgreSQL 19.0-3 / pgvector 0.8.7)
+
+Dated: 2026-12-26
+
+Targets: `aarch64-apple-darwin` (arm64, full local RAG) and
+`x86_64-apple-darwin` (x64, explicitly limited — no local ONNX
+embeddings/reranker and no LanceDB). This is the dated macOS evidence record
+for Phase 285 (DESK-03, DESK-04). No native macOS CI run has been measured yet:
+GitHub macOS runners execute only after the owner pushes and runs the
+workflows (HART: the agent never pushes), so every measured cell below reads
+`PENDING` until the first macOS CI run and the dated manual UAT.
+
+### Pinned inputs
+
+| Component | Pinned artifact | sha256 |
+|-----------|-----------------|--------|
+| Node.js 26.13.1 (darwin-arm64) | `node-v26.13.1-darwin-arm64.tar.gz` — https://nodejs.org/dist/v26.13.1/ | `aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735` |
+| Node.js 26.13.1 (darwin-x64) | `node-v26.13.1-darwin-x64.tar.gz` — https://nodejs.org/dist/v26.13.1/ | `82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f` |
+| PostgreSQL 19.0-3 (EDB macOS binaries) | `postgresql-19.0-3-osx-binaries.zip` — https://www.postgresql.org/ (EDB binaries) | `502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b` |
+| pgvector 0.8.7 (source) | `https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz` — built with PGXS against the thinned EDB PostgreSQL 19 root | `cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85` |
+
+The pins above are the constants in `scripts/tauri/prepare-desktop.cjs`
+(`TARGETS['macos-arm64']`, `TARGETS['macos-x64']` and `MACOS_PINS`); downloads
+are sha256-verified before extraction. EDB universal binaries are thinned per
+target architecture with `lipo -thin` and re-signed ad-hoc for unsigned builds
+(or with the Developer ID identity on the signed path); universal binaries are
+never constructed.
+
+### Artifact status
+
+**Unsigned by default:** the macOS dmg bundles are built unsigned. When the
+owner configures the protected `macos-signing` environment, the tag-only
+`tauri-bundles-macos` release job signs every runtime Mach-O inside-out,
+notarizes and staples the app; otherwise an unsigned release bundle is labelled
+with `UNSIGNED-macos-<arch>.txt` next to the dmg. Gatekeeper may warn on an
+unsigned download (see [TAURI_DESKTOP.md](TAURI_DESKTOP.md)). The measured
+artifact size, sha256 checksum and CI run id remain **PENDING until the first
+macOS CI run**; the budget is the 1.5 GiB `MACOS_DMG_MAX_BYTES` enforced by
+`verify-bundle --platform macos`.
+
+### macOS matrix
+
+Unmeasured cells read `PENDING`; no PASS is claimed without a measured run.
+The clean-machine smoke harness records `GUI_VERIFICATION=manual-uat` for the
+interactive GUI cells (wizard `/setup`, chat, RAG ingest and search) and never
+claims GUI proof.
+
+| Distro | Provider | Node | PostgreSQL | pgvector | initdb | migrations | wizard `/setup` | chat | RAG ingest | search | HNSW | shutdown | Result |
+|--------|----------|------|------------|----------|--------|------------|-----------------|------|------------|--------|------|----------|--------|
+| macos-latest (arm64, PENDING first CI run) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING (GUI, manual UAT) | PENDING (GUI, manual UAT) | PENDING (runtime arm) | PENDING (GUI, manual UAT) | PENDING | PENDING | PENDING |
+| macos-15-intel (x64, PENDING first CI run) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING (GUI, manual UAT) | PENDING (GUI, manual UAT) | PENDING (runtime arm) | PENDING (GUI, manual UAT) | PENDING | PENDING | PENDING (localRag: false) |
+| macOS 14+ clean machine (manual UAT, PENDING) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+
+The arm64 build carries the full local RAG stack (local ONNX embeddings and
+reranker, LanceDB). The x64 build is explicitly limited: `onnxruntime-node`
+1.30.0 and `@lancedb/lancedb` 0.42.1 publish no `darwin/x64` binaries, so
+`localRag: false`; on Intel the app uses pgvector with an external embedding
+provider, or the operator installs the arm64 build.
+
+macOS 14+ is the minimum because the bundled EDB PostgreSQL 19.0-3 binaries and
+the ONNX darwin-arm64 binaries target minOS 14.0; the Mach-O verification in
+`verify-bundle --platform macos` rejects anything newer than 14.0 and any
+non-target architecture.
+
+### Static evidence and pure tests (executed locally on this Linux host, 2026-12-28)
+
+| Check | Result | Source |
+|-------|--------|--------|
+| macOS build contracts: overlay, plists, Cargo keyring, targets/pins/manifest, CI matrix, protected release and signer | PASS | `node scripts/tauri-macos-build.test.cjs` |
+| Target table, macOS staging, EDB thinning, pgvector build and manifest contracts | PASS (fixtures) | `node scripts/tauri-prepare-desktop.test.cjs` |
+| macOS verify-bundle Mach-O, pins, leaks, foreign-artifact, signing and dmg fixtures | PASS (fixtures) | `node scripts/tauri-verify-bundle.test.cjs` |
+| Clean-machine macOS smoke harness pure contracts | PASS | `node scripts/tauri-smoke-macos.test.cjs`, `node scripts/tauri/smoke-desktop-macos.cjs --self-test` |
+| Inside-out macOS resource signer ordering and fail-closed behavior | PASS | `node scripts/tauri/sign-macos-resources.cjs --self-test` |
+| D-13 static IPC gate: single `__TAURI_INTERNALS__` consumer, no global façade, five permissions | PASS | `node scripts/tauri-desktop-session.test.cjs` |
+| macOS target `--check` for both architectures | PASS (`TAURI_PREPARE_DESKTOP_CHECK_OK`) | `node scripts/tauri/prepare-desktop.cjs --target macos-arm64 --check`, `--target macos-x64 --check` |
+| Native macOS CI build, verify-bundle, smoke (shell + runtime arm), signed/notarized dmg | PENDING (owner runs the workflows; HART: no push) | `.github/workflows/ci.yml` `tauri-build-macos`/`tauri-smoke-macos` |
+| macOS 14+ GUI + WKWebView clean-machine UAT | PENDING (dated manual UAT) | owner manual UAT |
+
+The static evidence above ran on this Linux host and proves the contracts and
+pure parsers; it does not replace the native macOS CI run or the dated manual
+GUI UAT recorded above as PENDING.
+
+macOS verdict: PENDING (first macOS CI run and dated manual UAT)

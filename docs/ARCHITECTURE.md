@@ -20,7 +20,7 @@ The admin/chat UI is a TanStack Start **SSR** application (`packages/frontend`):
 
 The container image runs nginx as a non-root user (uid 1000) on `8080`/`8443`: `/`, `/assets/`, `= /healthz` and `/sw.js` (the worker location follows `VITE_BASE_PATH`: `/sw.js` at `/`, `/next/sw.js` at `/next/`) go to the Nitro server on loopback `3000`; `/api/`, `/api/mcp/`, `/avatars/`, `/branding/` and `/webstudio` go to `http://server:3000`; `/widget/` and `^/api/(sessions|config|chat|lead)` go to `http://widget:3211`; every other path falls through to the catch-all `location /`, which proxies to the Nitro SSR server on `http://127.0.0.1:3000`. The Web Studio preview backend (`http://server:41400`) is served by a **separate** `server` block selected by `server_name ~^preview-[^.]+\.app\.localhost$`, never by a URL prefix. `/healthz` is answered by the SSR entry (`packages/frontend/src/server.ts`) as a constant JSON body without rendering a page. The app is served under the base path `/`, set by `VITE_BASE_PATH` and applied to every emitted URL through `withBase()`. The build also emits the four `/plugin-runtime/*.js` facades (all reaching a single React core chunk), the generated PWA manifest, and a generated shell service worker that precaches the entry-chunk static closure, the manifest, the PWA icons and the static offline page; navigations are network-first, and the worker never caches authenticated SSR HTML or API/SSE responses.
 
-The Tauri v2 desktop shell (`src-tauri/`) is a supported deployment: it packages the frontend, the server, the collector and a bundled PostgreSQL 19 + pgvector runtime into a `.deb` and an AppImage for Ubuntu 22.04/Debian 12 and Fedora 45. The pre-boot splash is the Tauri `frontendDist`, and the release build starts the bundled runtime through the shell. The install and update guide is [TAURI_DESKTOP.md](TAURI_DESKTOP.md); the go/no-go evidence is [TAURI_SPIKE.md](TAURI_SPIKE.md).
+The Tauri v2 desktop shell (`src-tauri/`) is a supported deployment: it packages the frontend, the server, the collector and a bundled PostgreSQL 19 + pgvector runtime for three platforms — Linux x64 (`.deb` and AppImage for Ubuntu 22.04/Debian 12 and Fedora 45), Windows x64 (NSIS installer with offline WebView2) and macOS arm64/x64 (`.dmg` containing `.app` with the system WKWebView, macOS 14+). The pre-boot splash is the Tauri `frontendDist`, and the release build starts the bundled runtime through the shell. The install and update guide is [TAURI_DESKTOP.md](TAURI_DESKTOP.md); the go/no-go evidence is [TAURI_SPIKE.md](TAURI_SPIKE.md).
 
 The overall style is layered inside the server (routes → middleware → filters → agent/services), strategy-patterned at every external boundary (LLM providers, embedding providers, vector stores, storage), and gracefully degrading for every optional dependency (pg-boss, Redis, collector, plugin packages). Fail-loud is reserved for license/plugin-binary situations, the native compute addon, and invalid environment configuration.
 
@@ -376,7 +376,8 @@ packages/
   widget/       Embeddable widget: an Express service (routes/, middleware/,
                 services/) plus the Preact bundle source (src/widget/) served
                 from dist-widget/.
-src-tauri/      Tauri v2 desktop shell — supported Linux `.deb`/AppImage app
+src-tauri/      Tauri v2 desktop shell — supported Linux `.deb`/AppImage,
+                Windows NSIS installer and macOS `.dmg`/`.app` app
                 (bundled PG19 + sidecars; see docs/TAURI_DESKTOP.md).
 e2e/            Playwright specs + seeding (globalSetup.ts).
 docker/         Compose files, per-service Dockerfiles, nginx confs, ollama/.

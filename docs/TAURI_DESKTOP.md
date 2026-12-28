@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
-# Desktop application (Linux and Windows)
+# Desktop application (Linux, Windows and macOS)
 
-Simmetric Chat ships as a standalone Linux and Windows desktop application: a Tauri shell
+Simmetric Chat ships as a standalone Linux, Windows and macOS desktop application: a Tauri shell
 that starts PostgreSQL 19 + pgvector, runs the Prisma migrations, seeds the
 local model cache and launches the API server, the collector and the Nitro
 gateway as bundled Node sidecars. No Docker, no external database and no
@@ -15,13 +15,16 @@ is in [TAURI_SPIKE.md](TAURI_SPIKE.md).
 
 | Distribution | Artifact | Notes |
 |--------------|----------|-------|
-| Ubuntu 22.04 LTS / Debian 12 | `.deb` and AppImage | Primary baseline (glibc 2.35, WebKitGTK 4.1) |
-| Fedora 45 | AppImage | Baseline WebKitGTK 4.1; OpenSSL 4 is covered by the bundled `libssl3` |
+| Ubuntu 22.04 LTS / Debian 12 | `.deb` and AppImage (Linux x64) | Primary baseline (glibc 2.35, WebKitGTK 4.1), full local RAG |
+| Fedora 45 | AppImage (Linux x64) | Baseline WebKitGTK 4.1; OpenSSL 4 is covered by the bundled `libssl3`, full local RAG |
+| Windows 10 1803+ / 11 | NSIS installer (Windows x64) | Offline WebView2 embedded, full local RAG |
+| macOS 14+ | `.dmg` containing `.app` (macOS arm64) | System WKWebView, full local RAG |
+| macOS 14+ | `.dmg` containing `.app` (macOS x64) | System WKWebView, no local ONNX embeddings/reranker and no LanceDB — use pgvector with an external embedding provider, or the arm64 build |
 
 Ubuntu 24.04 does **not** replace the Ubuntu 22.04 baseline: the artifacts are
 built against glibc 2.35 and WebKitGTK 4.1, and both baselines are exercised by
-the phase matrix. The Windows x64 NSIS installer ships from Phase 284; macOS
-remains in Phase 285.
+the phase matrix. All three platforms ship: Linux x64 (`.deb`/AppImage),
+Windows x64 (NSIS installer) and macOS arm64/x64 (`.dmg` with `.app`).
 
 ## Install
 
@@ -64,12 +67,48 @@ auto-updater ships, so updates are manual (download and run the newer
 installer). User data lives under `%APPDATA%\simmetric-chat`; PostgreSQL binds
 to `127.0.0.1` loopback TCP only (no Unix sockets).
 
+## macOS
+
+Download the architecture-specific disk image — `Simmetric Chat_<version>_aarch64.dmg`
+for Apple Silicon (arm64) or `Simmetric Chat_<version>_x64.dmg` for Intel (x64) —
+mount it and drag the app to Applications. No Universal binary ships: each
+architecture is built natively (D-01).
+
+- **Minimum macOS 14+.** The bundled EDB PostgreSQL 19.0-3 and ONNX binaries
+  are built for minOS 14.0, so macOS 13 and earlier are not supported.
+- **System WKWebView.** No web runtime is bundled; the app uses the OS
+  WKWebView (no Electron or Chromium payload).
+- **Unsigned by default.** Builds are unsigned unless the owner configures the
+  protected `macos-signing` environment for a tag-only release. An unsigned
+  build triggers Gatekeeper: open System Settings → Privacy & Security and
+  choose Open Anyway, or remove the quarantine flag with the inline command
+  `xattr -dr com.apple.quarantine "/Applications/Simmetric Chat.app"`.
+  Signed builds carry a Developer ID signature with hardened runtime,
+  notarization and stapling.
+- **Data and secrets.** User data lives under
+  `~/Library/Application Support/simmetric-chat`. Secrets and the admin session
+  token live in the login Keychain.
+- **System browser.** OAuth consent opens with `/usr/bin/open` (`argv` array,
+  no shell). PostgreSQL binds a private Unix socket with trust auth plus
+  loopback TCP.
+- **Updates are manual.** Replace the app in Applications; the data root is
+  untouched (see "Updating").
+- **x64 limitations.** `onnxruntime-node` and `@lancedb/lancedb` publish no
+  `darwin/x64` binaries: on Intel the app boots with pgvector and external
+  embedding providers, but local ONNX embeddings/reranker and the LanceDB store
+  are unavailable. Use the arm64 build for the full local RAG experience.
+- **Evidence.** Dated evidence is in [TAURI_SPIKE.md](TAURI_SPIKE.md); native
+  GUI/WKWebView UAT is PENDING until a dated manual UAT on a real Mac records
+  it.
+
 ## Data directory and first run
 
 Everything the desktop owns lives under a single user-scoped root (D-07),
 independent of the Tauri identifier. On Windows the same tree lives under
 `%APPDATA%\simmetric-chat`, relying on the per-user profile ACL rather than
-POSIX permission bits:
+POSIX permission bits; on macOS the same tree lives under
+`~/Library/Application Support/simmetric-chat`, keeping the Unix 0700
+directories and 0600 files permissions:
 
 ```text
 ~/.local/share/simmetric-chat/
@@ -121,8 +160,8 @@ and provider consent opens in the system browser.
   unreachable sidecar or non-relative redirect fails closed to
   `<nitro-origin>/mcp-connections?oauth=error`. Query strings and codes are
   never logged.
-- **System browser**: consent opens with `xdg-open` on Linux and
-  `cmd /C start "" <url>` on Windows through the capability-scoped
+- **System browser**: consent opens with `xdg-open` on Linux, `cmd /C start "" <url>`
+  on Windows and `/usr/bin/open` on macOS through the capability-scoped
   `open_system_browser` command (http/https URLs only, app origin checked,
   argument array rather than a shell string). The Tauri webview is never used
   for consent.
@@ -167,15 +206,18 @@ cp -a ~/.local/share/simmetric-chat ~/simmetric-chat-backup-$(date +%F)
 
 Copy it while the app is stopped: the backup includes the PostgreSQL cluster
 and must not race a running postmaster. Restoring is the inverse — stop the
-app, replace `~/.local/share/simmetric-chat`, start it.
+app, replace `~/.local/share/simmetric-chat`, start it. On Windows the same
+tree is `%APPDATA%\simmetric-chat`; on macOS it is
+`~/Library/Application Support/simmetric-chat`.
 
 ## Updating
 
 The in-app updater is **off by default** (`bundle.createUpdaterArtifacts` is
-`false` and no updater plugin is loaded). No telemetry or update egress exists
-until an operator explicitly configures their own updater endpoint and key; the
-air-gap stays intact on the default path (D-10). The supported update paths are
-the package manager and the manual replacement below.
+`false` and no updater plugin is loaded), and no auto-updater ships on any
+platform. No telemetry or update egress exists until an operator explicitly
+configures their own updater endpoint and key; the air-gap stays intact on the
+default path (D-10). The supported update paths are the package manager and the
+manual replacement below.
 
 ### `.deb`
 
@@ -198,6 +240,19 @@ restart" below). If the app is still running, a second launch unminimizes and
 raises it when the compositor allows it, requests critical user attention
 otherwise, and then exits, so the replacement never races a live cluster.
 
+### macOS dmg (manual replacement)
+
+No auto-updater ships, so macOS updates are manual:
+
+1. Quit the running application (close the window or send `SIGTERM`).
+2. Download the newer architecture-specific `.dmg`.
+3. Replace the `.app` in Applications with the newer one.
+4. Start it again from Applications.
+
+The data root `~/Library/Application Support/simmetric-chat` is outside the app
+and is untouched, so the workspace, users, documents and the Keychain-backed
+admin session survive.
+
 ### Session and restart
 
 The window loads the app over a loopback origin whose port changes on every
@@ -217,7 +272,9 @@ manual AppImage replacement preserve the admin session.
 The bundle ships the q8 ONNX cache for the embedding model and the reranker.
 The first boot copies it to the data root's `models` directory once
 (`~/.local/share/simmetric-chat/models` on Linux,
-`%APPDATA%\simmetric-chat/models` on Windows); later boots are a no-op. The sidecars run with `HF_ALLOW_REMOTE_MODELS=false` and
+`%APPDATA%\simmetric-chat/models` on Windows,
+`~/Library/Application Support/simmetric-chat/models` on macOS); later boots
+are a no-op. The sidecars run with `HF_ALLOW_REMOTE_MODELS=false` and
 `HF_CACHE_DIR` pointing at that writable copy, so document ingest (including
 LanceDB and the local ONNX providers) works with egress blocked.
 
@@ -247,6 +304,12 @@ tessdata and both ONNX models stay in the artifact.
 |----------|-----------------------------------------|--------|--------|
 | `.deb` (xz level 6) | 595,932,416 B (568.3 MiB) | `5a4a03189fd054c09e78890fe4a7558db7b3166c6fcf82d35cb08c5537f8ea98` | ≤ 600 MiB |
 | AppImage | 678,058,488 B (646.6 MiB) | `04eebcf659fb5bd76d6a4908baeac02410a6ec863baac300fa399a4c21f0a411` | ≤ 1.0 GiB (target ≤ 900 MiB) |
+| macOS arm64 `.dmg` | PENDING (first macOS CI run) | PENDING (first macOS CI run) | ≤ 1.5 GiB (`MACOS_DMG_MAX_BYTES`) |
+| macOS x64 `.dmg` | PENDING (first macOS CI run) | PENDING (first macOS CI run) | ≤ 1.5 GiB (`MACOS_DMG_MAX_BYTES`) |
+
+The macOS dmg measurements and checksums stay PENDING until the first macOS CI
+run records them; the budget is the 1.5 GiB `MACOS_DMG_MAX_BYTES` enforced by
+`verify-bundle --platform macos`. The Linux measurements above are unchanged.
 
 Both artifacts were rebuilt at the gap-closure tree (`cdf228876`, 2026-12-09),
 which carries the session-restore (G-265-1) and second-launch (G-265-2) fixes,
@@ -283,3 +346,27 @@ with the full runtime retained.
   it (or requests critical user attention when it does not), then exits; it
   never starts a second cluster.
 - **Ubuntu 24.04** is not a supported replacement for the 22.04 baseline.
+- **macOS 14 minimum**: macOS 13 and earlier are unsupported because the
+  bundled PostgreSQL 19.0-3 and ONNX binaries target minOS 14.0.
+- **macOS x64 local-RAG limitation**: the x64 build has no local ONNX
+  embeddings/reranker and no LanceDB (`onnxruntime-node` and
+  `@lancedb/lancedb` publish no `darwin/x64` binaries); use pgvector with an
+  external embedding provider, or the arm64 build for full local RAG.
+- **No auto-updater on any platform**: Linux, Windows and macOS updates are
+  manual (package manager or replacement), per D-10.
+- **Keyring by OS**: secrets live in the session Secret Service on Linux, the
+  Windows Credential Manager on Windows and the login Keychain on macOS; a
+  missing or locked keyring fails closed with an OS-aware error and never falls
+  back to plaintext.
+- **Desktop IPC trust boundary (D-13 residual)**: `app.withGlobalTauri` is
+  `false`, and the first-party bridge
+  `packages/frontend/src/lib/desktop-bridge.ts` is the only module that calls
+  Tauri `__TAURI_INTERNALS__.invoke`; the capability grants exactly the five
+  session/OAuth permissions (`allow-load-session-token`,
+  `allow-save-session-token`, `allow-clear-session-token`,
+  `allow-oauth-loopback-ready`, `allow-open-system-browser`). Plugin chunks are
+  same-origin ES modules in the first-party document, so they can still reach
+  `__TAURI_INTERNALS__` in-document; a hard boundary requires option B (an
+  isolated iframe) or option C (a non-reusable handle). This residual is
+  documented honestly, not claimed as a hard route-conditioned `ipc:` boundary,
+  and `scripts/tauri-desktop-session.test.cjs` statically blocks regressions.

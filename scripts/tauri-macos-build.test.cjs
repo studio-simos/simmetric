@@ -737,6 +737,94 @@ try {
       'PASS knip lists the macOS scripts and the signer signs libraries first with fail-closed errors',
     );
   }
+
+  // ── Group 13: desktop documentation matrix and dated PENDING evidence ──
+  {
+    const desktop = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TAURI_DESKTOP.md'), 'utf8');
+    const spike = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TAURI_SPIKE.md'), 'utf8');
+    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+    const architecture = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ARCHITECTURE.md'), 'utf8');
+    const index = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'INDEX.md'), 'utf8');
+
+    assert.ok(
+      !desktop.includes('remains in Phase 285'),
+      'TAURI_DESKTOP.md must not carry the stale "remains in Phase 285" claim',
+    );
+    assert.ok(
+      !desktop.includes('macOS belongs to Phase 285'),
+      'TAURI_DESKTOP.md must not carry the stale "macOS belongs to Phase 285" claim',
+    );
+    assert.ok(
+      !spike.includes('macOS belongs to Phase 285'),
+      'TAURI_SPIKE.md must not carry the stale "macOS belongs to Phase 285" claim',
+    );
+    for (const term of [
+      'macOS 14',
+      '.dmg',
+      '~/Library/Application Support/simmetric-chat',
+      'Gatekeeper',
+      'x64',
+      'Keychain',
+      '/usr/bin/open',
+      'no auto-updater',
+      '__TAURI_INTERNALS__',
+      'iframe',
+    ]) {
+      assert.ok(desktop.includes(term), `TAURI_DESKTOP.md must document ${term}`);
+    }
+
+    assert.ok(
+      spike.includes('## macOS arm64 / x64 (Node 26.13.1 / PostgreSQL 19.0-3 / pgvector 0.8.7)'),
+      'TAURI_SPIKE.md must carry the macOS evidence section heading',
+    );
+    assert.ok(spike.includes('Dated: 2026-12-26'), 'TAURI_SPIKE.md must date the macOS section');
+    for (const hash of [
+      'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735',
+      '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+      '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
+      'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+    ]) {
+      assert.ok(spike.includes(hash), `TAURI_SPIKE.md must pin sha256 ${hash}`);
+    }
+    assert.ok(
+      spike.includes('GUI_VERIFICATION=manual-uat'),
+      'TAURI_SPIKE.md must record GUI_VERIFICATION=manual-uat',
+    );
+    assert.ok(
+      spike.includes('macOS verdict: PENDING'),
+      'TAURI_SPIKE.md must keep the macOS verdict PENDING without a measured run',
+    );
+    assert.strictEqual(
+      (spike.match(/^Decision: GO$/gm) || []).length,
+      1,
+      'TAURI_SPIKE.md must keep exactly one Decision: GO line',
+    );
+
+    for (const [name, text] of [
+      ['README.md', readme],
+      ['docs/ARCHITECTURE.md', architecture],
+      ['docs/INDEX.md', index],
+    ]) {
+      assert.ok(text.includes('Windows'), `${name} must mention Windows desktop support`);
+      assert.ok(text.includes('macOS'), `${name} must mention macOS desktop support`);
+    }
+
+    for (const [name, text] of [
+      ['docs/TAURI_DESKTOP.md', desktop],
+      ['docs/TAURI_SPIKE.md', spike],
+    ]) {
+      const fenced = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => m[1]);
+      for (const block of fenced) {
+        assert.ok(
+          !/\brm\s+-rf\b/.test(block),
+          `${name} must not contain a fenced destructive rm -rf command`,
+        );
+      }
+    }
+    console.log(
+      'PASS desktop documentation carries the three-platform matrix, dated PENDING macOS evidence and no destructive commands',
+    );
+  }
 } finally {
   for (const dir of fixtures) {
     fs.rmSync(dir, { recursive: true, force: true });
