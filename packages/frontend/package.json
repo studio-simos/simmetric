@@ -98,7 +98,7 @@
     "jsdom": "^31.3.0",
     "nitro": "catalog:",
     "rolldown": "catalog:",
-    "typescript": "~6.0.3",
+    "typescript": "7.1.2",
     "vite": "8.4.4",
     "vitest": "catalog:"
   }

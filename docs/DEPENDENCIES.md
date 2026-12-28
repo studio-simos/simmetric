@@ -173,7 +173,7 @@ catalog update touches `pnpm-workspace.yaml` + `pnpm-lock.yaml`.
   `ioredis ^6.2.0`, frontend `jsdom ^31.3.0`, collector
   `@zilliz/milvus2-sdk-node ^3.0.12`. `vite` also diverges (frontend exact
   `8.4.4`, widget `^8.4.4`) and stays literal in both consumers, as do the
-  frontend's `typescript: "~6.0.3"` pin and workspace/private plugin
+  frontend's `typescript: "7.1.2"` literal and workspace/private plugin
   links/peers.
 
 ## Accepted advisories

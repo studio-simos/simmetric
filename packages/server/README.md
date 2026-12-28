@@ -370,7 +370,7 @@ The OCR pipeline, URL ingestion, and synthesis pipeline run as in-process 10-sec
 - `ws` (8.23.1) — WebSocket client for the Discord Gateway connector and plugin upgrade handlers
 - `@json2csv/plainjs` (^7.0.8) — CSV export (leads, backups)
 
-Test-time: `jest` (^30.5.2) with `@swc/jest` (^0.2.39) transform, `supertest` (^7.3.2), `commander` (^15.1.0) for the `license:check` CLI, `typescript` (^6.0.3).
+Test-time: `jest` (^30.5.2) with `@swc/jest` (^0.2.39) transform, `supertest` (^7.3.2), `commander` (^15.1.0) for the `license:check` CLI, `typescript` (7.1.2).
 
 See `package.json` for the complete list.
 

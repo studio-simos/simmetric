@@ -271,6 +271,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | Apache-2.0 | @smithy/node-http-handler | 4.14.2 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/node-http-handler |
 | Apache-2.0 | @smithy/signature-v4 | 5.7.5, 5.7.6 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/signature-v4 |
 | Apache-2.0 | @smithy/types | 4.20.0, 4.21.0 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/types |
+| Apache-2.0 | @typescript/typescript-linux-x64 | 7.1.2 | https://www.typescriptlang.org/ |
 | Apache-2.0 | @zilliz/milvus2-sdk-node | 2.6.17, 3.0.12 | https://github.com/milvus-io/milvus-sdk-node#readme |
 | Apache-2.0 | apache-arrow | 21.2.0 | https://arrow.apache.org/js/ |
 | Apache-2.0 | b4a | 1.9.0 | https://github.com/holepunchto/b4a#readme |
@@ -310,7 +311,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | Apache-2.0 | tesseract.js-core | 7.0.0 | https://github.com/naptha/tesseract.js-core |
 | Apache-2.0 | text-decoder | 1.2.7 | https://github.com/holepunchto/text-decoder#readme |
 | Apache-2.0 | thrift | 0.23.0, 0.24.0 | http://thrift.apache.org/ |
-| Apache-2.0 | typescript | 6.0.3 | https://www.typescriptlang.org/ |
+| Apache-2.0 | typescript | 7.1.2 | https://www.typescriptlang.org/ |
 | Apache-2.0 | wasm-feature-detect | 1.10.1 | https://github.com/GoogleChromeLabs/wasm-feature-detect#readme |
 | Apache-2.0 | webdriver-bidi-protocol | 1.0.2 | https://github.com/GoogleChromeLabs/webdriver-bidi-protocol#readme |
 | Apache-2.0 | xml-name-validator | 5.0.0 | https://github.com/jsdom/xml-name-validator#readme |
@@ -793,6 +794,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | graphology | 0.26.0 | https://github.com/graphology/graphology#readme |
 | MIT | graphology-communities-louvain | 2.0.2 | https://github.com/graphology/graphology#readme |
 | MIT | graphology-indices | 0.17.1 | https://github.com/graphology/graphology#readme |
+| MIT | graphology-types | 0.24.8 | https://github.com/graphology/graphology#readme |
 | MIT | graphology-utils | 2.5.2 | https://github.com/graphology/graphology#readme |
 | MIT | gray-matter | 4.0.3 | https://github.com/jonschlinkert/gray-matter |
 | MIT | h3 | 2.0.1-rc.20 | https://h3.dev |
@@ -955,6 +957,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | onnxruntime-common | 1.30.0, 1.31.0-dev.20260911-2a43ec07e | https://github.com/Microsoft/onnxruntime#readme |
 | MIT | onnxruntime-node | 1.30.0 | https://github.com/Microsoft/onnxruntime#readme |
 | MIT | onnxruntime-web | 1.31.0-dev.20260914-8d85527a0 | https://github.com/Microsoft/onnxruntime#readme |
+| MIT | openapi-types | 13.1.1 | https://github.com/kogosoftwarellc/open-api/tree/master/packages/openapi-types#readme |
 | MIT | opencollective-postinstall | 2.0.3 | https://github.com/opencollective/opencollective-postinstall#readme |
 | MIT | otpauth | 9.6.0 | https://github.com/hectorm/otpauth |
 | MIT | p-finally | 1.0.0 | https://github.com/sindresorhus/p-finally#readme |

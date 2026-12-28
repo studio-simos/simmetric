@@ -1,8 +1,8 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-25T17:42:10+01:00
+**Generated:** 2026-12-28T19:44:04+01:00
 **Command:** `pnpm licenses list --json --prod`
-**Total packages:** 964
+**Total packages:** 967
 
 > Full enumeration of every production dependency in the pnpm workspace,
 > grouped by license ID. A defensible audit names each dependency, not
@@ -94,6 +94,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | Apache-2.0 | @smithy/node-http-handler | 4.14.2 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/node-http-handler | AWS SDK for JavaScript Team |
 | Apache-2.0 | @smithy/signature-v4 | 5.7.5, 5.7.6 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/signature-v4 | AWS SDK for JavaScript Team |
 | Apache-2.0 | @smithy/types | 4.20.0, 4.21.0 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/types | AWS Smithy Team |
+| Apache-2.0 | @typescript/typescript-linux-x64 | 7.1.2 | https://www.typescriptlang.org/ | Microsoft Corp. |
 | Apache-2.0 | @zilliz/milvus2-sdk-node | 2.6.17, 3.0.12 | https://github.com/milvus-io/milvus-sdk-node#readme | Zilliz |
 | Apache-2.0 | apache-arrow | 21.2.0 | https://arrow.apache.org/js/ | Apache Software Foundation |
 | Apache-2.0 | b4a | 1.9.0 | https://github.com/holepunchto/b4a#readme | Holepunch |
@@ -133,7 +134,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | Apache-2.0 | tesseract.js-core | 7.0.0 | https://github.com/naptha/tesseract.js-core | antimatter15 |
 | Apache-2.0 | text-decoder | 1.2.7 | https://github.com/holepunchto/text-decoder#readme | Holepunch |
 | Apache-2.0 | thrift | 0.23.0, 0.24.0 | http://thrift.apache.org/ | Apache Thrift Developers |
-| Apache-2.0 | typescript | 6.0.3 | https://www.typescriptlang.org/ | Microsoft Corp. |
+| Apache-2.0 | typescript | 7.1.2 | https://www.typescriptlang.org/ | Microsoft Corp. |
 | Apache-2.0 | wasm-feature-detect | 1.10.1 | https://github.com/GoogleChromeLabs/wasm-feature-detect#readme | Surma |
 | Apache-2.0 | webdriver-bidi-protocol | 1.0.2 | https://github.com/GoogleChromeLabs/webdriver-bidi-protocol#readme | The Chromium Authors |
 | Apache-2.0 | xml-name-validator | 5.0.0 | https://github.com/jsdom/xml-name-validator#readme | Domenic Denicola |
@@ -616,6 +617,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | graphology | 0.26.0 | https://github.com/graphology/graphology#readme | — |
 | MIT | graphology-communities-louvain | 2.0.2 | https://github.com/graphology/graphology#readme | — |
 | MIT | graphology-indices | 0.17.1 | https://github.com/graphology/graphology#readme | Guillaume Plique |
+| MIT | graphology-types | 0.24.8 | https://github.com/graphology/graphology#readme | — |
 | MIT | graphology-utils | 2.5.2 | https://github.com/graphology/graphology#readme | — |
 | MIT | gray-matter | 4.0.3 | https://github.com/jonschlinkert/gray-matter | Jon Schlinkert |
 | MIT | h3 | 2.0.1-rc.20 | https://h3.dev | — |
@@ -778,6 +780,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | onnxruntime-common | 1.30.0, 1.31.0-dev.20260911-2a43ec07e | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
 | MIT | onnxruntime-node | 1.30.0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
 | MIT | onnxruntime-web | 1.31.0-dev.20260914-8d85527a0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
+| MIT | openapi-types | 13.1.1 | https://github.com/kogosoftwarellc/open-api/tree/master/packages/openapi-types#readme | Joseph Spencer |
 | MIT | opencollective-postinstall | 2.0.3 | https://github.com/opencollective/opencollective-postinstall#readme | Xavier Damman |
 | MIT | otpauth | 9.6.0 | https://github.com/hectorm/otpauth | Héctor Molinero Fernández |
 | MIT | p-finally | 1.0.0 | https://github.com/sindresorhus/p-finally#readme | Sindre Sorhus |

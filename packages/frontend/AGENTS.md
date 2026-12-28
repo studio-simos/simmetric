@@ -132,7 +132,7 @@ never for `vite dev`.
   hydration divergence with streaming SSR in development (the client renders a
   `<Suspense>` where the server already rendered the content). It is not an app
   bug — it was isolated by lowering only this package.
-- **`typescript` stays on 6.x**: the frontend keeps a deliberate ~6.0.3 minor pin until the TypeScript 7.1.2 spike (Phase 287-04) runs; the linter no longer carries a TypeScript peer cap.
+- **`typescript` is pinned to 7.1.2** (catalog `7.1.2`, frontend literal `7.1.2`): the bump landed after the Phase 287-04 spike with every gate green; re-run the matrix in `docs/TYPESCRIPT7_SPIKE.md` before any further bump. The linter no longer carries a TypeScript peer cap.
 - `vite.config.ts` dedupes React, TanStack Query and TanStack Router: two
   copies of the router split the router context and break hydration.
 

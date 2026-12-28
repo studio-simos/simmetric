@@ -110,7 +110,7 @@ used.
   divergent major literals that cannot share one default-catalog range — widget
   `ioredis ^6.2.0`, frontend `jsdom ^31.3.0`, collector
   `@zilliz/milvus2-sdk-node ^3.0.12`; `vite`, which also diverges (frontend exact
-  `8.4.4`, widget `^8.4.4`); the frontend's `typescript ~6.0.3` minor pin;
+  `8.4.4`, widget `^8.4.4`); the frontend's `typescript 7.1.2` literal;
   private sibling plugin links (`link:`/peer); `workspace:*` seams.
 - **Safe unification:** `i18next` is unified to `^26.7.2` (widget and frontend
   already resolved `26.7.2`).

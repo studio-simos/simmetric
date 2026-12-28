@@ -345,7 +345,7 @@ assert.deepStrictEqual(unusedCatalog, [], `unused catalog entries: ${unusedCatal
 
 const LITERAL_EXCEPTIONS = {
   'packages/frontend/package.json': {
-    typescript: '~6.0.3',
+    typescript: '7.1.2',
     vite: '8.4.4',
     jsdom: '^31.3.0',
   },

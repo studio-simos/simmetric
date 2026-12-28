@@ -180,7 +180,7 @@ Key rules (verified in `.oxlintrc.json`):
 
 The root config folds in the former frontend overrides (browser/node/serviceworker env, the `server-only` import ban, `react/only-export-components` and test overrides). Run with `pnpm lint` (all packages) or `pnpm --filter <pkg> lint`.
 
-**TypeScript:** `strict: true` and `noUncheckedIndexedAccess: true` in all five TypeScript packages; target `ES2022`. `exactOptionalPropertyTypes` is enabled in **frontend and shared**. The frontend additionally enables `noPropertyAccessFromIndexSignature`, `noImplicitOverride`, `noImplicitReturns` and `noFallthroughCasesInSwitch` (its `noUnusedLocals` / `noUnusedParameters` are `false`). Dependency ranges, including TypeScript `^6.0.3`, live in the `pnpm-workspace.yaml` default catalog (the frontend keeps `~6.0.3` literal). Run `pnpm typecheck`.
+**TypeScript:** `strict: true` and `noUncheckedIndexedAccess: true` in all five TypeScript packages; target `ES2022`. `exactOptionalPropertyTypes` is enabled in **frontend and shared**. The frontend additionally enables `noPropertyAccessFromIndexSignature`, `noImplicitOverride`, `noImplicitReturns` and `noFallthroughCasesInSwitch` (its `noUnusedLocals` / `noUnusedParameters` are `false`). Dependency ranges, including TypeScript `7.1.2`, live in the `pnpm-workspace.yaml` default catalog (the frontend keeps the `7.1.2` literal). Run `pnpm typecheck`.
 
 **Module formats differ per package** — root and frontend are ESM (`"type": "module"`); server, collector, shared, and widget are CommonJS. Respect each package's tsconfig `module` setting.
 
