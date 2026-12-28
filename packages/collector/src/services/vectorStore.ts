@@ -597,12 +597,10 @@ class LanceDBProvider implements VectorStoreProvider {
  */
 class QdrantProvider implements VectorStoreProvider {
   private url: string;
-  private apiKey: string | undefined;
   private headers: Record<string, string>;
 
   constructor(url: string, apiKey?: string) {
     this.url = url.replace(/\/$/, "");
-    this.apiKey = apiKey;
     this.headers = { "Content-Type": "application/json" };
     if (apiKey) {
       this.headers["api-key"] = apiKey;

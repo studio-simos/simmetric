@@ -397,7 +397,6 @@ describe("plugin auth boundary — community CI skip path (D-01, D-08, Pitfall 7
 import {
   buildPluginContext,
 } from "../services/pluginLoaderCore";
-import type { Express } from "express";
 
 describe("both ctx delegates lazy-require their community service and forward args verbatim", () => {
   it("invalidateAuthCache forwards userId verbatim to authService.invalidateAuthCache", async () => {

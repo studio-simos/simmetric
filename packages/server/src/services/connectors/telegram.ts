@@ -344,24 +344,6 @@ export class TelegramAdapter implements PlatformAdapter {
     return decrypt(enc);
   }
 
-  /**
-   * D-14: the decrypted config blob — carries the webhook secret (and
-   * per-platform secrets in later phases). Parsed per call; never logged.
-   */
-  private configOf(connector: { configEncrypted?: string | null }): Record<string, unknown> {
-    const enc = connector.configEncrypted;
-    if (!enc) return {};
-    try {
-      const parsed = JSON.parse(decrypt(enc)) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-      return {};
-    } catch {
-      return {};
-    }
-  }
-
   // ─── D-18: webhook parse boundary ───────────────────────────────────
 
   /**
