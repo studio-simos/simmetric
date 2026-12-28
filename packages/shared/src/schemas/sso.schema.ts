@@ -66,6 +66,11 @@ export const saveSsoConfigSchema = z.object({
   ldapUseTls: z.boolean().nullable().optional(),
   ldapAcceptCert: z.string().max(20000).nullable().optional(),
   ldapFallbackToLocal: z.boolean().nullable().optional(),
+  // Phase 286 (LDAP-F01, D-01/D-02): additive scheduled group-sync config.
+  // Optional so legacy saml/oidc/ldap save payloads parse unchanged.
+  // 5 minutes is the resolved validated minimum; 1440 (one day) the upper bound.
+  ldapGroupSyncEnabled: z.boolean().optional(),
+  ldapGroupSyncIntervalMinutes: z.number().int().min(5).max(1440).optional(),
 });
 
 // Phase 193: exported (was module-private) so the additive-widening invariant
@@ -95,6 +100,18 @@ export const ssoConfigResponseSchema = z.object({
   ldapUseTls: z.boolean().nullable().optional(),
   ldapAcceptCert: z.string().nullable().optional(),
   ldapFallbackToLocal: z.boolean().nullable().optional(),
+  // Phase 286 (LDAP-F01, D-01/D-02): additive scheduled group-sync config and
+  // last-run state/counters. .nullable().optional() (Phase 193 pattern) so
+  // legacy response payloads without these fields still parse unchanged.
+  ldapGroupSyncEnabled: z.boolean().nullable().optional(),
+  ldapGroupSyncIntervalMinutes: z.number().int().nullable().optional(),
+  ldapGroupSyncLastRunAt: z.string().nullable().optional(),
+  ldapGroupSyncLastRunStatus: z.string().nullable().optional(),
+  ldapGroupSyncLastRunProcessed: z.number().int().nullable().optional(),
+  ldapGroupSyncLastRunGranted: z.number().int().nullable().optional(),
+  ldapGroupSyncLastRunRevoked: z.number().int().nullable().optional(),
+  ldapGroupSyncLastRunFailed: z.number().int().nullable().optional(),
+  ldapGroupSyncLastRunSkipped: z.number().int().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   clientSecretConfigured: z.boolean(),

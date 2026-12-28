@@ -273,4 +273,120 @@ describe("Phase 193 sso.schema additive widening (D-03)", () => {
       expect(ldapMapPutSchema.safeParse({ mappings: "nope" }).success).toBe(false);
     });
   });
+
+  describe("Phase 286 additive group-sync fields (D-01/D-02)", () => {
+    it("save payload with ldapGroupSyncEnabled + interval parses", () => {
+      const parsed = saveSsoConfigSchema.safeParse({
+        provider: "ldap",
+        enabled: true,
+        ldapGroupSyncEnabled: false,
+        ldapGroupSyncIntervalMinutes: 60,
+      });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.ldapGroupSyncEnabled).toBe(false);
+        expect(parsed.data.ldapGroupSyncIntervalMinutes).toBe(60);
+      }
+    });
+
+    it("legacy saml/oidc save payloads still toEqual unchanged (sync fields are optional)", () => {
+      const legacySaml = {
+        provider: "saml",
+        enabled: true,
+        clientId: "client-1",
+      };
+      const legacyOidc = {
+        provider: "oidc",
+        enabled: false,
+        discoveryUrl: "https://accounts.google.com/.well-known/openid-configuration",
+      };
+      for (const payload of [legacySaml, legacyOidc]) {
+        const parsed = saveSsoConfigSchema.safeParse(payload);
+        expect(parsed.success).toBe(true);
+        if (parsed.success) {
+          expect(parsed.data).toEqual(payload);
+        }
+      }
+    });
+
+    it("interval bounds: 5 and 1440 accepted, 4 and 1441 rejected", () => {
+      for (const interval of [5, 1440]) {
+        expect(
+          saveSsoConfigSchema.safeParse({
+            provider: "ldap",
+            ldapGroupSyncIntervalMinutes: interval,
+          }).success,
+        ).toBe(true);
+      }
+      for (const interval of [4, 1441]) {
+        expect(
+          saveSsoConfigSchema.safeParse({
+            provider: "ldap",
+            ldapGroupSyncIntervalMinutes: interval,
+          }).success,
+        ).toBe(false);
+      }
+    });
+
+    it("non-integer interval rejected", () => {
+      expect(
+        saveSsoConfigSchema.safeParse({
+          provider: "ldap",
+          ldapGroupSyncIntervalMinutes: 60.5,
+        }).success,
+      ).toBe(false);
+    });
+
+    it("response schema parses a legacy payload without sync fields", () => {
+      const parsed = ssoConfigResponseSchema.safeParse({
+        id: "cfg-legacy",
+        provider: "oidc",
+        enabled: true,
+        clientId: null,
+        discoveryUrl: null,
+        entryPoint: null,
+        cert: null,
+        entityId: null,
+        redirectUri: null,
+        createdAt: "2026-12-28T00:00:00.000Z",
+        updatedAt: "2026-12-28T00:00:00.000Z",
+        clientSecretConfigured: true,
+      });
+      expect(parsed.success).toBe(true);
+    });
+
+    it("response schema parses a payload carrying all sync fields", () => {
+      const parsed = ssoConfigResponseSchema.safeParse({
+        id: "cfg-sync",
+        provider: "ldap",
+        enabled: true,
+        clientId: null,
+        discoveryUrl: null,
+        entryPoint: null,
+        cert: null,
+        entityId: null,
+        redirectUri: null,
+        createdAt: "2026-12-28T00:00:00.000Z",
+        updatedAt: "2026-12-28T00:00:00.000Z",
+        clientSecretConfigured: false,
+        ldapBindPasswordConfigured: true,
+        ldapGroupSyncEnabled: true,
+        ldapGroupSyncIntervalMinutes: 60,
+        ldapGroupSyncLastRunAt: "2026-12-28T12:00:00.000Z",
+        ldapGroupSyncLastRunStatus: "partial",
+        ldapGroupSyncLastRunProcessed: 10,
+        ldapGroupSyncLastRunGranted: 4,
+        ldapGroupSyncLastRunRevoked: 2,
+        ldapGroupSyncLastRunFailed: 1,
+        ldapGroupSyncLastRunSkipped: 3,
+      });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.ldapGroupSyncEnabled).toBe(true);
+        expect(parsed.data.ldapGroupSyncIntervalMinutes).toBe(60);
+        expect(parsed.data.ldapGroupSyncLastRunStatus).toBe("partial");
+        expect(parsed.data.ldapGroupSyncLastRunSkipped).toBe(3);
+      }
+    });
+  });
 });
