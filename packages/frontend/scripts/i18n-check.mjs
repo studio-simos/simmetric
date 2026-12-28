@@ -21,9 +21,10 @@
  *      `t(key, { defaultValue })`) are skipped; fully dynamic calls are counted
  *      and printed, not failed.
  *
- * The TypeScript compiler (already a devDependency) parses the production
- * sources, so strings, comments, JSX and template expressions need no custom
- * lexer.
+ * A file-local source-text scanner (comment, string, template and regex
+ * literal aware) classifies the calls, so no TypeScript compiler API is
+ * needed (removed in TypeScript 7). A quote with no closing partner before
+ * the end of its line is treated as plain JSX text, not a string.
  *
  * `--self-test` runs five in-memory negative fixtures (missing base, missing
  * plural form, invalid locale form, unresolved literal, unresolved template
@@ -34,7 +35,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import process from "node:process";
-import ts from "typescript";
 
 const LOCALES = ["en", "it", "de", "es", "fr", "pt", "ru", "zh"];
 const FRONTEND_DIR = join(import.meta.dirname, "..");
@@ -154,63 +154,380 @@ function prefixResolves(prefix, englishKeys, englishBases) {
   return false;
 }
 
+/** True when a `/` at slashIdx begins a regex literal rather than a division. */
+function isRegexStart(src, slashIdx) {
+  if (src[slashIdx - 1] === "<") return false; // JSX closing tag
+  let i = slashIdx - 1;
+  while (i >= 0 && /\s/.test(src[i] ?? "")) i--;
+  if (i < 0) return true;
+  const ch = src[i] ?? "";
+  if ("(,=:[!&|?{};+-*%<>~^".includes(ch)) return true;
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = i;
+    while (start >= 0 && /[A-Za-z0-9_$]/.test(src[start] ?? "")) start--;
+    const word = src.slice(start + 1, i + 1);
+    return [
+      "return", "case", "typeof", "instanceof", "in", "of", "new",
+      "delete", "void", "throw", "do", "else", "yield", "await",
+    ].includes(word);
+  }
+  return false;
+}
+
+/** Index just past the regex literal starting at slashIdx. */
+function skipRegexLiteral(src, slashIdx) {
+  let inClass = false;
+  for (let i = slashIdx + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "\n") return slashIdx + 1;
+    if (ch === "[") {
+      inClass = true;
+      continue;
+    }
+    if (ch === "]") {
+      inClass = false;
+    }
+    if (ch === "/" && !inClass) {
+      let j = i + 1;
+      while (j < src.length && /[a-z]/i.test(src[j] ?? "")) j++;
+      return j;
+    }
+  }
+  return src.length;
+}
+
+/**
+ * Blank out comments while preserving string/template/regex literals and the
+ * exact character length (newlines kept).
+ */
+function stripComments(src) {
+  const out = src.split("");
+  let state = "code";
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (state === "code") {
+      if (ch === "/" && next === "/") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "line";
+        i++;
+      } else if (ch === "/" && next === "*") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "block";
+        i++;
+      } else if (ch === "/" && isRegexStart(src, i)) {
+        i = skipRegexLiteral(src, i) - 1;
+      } else if (ch === "'" || ch === '"' || ch === "`") {
+        state = ch;
+      }
+    } else if (state === "line") {
+      if (ch === "\n") state = "code";
+      else out[i] = " ";
+    } else if (state === "block") {
+      if (ch === "*" && next === "/") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "code";
+        i++;
+      } else if (ch !== "\n") {
+        out[i] = " ";
+      }
+    } else {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === state) {
+        state = "code";
+      } else if (ch === "\n" && state !== "`") {
+        state = "code";
+      }
+    }
+  }
+  return out.join("");
+}
+
+/** Read a single/double-quoted string literal; null when unterminated on the line. */
+function readQuoted(src, start) {
+  const quote = src[start];
+  let value = "";
+  for (let i = start + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\n") return null;
+    if (ch === "\\") {
+      const esc = src[i + 1];
+      value += esc === "n" ? "\n" : esc === "t" ? "\t" : (esc ?? "");
+      i++;
+      continue;
+    }
+    if (ch === quote) return { value, end: i + 1 };
+    value += ch;
+  }
+  return null;
+}
+
+/** Index just past the matching `}` for a `${` starting at openBraceIdx (at `{`). */
+function skipTemplateExpression(src, openBraceIdx) {
+  let depth = 0;
+  for (let i = openBraceIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"') {
+      const q = readQuoted(src, i);
+      i = q ? q.end - 1 : i;
+      continue;
+    }
+    if (ch === "`") {
+      i = readTemplate(src, i).end - 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return src.length;
+}
+
+/** Read a template literal; returns head/value, hasExpr and the index past the closing backtick. */
+function readTemplate(src, start) {
+  let out = "";
+  for (let i = start + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\\") {
+      out += src[i + 1] ?? "";
+      i++;
+      continue;
+    }
+    if (ch === "`") {
+      return { head: out, value: out, hasExpr: false, end: i + 1 };
+    }
+    if (ch === "$" && src[i + 1] === "{") {
+      const head = out;
+      i = skipTemplateExpression(src, i + 1) - 1;
+      // scan to the closing backtick for the call end
+      let j = i + 1;
+      for (; j < src.length; j++) {
+        if (src[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (src[j] === "`") break;
+      }
+      return { head, value: head, hasExpr: true, end: Math.min(j + 1, src.length) };
+    }
+    out += ch;
+  }
+  return { head: out, value: out, hasExpr: false, end: src.length };
+}
+
+/** Index just past the matching close bracket for an open bracket at openIdx. */
+function skipBalanced(src, openIdx, openCh, closeCh) {
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"') {
+      const q = readQuoted(src, i);
+      i = q ? q.end - 1 : i;
+      continue;
+    }
+    if (ch === "`") {
+      i = readTemplate(src, i).end - 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return src.length;
+}
+
+/** True when the argument after the top-level comma at commaIdx is a safe fallback. */
+function safeFallbackFromComma(src, commaIdx) {
+  let p = commaIdx + 1;
+  while (p < src.length && /\s/.test(src[p])) p++;
+  const ch = src[p];
+  if (ch === '"' || ch === "'") return readQuoted(src, p) !== null;
+  if (ch === "`") {
+    const tpl = readTemplate(src, p);
+    return !tpl.hasExpr;
+  }
+  if (ch === "{") {
+    const end = skipBalanced(src, p, "{", "}");
+    const body = src.slice(p + 1, end - 1);
+    return /(^|[{,])\s*defaultValue\s*(?=[,:}])/.test(body);
+  }
+  return false;
+}
+
+/** True when the second argument is a safe fallback (`t(key, "text")` or `{ defaultValue }`). */
+function hasSafeFallback(src, afterFirst) {
+  let p = afterFirst;
+  while (p < src.length && /\s/.test(src[p])) p++;
+  if (src[p] !== ",") return false;
+  return safeFallbackFromComma(src, p);
+}
+
+/** Index of the first top-level comma in src[start, limit), or -1. */
+function firstTopLevelComma(src, start, limit) {
+  let depth = 0;
+  for (let i = start; i < limit; i++) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      const q = readQuoted(src, i);
+      i = q ? q.end - 1 : i;
+      continue;
+    }
+    if (ch === "`") {
+      i = readTemplate(src, i).end - 1;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    else if (ch === "," && depth === 0) return i;
+  }
+  return -1;
+}
+
 /**
  * Extract `t()` / `i18n.t()` usages from one source file.
  * Returns `{ file, literal: string[], template: string[], dynamic: string[] }`.
  */
 function extractUsage(sourceText, fileName = "fixture.tsx") {
-  const kind = fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const sourceFile = ts.createSourceFile(
-    fileName,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true,
-    kind,
-  );
+  const src = stripComments(sourceText);
   const usage = { file: fileName, literal: [], template: [], dynamic: [] };
+  const n = src.length;
+  const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
+  const isIdentPart = (ch) => /[A-Za-z0-9_$]/.test(ch ?? "");
+  const skipWs = (p) => {
+    while (p < n && /\s/.test(src[p])) p++;
+    return p;
+  };
 
-  const visit = (node) => {
-    if (ts.isCallExpression(node)) {
-      const expression = node.expression;
-      const isT = ts.isIdentifier(expression) && expression.text === "t";
-      const isI18nT =
-        ts.isPropertyAccessExpression(expression) &&
-        expression.name.text === "t" &&
-        ts.isIdentifier(expression.expression) &&
-        expression.expression.text === "i18n";
-
-      if (isT || isI18nT) {
-        const second = node.arguments[1];
-        let safeFallback = false;
-        if (second) {
-          if (ts.isStringLiteralLike(second)) {
-            safeFallback = true;
-          } else if (ts.isObjectLiteralExpression(second)) {
-            safeFallback = second.properties.some(
-              (property) =>
-                property.name &&
-                ts.isIdentifier(property.name) &&
-                property.name.text === "defaultValue",
-            );
+  const scanRange = (start, end) => {
+    let i = start;
+    while (i < end) {
+      const ch = src[i];
+      if (ch === '"' || ch === "'") {
+        const q = readQuoted(src, i);
+        i = q ? q.end : i + 1; // an unterminated quote is plain JSX text
+        continue;
+      }
+      if (ch === "`") {
+        // skip the literal text but still scan `${ … }` expressions for calls
+        let k = i + 1;
+        while (k < end) {
+          const c = src[k];
+          if (c === "\\") {
+            k += 2;
+            continue;
           }
+          if (c === "`") {
+            k++;
+            break;
+          }
+          if (c === "$" && src[k + 1] === "{") {
+            const close = skipTemplateExpression(src, k + 1);
+            scanRange(k + 2, Math.min(close - 1, end));
+            k = close;
+            continue;
+          }
+          k++;
         }
+        i = k;
+        continue;
+      }
+      if (ch === "/" && isRegexStart(src, i)) {
+        i = skipRegexLiteral(src, i);
+        continue;
+      }
+      if (!isIdentStart(ch)) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < end && isIdentPart(src[j])) j++;
 
-        const first = node.arguments[0];
-        if (!safeFallback) {
-          if (first && ts.isStringLiteralLike(first)) {
-            usage.literal.push(first.text);
-          } else if (first && ts.isTemplateExpression(first)) {
-            usage.template.push(first.head.text);
-          } else {
-            usage.dynamic.push(node.getText(sourceFile));
+      // i18n.t( — or t( — at a call position
+      let argStart = -1;
+      if (src.slice(i, j) === "t") {
+        let p = i - 1;
+        while (p >= 0 && /\s/.test(src[p])) p--;
+        if (src[p] !== ".") {
+          const open = skipWs(j);
+          if (src[open] === "(") argStart = open + 1;
+        }
+      } else if (src.slice(i, j) === "i18n") {
+        const dot = skipWs(j);
+        if (src[dot] === ".") {
+          const tStart = skipWs(dot + 1);
+          if (src[tStart] === "t" && !isIdentPart(src[tStart + 1] ?? "")) {
+            const open = skipWs(tStart + 1);
+            if (src[open] === "(") argStart = open + 1;
           }
         }
       }
+
+      if (argStart === -1) {
+        i = j;
+        continue;
+      }
+
+      const p = skipWs(argStart);
+      const first = src[p];
+      if (first === '"' || first === "'") {
+        const q = readQuoted(src, p);
+        if (q) {
+          if (!hasSafeFallback(src, q.end)) usage.literal.push(q.value);
+          i = q.end;
+        } else {
+          i = p + 1;
+        }
+      } else if (first === "`") {
+        const tpl = readTemplate(src, p);
+        if (!hasSafeFallback(src, tpl.end)) {
+          if (tpl.hasExpr) usage.template.push(tpl.head);
+          else usage.literal.push(tpl.value);
+        }
+        i = tpl.end;
+      } else {
+        const openParen = argStart - 1;
+        const close = skipBalanced(src, openParen, "(", ")");
+        const comma = firstTopLevelComma(src, argStart, close - 1);
+        const safe = comma !== -1 && safeFallbackFromComma(src, comma);
+        if (!safe) usage.dynamic.push(src.slice(i, close));
+        i = argStart; // keep scanning inside the arguments for nested calls
+      }
     }
-    ts.forEachChild(node, visit);
   };
 
-  visit(sourceFile);
+  scanRange(0, n);
   return usage;
 }
 

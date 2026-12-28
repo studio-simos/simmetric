@@ -3,11 +3,14 @@
 Dated: 2026-12-28
 
 This is the dated evidence record for the TypeScript 7.1.2 compatibility spike
-(TECH-01, TECH-02, D-04, D-05, D-06, D-07). This run re-measured the toolchain
-after the two Jest suites were ported off the classic TypeScript compiler JS
-API (`packages/shared/src/__tests__/loadEnv.test.ts` and
-`packages/widget/src/__tests__/widgetImageExclusion.test.ts`) and after
-`pnpm peers check` was made green (the `ws` override scoped to `:prod`,
+(TECH-01, TECH-02, D-04, D-05, D-06, D-07). This is the post-porting re-run:
+it re-measured the toolchain after the two Jest suites were ported off the
+classic TypeScript compiler JS API (`packages/shared/src/__tests__/loadEnv.test.ts`
+and `packages/widget/src/__tests__/widgetImageExclusion.test.ts`) and after
+`pnpm peers check` was made green. `packages/frontend/scripts/i18n-check.mjs`
+(the `pnpm i18n:check` gate in `pnpm check:push` and CI) was ported off the same
+removed API when re-verification caught it after the bump; the main-tree
+post-bump section below records its green runs (the `ws` override scoped to `:prod`,
 `graphology-types` and `openapi-types` declared as server devDependencies). A
 disposable sibling worktree (`../simmetric-chat-ts7-spike`, detached at main
 HEAD `f6de54e22dc6ee766622795705f48fdcd3abc508`, 2026-12-28) was created from
@@ -42,10 +45,19 @@ verbatim.
 | turbo | 2.11.17 | none | `pnpm typecheck` and `pnpm build` | PASS | exit 0; `Tasks: 7 successful, 7 total` (typecheck, 2.247s) and `Tasks: 8 successful, 8 total` (build, 23.43s) |
 | tsc (TypeScript build) | 7.1.2 (`pnpm exec tsc --version` -> `Version 7.1.2`) | n/a | `pnpm typecheck`, `pnpm --filter @simmetric-chat/shared build`, `pnpm build` | PASS | exit 0 for all three; all five packages typecheck and emit cleanly |
 | pnpm peers check | pnpm 12.30.1 | none reported for typescript | `pnpm peers check` | PASS | exit 0; `Peer dependencies are satisfied. Declaration warnings follow.` (49 `WARN` lines for already-resolved undeclared peers); no unmet or missing peer |
+| i18n-check (frontend script) | node v26.13.1, `packages/frontend/scripts/i18n-check.mjs` (file-local source-text scanner, no TypeScript compiler API) | none | `pnpm i18n:check` | PASS | exit 0; `SELF_TEST_OK (6/6 arms behaved as expected)`; `i18n:check OK (3386 base keys × 8 locales, 46 plural families, 3516 literal, 86 template, 89 dynamic, 0 missing)`; widget gate `pnpm --filter @simmetric-chat/widget i18n:check` exit 0 |
 
 ## Failing evidence
 
 None — every gate in the matrix exits 0 under TypeScript 7.1.2.
+
+The first post-porting re-run recorded only the worktree matrix and omitted
+`pnpm i18n:check`; a re-verification then caught that `packages/frontend/scripts/i18n-check.mjs`
+still imported the removed classic TypeScript compiler API (`ts.createSourceFile`,
+`ts.isCallExpression`, `ts.forEachChild`) and crashed under 7.1.2. The script now
+classifies `t()` / `i18n.t()` calls with a file-local comment/string/template/
+regex-aware source-text scanner (including calls inside `${…}` template
+expressions), and `pnpm i18n:check` plus the full `pnpm check:push` exit 0.
 
 Operational notes, recorded verbatim:
 
@@ -99,6 +111,8 @@ re-run on the bumped main tree (commit `25e367e64`, 2026-12-28):
 | Doc gates | `pnpm check:docs`, `pnpm changelog:check`, `node scripts/generate-notices.cjs --check` | PASS | exit 0; 24 `[Unreleased]` entries; notices up to date (967 packages) |
 | Spike self-test | `node scripts/typescript7-spike.test.cjs` | PASS | `11 passed, 0 failed` (GO verdict matches main-tree pins) |
 | Lint migration self-test | `node scripts/oxlint-migration.test.cjs` | PASS | `9 passed, 0 failed` (frontend literal `7.1.2`, 175-entry catalog) |
+| i18n gate | `pnpm i18n:check` and `pnpm --filter @simmetric-chat/widget i18n:check` | PASS | exit 0; frontend `i18n:check OK (3386 base keys × 8 locales, 46 plural families, 3516 literal, 86 template, 89 dynamic, 0 missing)` with `SELF_TEST_OK (6/6 arms)` |
+| Full push gate | `pnpm check:push` | PASS | exit 0 (hygiene, docs, scripts, db:generate, shared build, typecheck, lint, knip, changelog:check, i18n:check, deps:check, license checks, secret audit 7623 files / 0 hits) |
 
 The peer fixes that cleared the last D-07 gate are part of the tree the spike
 ran on: the `ws@>=5.0.0 <5.2.8` override is scoped to `:prod` (so the
