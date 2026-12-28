@@ -74,6 +74,38 @@ Operational notes, recorded verbatim:
  Tasks:    7 successful, 7 total
 ```
 
+## Main-tree post-bump verification
+
+After the worktree evidence above, the D-07 GO bump landed in the main tree:
+`typescript` is `7.1.2` in the `pnpm-workspace.yaml` catalog and in the
+`packages/frontend/package.json` literal, `pnpm-lock.yaml`,
+`THIRD_PARTY_NOTICES.md` and `docs/LICENSE_AUDIT.md` were regenerated, and the
+doc pin claims were updated (`docs/DEVELOPMENT.md`, `docs/DEPENDENCIES.md`,
+`docs/OXLINT_MIGRATION.md`, `packages/server/README.md`,
+`packages/frontend/AGENTS.md`, `scripts/oxlint-migration.test.cjs`). The gates
+re-run on the bumped main tree (commit `25e367e64`, 2026-12-28):
+
+| Check | Command | Result | Evidence excerpt |
+|-------|---------|--------|------------------|
+| Typescript version | `pnpm exec tsc --version` | PASS | `Version 7.1.2`; catalog `typescript: 7.1.2`, frontend literal `"typescript": "7.1.2"` |
+| Frozen install | `pnpm install --frozen-lockfile` | PASS | exit 0 |
+| Prisma client | `pnpm db:generate` | PASS | exit 0; `Tasks: 1 successful, 1 total` (client regenerated before typecheck) |
+| Typecheck | `pnpm typecheck` | PASS | exit 0; `Tasks: 7 successful, 7 total` |
+| Lint | `pnpm lint` | PASS | exit 0; `Tasks: 7 successful, 7 total` |
+| Dead code | `pnpm knip` | PASS | exit 0 |
+| Peers | `pnpm peers check` | PASS | exit 0 |
+| Tests | `pnpm test` | PASS | exit 0; `Tasks: 9 successful, 9 total`; shared 43 suites / 1239 tests, widget 35 / 555, collector 25 / 285, frontend Vitest 353 files / 3986 passed (3 skipped), server 530 suites / 8957 passed (3 skipped) |
+| Build | `pnpm build` and `pnpm --filter @simmetric-chat/widget build:widget` | PASS | exit 0; `Tasks: 8 successful, 8 total`; widget `✓ built in 510ms` |
+| Doc gates | `pnpm check:docs`, `pnpm changelog:check`, `node scripts/generate-notices.cjs --check` | PASS | exit 0; 24 `[Unreleased]` entries; notices up to date (967 packages) |
+| Spike self-test | `node scripts/typescript7-spike.test.cjs` | PASS | `11 passed, 0 failed` (GO verdict matches main-tree pins) |
+| Lint migration self-test | `node scripts/oxlint-migration.test.cjs` | PASS | `9 passed, 0 failed` (frontend literal `7.1.2`, 175-entry catalog) |
+
+The peer fixes that cleared the last D-07 gate are part of the tree the spike
+ran on: the `ws@>=5.0.0 <5.2.8` override is scoped to `:prod` (so the
+`isomorphic-ws@4.0.1` peer range stays `*`), and `graphology-types ^0.24.8`
+plus `openapi-types ^13.1.1` are declared as server devDependencies through
+the catalog.
+
 ## Verdict
 
 Verdict: GO — under TypeScript 7.1.2 every gate exits 0 including `pnpm peers check`, so per D-07 TypeScript 7.1.2 lands in the main tree (catalog and frontend literal pins at 7.1.2, lockfile and license notices regenerated).
