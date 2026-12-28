@@ -92,4 +92,97 @@ assertGroupAbsent('source comments', [
   'e2e/lib/prisma.ts',
 ]);
 
+// (g) the dated spike evidence document (Phase 287-04, TECH-02, D-07).
+assert.ok(
+  fs.existsSync(path.join(REPO_ROOT, 'docs/TYPESCRIPT7_SPIKE.md')),
+  'docs/TYPESCRIPT7_SPIKE.md must exist',
+);
+const spikeDoc = read('docs/TYPESCRIPT7_SPIKE.md');
+const spikeLines = spikeDoc.split('\n');
+
+assert.ok(
+  spikeLines.some((line) => /^Dated: [0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(line)),
+  'docs/TYPESCRIPT7_SPIKE.md must carry a Dated: YYYY-MM-DD line',
+);
+passed += 1;
+console.log('PASS (spike doc) dated evidence line present');
+
+const verdictLines = spikeLines.filter((line) => /^Verdict:/.test(line));
+assert.strictEqual(
+  verdictLines.length,
+  1,
+  `docs/TYPESCRIPT7_SPIKE.md must have exactly one Verdict: line (found ${verdictLines.length})`,
+);
+passed += 1;
+console.log('PASS (spike doc) exactly one Verdict: line');
+
+const REQUIRED_TOOLS = [
+  'oxlint',
+  'knip',
+  'vite',
+  'prisma',
+  'jest',
+  '@swc/jest',
+  'tsx',
+  'tsc',
+  'turbo',
+];
+for (const tool of REQUIRED_TOOLS) {
+  assert.ok(
+    spikeDoc.includes(tool),
+    `docs/TYPESCRIPT7_SPIKE.md must mention the ${tool} matrix row`,
+  );
+}
+passed += 1;
+console.log(`PASS (spike doc) covers all ${REQUIRED_TOOLS.length} required tools`);
+
+assert.ok(
+  read('docs/INDEX.md').includes('TYPESCRIPT7_SPIKE.md'),
+  'docs/INDEX.md must link TYPESCRIPT7_SPIKE.md',
+);
+passed += 1;
+console.log('PASS (docs) INDEX.md links TYPESCRIPT7_SPIKE.md');
+
+// (h) D-07 pin consistency between the verdict and the main-tree typescript pins.
+const catalogMatch = read('pnpm-workspace.yaml').match(/^  typescript:\s*(\S+)\s*$/m);
+assert.ok(catalogMatch, 'pnpm-workspace.yaml must declare a catalog typescript entry');
+const catalogPin = catalogMatch[1];
+
+for (const rel of [
+  'package.json',
+  'packages/shared/package.json',
+  'packages/server/package.json',
+  'packages/collector/package.json',
+  'packages/widget/package.json',
+]) {
+  const manifest = JSON.parse(read(rel));
+  const declared =
+    manifest.dependencies?.typescript ?? manifest.devDependencies?.typescript;
+  assert.strictEqual(
+    declared,
+    'catalog:',
+    `${rel} must consume the catalog typescript entry as catalog:`,
+  );
+}
+
+const frontendManifest = JSON.parse(read('packages/frontend/package.json'));
+const frontendPin =
+  frontendManifest.dependencies?.typescript ??
+  frontendManifest.devDependencies?.typescript;
+const verdictLine = verdictLines[0];
+
+if (/DEFERRED/.test(verdictLine)) {
+  assert.strictEqual(catalogPin, '^6.0.3', 'DEFERRED verdict requires catalog typescript ^6.0.3');
+  assert.strictEqual(frontendPin, '~6.0.3', 'DEFERRED verdict requires frontend typescript ~6.0.3');
+  passed += 1;
+  console.log('PASS (D-07) DEFERRED verdict matches main-tree typescript pins');
+} else if (/\bGO\b/.test(verdictLine)) {
+  assert.strictEqual(catalogPin, '7.1.2', 'GO verdict requires catalog typescript 7.1.2');
+  assert.strictEqual(frontendPin, '7.1.2', 'GO verdict requires frontend typescript 7.1.2');
+  passed += 1;
+  console.log('PASS (D-07) GO verdict matches main-tree typescript pins');
+} else {
+  assert.fail(`Unrecognized Verdict line: ${verdictLine}`);
+}
+
 console.log(`\ntypescript7-spike self-test: ${passed} passed, 0 failed`);

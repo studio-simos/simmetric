@@ -22,6 +22,8 @@ Simmetric Chat runs **six test tasks across seven packages**: **vitest 5** (`^5.
 
 The Jest configs (four project configs plus three integration configs) transform TypeScript with **`@swc/jest`**; no other transformer is declared in devDependencies. The frontend runs through Vite's own transform pipeline (`vitest.config.ts`), so it needs neither `@swc/jest` nor another TypeScript transformer. Both Rust crates (`wasm-core` and the desktop shell) use cargo's built-in test harness; neither has a Jest/vitest config.
 
+The dated TypeScript 7.1.2 compatibility spike and its verdict are recorded in [TYPESCRIPT7_SPIKE.md](TYPESCRIPT7_SPIKE.md).
+
 ### Package test runners
 
 Turborepo runs each package's own runner; there is **no root aggregator** (the former root `jest.config.cjs` was removed on 2026-10-24 — `jest` is not a root dependency, so the file could not be invoked):

@@ -39,6 +39,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | [WIDGET.md](WIDGET.md) | Embeddable chat widget integration guide + `simmetric:*` postMessage protocol reference |
 | [SCALING.md](SCALING.md) | Horizontal scaling: Redis layer, SSE fan-out, pg-boss, provider topologies, Milvus §8 |
 | [REPO_BOUNDARIES.md](REPO_BOUNDARIES.md) | The 4-repo boundary map (AGPL core vs private plugins) — CI-enforced |
+| [TYPESCRIPT7_SPIKE.md](TYPESCRIPT7_SPIKE.md) | TypeScript 7.1.2 compatibility spike: per-tool matrix, failing evidence and dated verdict |
 
 ---
 
