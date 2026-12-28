@@ -388,6 +388,10 @@ try {
     assert.ok(source.includes("report.pass('orphans'"), 'the harness must assert no orphan processes');
     assert.ok(source.includes('fs.closeSync(fd)'), 'the app log fd must be closed after spawn');
     assert.ok(
+      source.includes("path.join('/tmp', 'sm-home-')"),
+      'the smoke temp HOME must be short under /tmp for the macOS sun_path limit',
+    );
+    assert.ok(
       source.includes('session.child = child'),
       'the spawned child must be registered for cleanup before any throwing check',
     );

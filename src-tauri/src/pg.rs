@@ -294,6 +294,34 @@ pub fn initdb_args(
     initdb_args_for(TargetOs::current(), pgdata, user, share_dir, pwfile)
 }
 
+/// Maximum length of a Unix socket path on macOS: `sun_path` is 104 bytes
+/// including the terminating NUL (Linux is slightly larger, so macOS is the
+/// conservative bound for both).
+pub const UNIX_SOCKET_PATH_MAX_BYTES: usize = 103;
+
+/// Maximum socket-directory length for `port`: PostgreSQL appends
+/// `/.s.PGSQL.<port>` to the directory, and the resulting path must fit
+/// [`UNIX_SOCKET_PATH_MAX_BYTES`].
+pub fn max_socket_dir_len(port: u16) -> usize {
+    let socket_file = format!("/.s.PGSQL.{port}");
+    UNIX_SOCKET_PATH_MAX_BYTES.saturating_sub(socket_file.len())
+}
+
+/// Fail closed before `pg_ctl start` when the socket directory leaves no room
+/// for PostgreSQL's `/.s.PGSQL.<port>` socket file.
+pub fn check_socket_dir_len(port: u16, socket_dir: &Path) -> Result<(), String> {
+    let max = max_socket_dir_len(port);
+    let actual = socket_dir.to_string_lossy().len();
+    if actual > max {
+        return Err(format!(
+            "the PostgreSQL Unix socket directory path is too long ({actual} > {max} bytes for \
+             port {port}): {}. Use a shorter data directory path (for example under /tmp).",
+            socket_dir.display()
+        ));
+    }
+    Ok(())
+}
+
 /// `pg_ctl start` arguments for `target`: loopback TCP only.
 ///
 /// Linux adds a private Unix socket directory; Windows has no Unix sockets, so
@@ -495,6 +523,8 @@ pub fn start_pg(
     // Windows binds TCP loopback only (D-06): there is no Unix socket
     // directory to create and `start_args_for` omits unix_socket_directories.
     if matches!(TargetOs::current(), TargetOs::Linux | TargetOs::MacOs) {
+        check_socket_dir_len(port, socket_dir)
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
         fs::create_dir_all(socket_dir)?;
     }
     if let Some(parent) = log_file.parent() {
@@ -1085,6 +1115,52 @@ mod tests {
         assert!(!joined.contains("-d simmetricchat"), "{joined}");
         assert!(joined.contains("-h /data/pgdata/sock"), "{joined}");
         assert!(joined.contains("-p 55432"), "{joined}");
+    }
+
+    #[test]
+    fn socket_dir_length_guard_reserves_room_for_the_socket_file() {
+        assert_eq!(max_socket_dir_len(65535), 88);
+        assert_eq!(max_socket_dir_len(5432), 89);
+        assert_eq!(max_socket_dir_len(65535), UNIX_SOCKET_PATH_MAX_BYTES - "/.s.PGSQL.65535".len());
+
+        let max = max_socket_dir_len(54321);
+        let at_limit = format!("/{}", "a".repeat(max - 1));
+        assert_eq!(at_limit.len(), max);
+        assert!(
+            check_socket_dir_len(54321, Path::new(&at_limit)).is_ok(),
+            "a directory at the exact limit must be accepted"
+        );
+
+        let too_long = format!("/{}", "a".repeat(max));
+        let err = check_socket_dir_len(54321, Path::new(&too_long))
+            .expect_err("a directory that leaves no room for /.s.PGSQL.<port> must be rejected");
+        assert!(err.contains("too long"), "{err}");
+        assert!(err.contains("socket"), "{err}");
+        assert!(err.contains(&too_long), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_pg_rejects_a_socket_dir_longer_than_sun_path_allows() {
+        let layout = layout();
+        let long = std::env::temp_dir().join(format!(
+            "simmetric-chat-pg-long-{}-{}",
+            std::process::id(),
+            "a".repeat(120)
+        ));
+        let err = start_pg(
+            &layout,
+            Path::new("/data/pgdata"),
+            54321,
+            &long,
+            Path::new("/tmp/simmetric-chat-pg.log"),
+        )
+        .expect_err("overlong socket dir must fail closed before spawning pg_ctl");
+        assert!(err.to_string().contains("too long"), "{err}");
+        assert!(
+            !long.exists(),
+            "the guard must run before creating the socket directory"
+        );
     }
 
     #[cfg(unix)]

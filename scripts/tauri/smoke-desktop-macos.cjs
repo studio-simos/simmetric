@@ -729,9 +729,18 @@ async function runShellArm({
 
 /* ───────────────────────────── arm (b): runtime ─────────────────────── */
 
-/** A short socket directory: macOS `sun_path` is 104 bytes (guard at 100). */
+/** A short socket directory: macOS `sun_path` is 104 bytes (103 max path). */
 function makeShortSocketDir() {
   return fs.mkdtempSync(path.join('/tmp', 'sm-'));
+}
+
+/**
+ * A short temp HOME under `/tmp`: on macOS `os.tmpdir()` is
+ * `/var/folders/<2>/<32>/T/`, and the app's `pgdata/sock/.s.PGSQL.<port>` would
+ * exceed the 104-byte `sun_path` limit.
+ */
+function makeShortTempHome() {
+  return fs.mkdtempSync(path.join('/tmp', 'sm-home-'));
 }
 
 async function runRuntimeArm({ resourceRoot, workDir, report }) {
@@ -901,6 +910,7 @@ async function runSmoke(opts) {
   const report = createReporter();
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-smoke-mac-'));
   const appLogPath = path.join(workDir, 'app.log');
+  let tempHome = null;
   let shell = null;
   let child = null;
   const session = { child: null, manifest: null, pgdata: null };
@@ -949,8 +959,8 @@ async function runSmoke(opts) {
     const appDir = copyAppToCleanDir(appSource, workDir);
     report.pass('clean-app-copy', appDir);
 
-    const tempHome = path.join(workDir, 'home');
-    fs.mkdirSync(tempHome, { recursive: true });
+    tempHome = makeShortTempHome();
+    report.pass('temp-home', tempHome);
 
     shell = await runShellArm({
       appDir,
@@ -1001,6 +1011,13 @@ async function runSmoke(opts) {
         spawnSync('hdiutil', dmgDetachArgs(mountDir), { encoding: 'utf8', timeout: 120_000 });
       } catch {
         // Best-effort detach.
+      }
+    }
+    if (tempHome) {
+      try {
+        fs.rmSync(tempHome, { recursive: true, force: true });
+      } catch {
+        // Best-effort temp cleanup.
       }
     }
     try {

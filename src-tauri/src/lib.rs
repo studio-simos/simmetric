@@ -392,6 +392,15 @@ fn boot(
     // local-security boundary by construction.
     let setup_token = generate_nonce()?;
     let socket_dir = dirs.pgdata.join("sock");
+    // Fail closed before initdb when the Unix socket path cannot fit the
+    // platform's `sun_path` limit (104 bytes on macOS, including the NUL; 103
+    // usable). PostgreSQL appends `/.s.PGSQL.<port>` to the directory.
+    if matches!(
+        platform::TargetOs::current(),
+        platform::TargetOs::Linux | platform::TargetOs::MacOs
+    ) {
+        pg::check_socket_dir_len(ports.pg, &socket_dir)?;
+    }
     let database_url = pg::database_url(ports.pg, &bundle.pg_password);
 
     // ── PostgreSQL: guard, initdb, start, readiness, database ───────────
