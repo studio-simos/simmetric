@@ -9,7 +9,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "build:widget": "vite build --config vite.widget.config.mts",
-    "lint": "eslint src/",
+    "lint": "oxlint src/",
     "test": "jest",
     "typecheck": "tsc --noEmit",
     "i18n:check": "node scripts/i18n-check.cjs --self-test && node scripts/i18n-check.cjs"

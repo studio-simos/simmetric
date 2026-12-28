@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node scripts/copy-build-assets.cjs",
     "dev": "tsx watch src/index.ts",
-    "lint": "eslint src/",
+    "lint": "oxlint src/",
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "test:integration": "jest --config jest.config.integration.js --forceExit",

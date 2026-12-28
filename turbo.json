@@ -1,6 +1,7 @@
 {
   "$schema": "https://v2-10-7.turborepo.dev/schema.json",
   "globalEnv": ["RUSTFLAGS"],
+  "globalDependencies": [".oxlintrc.json", "pnpm-workspace.yaml"],
   "tasks": {
     "build": {
       "dependsOn": ["^build", "db:generate"],
