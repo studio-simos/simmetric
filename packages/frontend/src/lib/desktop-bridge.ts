@@ -5,12 +5,13 @@
 
 /**
  * SSR-safe seam onto the Tauri shell's keyring-backed session commands
- * (G-265-1). Plan 09 exposes `window.__TAURI__.core.invoke` and grants the
- * main window only the three `*_session_token` commands; this module is the
- * one place the frontend reaches them.
+ * (G-265-1, D-13). The global Tauri façade is off (`withGlobalTauri: false`);
+ * Tauri 2.13 still injects the internals object in the main document, this
+ * first-party module is its only consumer in the bundle, and the capability
+ * grants the main window only the session and OAuth commands.
  *
  * Every entry point is safe in the web build and during SSR: with no Tauri
- * global the read resolves to `null` and the writers are no-ops. Transport
+ * internals the read resolves to `null` and the writers are no-ops. Transport
  * failures never throw — the session simply stays in the per-origin
  * `localStorage` copy, which is what the gate already trusts.
  */
@@ -25,21 +26,21 @@ interface TauriCore {
 }
 
 /**
- * The Tauri core object, re-read on every call: the global is injected by the
- * shell before the page scripts run, but evaluating it per call keeps the seam
- * testable and honest about a missing global. `null` outside the shell.
+ * The Tauri internals object, re-read on every call: the shell injects it
+ * before the page scripts run, and evaluating it per call keeps the seam
+ * testable and honest about a missing shell. `null` outside the shell.
  */
 function tauriCore(): TauriCore | null {
   if (typeof window === "undefined") return null;
-  const global = (
-    window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }
-  ).__TAURI__;
-  const invoke = global?.core?.invoke;
+  const internals = (
+    window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } }
+  ).__TAURI_INTERNALS__;
+  const invoke = internals?.invoke;
   if (typeof invoke !== "function") return null;
   return { invoke: invoke as TauriInvoke };
 }
 
-/** True only when the page runs inside the desktop shell (Tauri global present). */
+/** True only when the page runs inside the desktop shell (Tauri internals present). */
 export function isDesktopShell(): boolean {
   return tauriCore() !== null;
 }

@@ -19,10 +19,14 @@ type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unkno
 const invoke = vi.fn<Invoke>();
 
 function installTauri(): void {
-  (window as unknown as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+    invoke,
+  };
 }
 
 function removeTauri(): void {
+  delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
+    .__TAURI_INTERNALS__;
   delete (window as unknown as { __TAURI__?: unknown }).__TAURI__;
 }
 
@@ -34,8 +38,18 @@ beforeEach(() => {
 afterEach(() => removeTauri());
 
 describe("desktop-bridge", () => {
-  it("reports no shell without the Tauri global", () => {
+  it("reports no shell without the Tauri internals", () => {
     expect(isDesktopShell()).toBe(false);
+  });
+
+  it("does not use the removed global Tauri façade", async () => {
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
+      core: { invoke },
+    };
+
+    expect(isDesktopShell()).toBe(false);
+    await expect(loadSessionToken()).resolves.toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("loads the session token through load_session_token", async () => {

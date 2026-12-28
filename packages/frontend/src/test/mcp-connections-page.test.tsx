@@ -55,7 +55,8 @@ beforeEach(() => {
   setToken("jwt");
 });
 afterEach(() => {
-  delete (window as unknown as { __TAURI__?: unknown }).__TAURI__;
+  delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
+    .__TAURI_INTERNALS__;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -64,7 +65,9 @@ type TauriInvoke = (command: string, args?: Record<string, unknown>) => Promise<
 
 function installTauri(invoke: TauriInvoke) {
   const mock = vi.fn<TauriInvoke>(invoke);
-  (window as unknown as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke: mock } };
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+    invoke: mock,
+  };
   return mock;
 }
 
