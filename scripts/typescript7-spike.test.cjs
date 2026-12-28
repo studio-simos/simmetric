@@ -127,10 +127,16 @@ const REQUIRED_TOOLS = [
   'tsc',
   'turbo',
 ];
+const matrixRows = spikeLines.filter((line) => /^\|\s*[^|]+\|/.test(line));
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 for (const tool of REQUIRED_TOOLS) {
+  const toolCellPattern = new RegExp(
+    `(^|[^a-z0-9])${escapeRegex(tool)}([^a-z0-9]|$)`,
+    'i',
+  );
   assert.ok(
-    spikeDoc.includes(tool),
-    `docs/TYPESCRIPT7_SPIKE.md must mention the ${tool} matrix row`,
+    matrixRows.some((row) => toolCellPattern.test(row.split('|')[1].trim())),
+    `docs/TYPESCRIPT7_SPIKE.md matrix row missing for ${tool}`,
   );
 }
 passed += 1;
