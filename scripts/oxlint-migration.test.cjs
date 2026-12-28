@@ -276,6 +276,18 @@ for (const rule of [...REACT_COMPILER_ERROR_RULES, ...REACT_COMPILER_DEFERRED_RU
     `frontend test override must turn react/${rule} off`,
   );
 }
+const ignores = Array.isArray(oxlintrc.ignorePatterns) ? oxlintrc.ignorePatterns : [];
+const cjsIdx = ignores.indexOf('**/*.cjs');
+const negIdx = ignores.indexOf('!packages/frontend/**/*.cjs');
+assert.ok(
+  cjsIdx !== -1 && negIdx === cjsIdx + 1,
+  'ignorePatterns must negate **/*.cjs for packages/frontend immediately after it',
+);
+const ignoresAfterNegation = ignores.slice(negIdx + 1);
+assert.ok(
+  ignoresAfterNegation.includes('**/dist/**') && ignoresAfterNegation.includes('**/node_modules/**'),
+  'directory ignores **/dist/** and **/node_modules/** must follow the frontend .cjs negation',
+);
 pass('c', '.oxlintrc.json strict JSON, 8 error / 4 deferred React Compiler rules, all overrides present');
 
 // (d) Both deleted ESLint config files are gone.
