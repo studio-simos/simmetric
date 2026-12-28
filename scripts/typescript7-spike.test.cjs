@@ -176,19 +176,20 @@ const frontendPin =
   frontendManifest.dependencies?.typescript ??
   frontendManifest.devDependencies?.typescript;
 const verdictLine = verdictLines[0];
+const verdictMatch = verdictLine.match(/^Verdict:\s*(DEFERRED|GO)(?=\s|$)/);
+assert.ok(verdictMatch, `Unrecognized Verdict line: ${verdictLine}`);
+const isDeferred = verdictMatch[1] === 'DEFERRED';
 
-if (/DEFERRED/.test(verdictLine)) {
+if (isDeferred) {
   assert.strictEqual(catalogPin, '^6.0.3', 'DEFERRED verdict requires catalog typescript ^6.0.3');
   assert.strictEqual(frontendPin, '~6.0.3', 'DEFERRED verdict requires frontend typescript ~6.0.3');
   passed += 1;
   console.log('PASS (D-07) DEFERRED verdict matches main-tree typescript pins');
-} else if (/\bGO\b/.test(verdictLine)) {
+} else {
   assert.strictEqual(catalogPin, '7.1.2', 'GO verdict requires catalog typescript 7.1.2');
   assert.strictEqual(frontendPin, '7.1.2', 'GO verdict requires frontend typescript 7.1.2');
   passed += 1;
   console.log('PASS (D-07) GO verdict matches main-tree typescript pins');
-} else {
-  assert.fail(`Unrecognized Verdict line: ${verdictLine}`);
 }
 
 console.log(`\ntypescript7-spike self-test: ${passed} passed, 0 failed`);
