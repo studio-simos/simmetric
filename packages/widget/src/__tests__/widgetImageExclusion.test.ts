@@ -23,8 +23,6 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import * as ts from "typescript";
-
 import { widgetChatRequestSchema, widgetConfigResponseSchema } from "@simmetric-chat/shared";
 import { toWireConfig } from "../routes/config";
 
@@ -50,32 +48,121 @@ const MESSAGE_BUBBLE_PROPS = [
 // so the pin can stay a strict `/image/i` check.
 const FAVICON_MIME = "image/svg+xml";
 
-/**
- * Strip comments so the scans pin CODE, not prose — via the TypeScript
- * scanner rather than a regex. The scanner tokenizes strings and templates
- * first, so a `*` `/` pair inside a literal is never mistaken for a
- * block-comment boundary; the original formatting is preserved everywhere
- * else (only comment ranges are blanked), so the structural regexes below
- * keep matching the real source shape.
- */
-const codeOnly = (src: string): string => {
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.JSX, src);
-  const ranges: Array<[number, number]> = [];
-  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
-    if (
-      token === ts.SyntaxKind.SingleLineCommentTrivia ||
-      token === ts.SyntaxKind.MultiLineCommentTrivia
-    ) {
-      ranges.push([scanner.getTokenPos(), scanner.getTextPos()]);
+/** True when a `/` at slashIdx begins a regex literal rather than a division. */
+function isRegexStart(src: string, slashIdx: number): boolean {
+  // JSX closing tags (`</div>`) are not regex literals.
+  if (src[slashIdx - 1] === "<") return false;
+  let i = slashIdx - 1;
+  while (i >= 0 && /\s/.test(src[i] ?? "")) i--;
+  if (i < 0) return true;
+  const ch = src[i] ?? "";
+  if ("(,=:[!&|?{};+-*%<>~^".includes(ch)) return true;
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = i;
+    while (start >= 0 && /[A-Za-z0-9_$]/.test(src[start] ?? "")) start--;
+    const word = src.slice(start + 1, i + 1);
+    return [
+      "return",
+      "case",
+      "typeof",
+      "instanceof",
+      "in",
+      "of",
+      "new",
+      "delete",
+      "void",
+      "throw",
+      "do",
+      "else",
+      "yield",
+      "await",
+    ].includes(word);
+  }
+  return false;
+}
+
+/** Index just past the regex literal starting at slashIdx. */
+function skipRegexLiteral(src: string, slashIdx: number): number {
+  let inClass = false;
+  for (let i = slashIdx + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "\n") return slashIdx + 1;
+    if (ch === "[") {
+      inClass = true;
+      continue;
+    }
+    if (ch === "]") {
+      inClass = false;
+      continue;
+    }
+    if (ch === "/" && !inClass) {
+      let j = i + 1;
+      while (j < src.length && /[a-z]/i.test(src[j] ?? "")) j++;
+      return j;
     }
   }
-  let out = "";
-  let pos = 0;
-  for (const [start, end] of ranges) {
-    out += src.slice(pos, start) + " ";
-    pos = end;
+  return src.length;
+}
+
+/**
+ * Strip comments so the scans pin CODE, not prose — with a file-local
+ * source-text scanner rather than the removed TypeScript compiler API. The
+ * scanner tracks single-quoted, double-quoted, template and regex literals
+ * first, so a `//` or `/*` inside a literal is never mistaken for a comment;
+ * comment characters become spaces while newlines are preserved and the
+ * original formatting is untouched, so the structural regexes below keep
+ * matching the real source shape.
+ */
+const codeOnly = (src: string): string => {
+  const out = src.split("");
+  let state = "code";
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (state === "code") {
+      if (ch === "/" && next === "/") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "line";
+        i++;
+      } else if (ch === "/" && next === "*") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "block";
+        i++;
+      } else if (ch === "/" && isRegexStart(src, i)) {
+        i = skipRegexLiteral(src, i) - 1;
+      } else if (ch === "'" || ch === '"' || ch === "`") {
+        state = ch;
+      }
+    } else if (state === "line") {
+      if (ch === "\n") state = "code";
+      else out[i] = " ";
+    } else if (state === "block") {
+      if (ch === "*" && next === "/") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "code";
+        i++;
+      } else if (ch !== "\n") {
+        out[i] = " ";
+      }
+    } else {
+      // Inside a string or template literal delimited by `state`.
+      if (ch === "\\") {
+        i++;
+      } else if (ch === state) {
+        state = "code";
+      } else if (ch === "\n" && state !== "`") {
+        state = "code";
+      }
+    }
   }
-  return out + src.slice(pos);
+  return out.join("");
 };
 
 const SOURCE_EXTENSIONS = /\.(?:[cm]?ts|tsx|js|jsx)$/;

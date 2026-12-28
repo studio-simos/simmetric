@@ -33,8 +33,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import * as ts from "typescript";
-
 import {
   loadRootEnv,
   findRepoRoot,
@@ -295,8 +293,9 @@ describe("parser grammar", () => {
 //   1. no Node-only loader marker may appear in either browser root;
 //   2. no value import / value re-export of the bare shared barrel may appear
 //      in the frontend client graph.
-// `typescript` is already a shared devDependency; the jest transform is
-// @swc/jest, but the compiler API is a plain CommonJS require at runtime.
+// The barrel guard reads comment-stripped source text with a small file-local
+// scanner instead of the classic TypeScript compiler API (removed in
+// TypeScript 7), so the suite also runs under the native TypeScript 7 package.
 
 /** Walk up from this test file to the pnpm workspace root. */
 function repoRoot(): string {
@@ -337,55 +336,377 @@ function isTestPath(root: string, file: string): boolean {
 
 const BARREL_SPECIFIER = "@simmetric-chat/shared";
 
+/** True when a `/` at slashIdx begins a regex literal rather than a division. */
+function isRegexStart(src: string, slashIdx: number): boolean {
+  // JSX closing tags (`</div>`) are not regex literals.
+  if (src[slashIdx - 1] === "<") return false;
+  let i = slashIdx - 1;
+  while (i >= 0 && /\s/.test(src[i] ?? "")) i--;
+  if (i < 0) return true;
+  const ch = src[i] ?? "";
+  if ("(,=:[!&|?{};+-*%<>~^".includes(ch)) return true;
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = i;
+    while (start >= 0 && /[A-Za-z0-9_$]/.test(src[start] ?? "")) start--;
+    const word = src.slice(start + 1, i + 1);
+    return [
+      "return",
+      "case",
+      "typeof",
+      "instanceof",
+      "in",
+      "of",
+      "new",
+      "delete",
+      "void",
+      "throw",
+      "do",
+      "else",
+      "yield",
+      "await",
+    ].includes(word);
+  }
+  return false;
+}
+
+/** Index just past the regex literal starting at slashIdx. */
+function skipRegexLiteral(src: string, slashIdx: number): number {
+  let inClass = false;
+  for (let i = slashIdx + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "\n") return slashIdx + 1;
+    if (ch === "[") {
+      inClass = true;
+      continue;
+    }
+    if (ch === "]") {
+      inClass = false;
+      continue;
+    }
+    if (ch === "/" && !inClass) {
+      let j = i + 1;
+      while (j < src.length && /[a-z]/i.test(src[j] ?? "")) j++;
+      return j;
+    }
+  }
+  return src.length;
+}
+
+/** Index just past a single- or double-quoted string literal at quoteIdx. */
+function skipQuoted(src: string, quoteIdx: number, quote: string): number {
+  for (let i = quoteIdx + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === quote) return i + 1;
+    if (ch === "\n") return i;
+  }
+  return src.length;
+}
+
+/** Index of the `}` matching the `{` at openIdx, skipping nested literals. */
+function skipBalancedBraces(src: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"') {
+      i = skipQuoted(src, i, ch) - 1;
+      continue;
+    }
+    if (ch === "`") {
+      i = skipTemplateLiteral(src, i) - 1;
+      continue;
+    }
+    if (ch === "/" && isRegexStart(src, i)) {
+      i = skipRegexLiteral(src, i) - 1;
+      continue;
+    }
+    if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return src.length - 1;
+}
+
+/** Index just past the template literal starting at backtickIdx. */
+function skipTemplateLiteral(src: string, backtickIdx: number): number {
+  let i = backtickIdx + 1;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") return i + 1;
+    if (ch === "$" && src[i + 1] === "{") {
+      i = skipBalancedBraces(src, i + 1) + 1;
+      continue;
+    }
+    i++;
+  }
+  return src.length;
+}
+
+/** Blank line and block comments while preserving strings, regexes and newlines. */
+function stripComments(source: string): string {
+  const out = source.split("");
+  let state = "code";
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (state === "code") {
+      if (ch === "/" && next === "/") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "line";
+        i++;
+      } else if (ch === "/" && next === "*") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "block";
+        i++;
+      } else if (ch === "/" && isRegexStart(source, i)) {
+        i = skipRegexLiteral(source, i) - 1;
+      } else if (ch === "'" || ch === '"') {
+        state = ch;
+      } else if (ch === "`") {
+        i = skipTemplateLiteral(source, i) - 1;
+      }
+    } else if (state === "line") {
+      if (ch === "\n") state = "code";
+      else out[i] = " ";
+    } else if (state === "block") {
+      if (ch === "*" && next === "/") {
+        out[i] = " ";
+        out[i + 1] = " ";
+        state = "code";
+        i++;
+      } else if (ch !== "\n") {
+        out[i] = " ";
+      }
+    } else {
+      // Inside a string literal delimited by `state`.
+      if (ch === "\\") {
+        i++;
+      } else if (ch === state) {
+        state = "code";
+      } else if (ch === "\n" && state !== "`") {
+        state = "code";
+      }
+    }
+  }
+  return out.join("");
+}
+
+/** Blank literals so line-start keyword scans never fire inside them. */
+function maskLiterals(source: string): string {
+  const out = source.split("");
+  let quote: string | null = null;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i] ?? "";
+    if (quote) {
+      if (ch === "\\") {
+        out[i] = " ";
+        if (i + 1 < source.length) {
+          out[i + 1] = source[i + 1] === "\n" ? "\n" : " ";
+          i++;
+        }
+      } else if (ch === quote) {
+        out[i] = " ";
+        quote = null;
+      } else if (ch === "\n") {
+        quote = null;
+      } else {
+        out[i] = " ";
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out[i] = " ";
+      continue;
+    }
+    if (ch === "`") {
+      const end = skipTemplateLiteral(source, i);
+      for (let k = i; k < end; k++) {
+        if (source[k] !== "\n") out[k] = " ";
+      }
+      i = end - 1;
+      continue;
+    }
+    if (ch === "/" && isRegexStart(source, i)) {
+      const end = skipRegexLiteral(source, i);
+      for (let k = i; k < end; k++) {
+        if (source[k] !== "\n") out[k] = " ";
+      }
+      i = end - 1;
+    }
+  }
+  return out.join("");
+}
+
+interface TopLevelDeclaration {
+  start: number;
+  keyword: "import" | "export";
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
+}
+
+/** Find import/export keywords anchored at top-level line starts. */
+function findTopLevelDeclarations(src: string): TopLevelDeclaration[] {
+  const masked = maskLiterals(src);
+  const found: TopLevelDeclaration[] = [];
+  const re = /^[ \t]*(import|export)\b/gm;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(masked)) !== null) {
+    const keyword = match[1] as "import" | "export";
+    found.push({ start: match.index + match[0].length - keyword.length, keyword });
+  }
+  return found;
+}
+
+function skipWhitespace(src: string, idx: number): number {
+  let i = idx;
+  while (i < src.length && /\s/.test(src[i] ?? "")) i++;
+  return i;
+}
+
+/** Locate the `from "specifier"` tail of an import/export declaration. */
+function findFromSpecifier(
+  src: string,
+  start: number,
+): { fromIndex: number; specifier: string } | null {
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let i = start;
+  while (i < src.length) {
+    const ch = src[i] ?? "";
+    if (ch === "'" || ch === '"') {
+      i = skipQuoted(src, i, ch);
+      continue;
+    }
+    if (ch === "`") {
+      i = skipTemplateLiteral(src, i);
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      i++;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      i++;
+      continue;
+    }
+    if (braceDepth === 0 && parenDepth === 0) {
+      if (ch === ";") return null;
+      if (ch === "\n") {
+        // Multi-line declarations may put `from` on a later line.
+        let next = i + 1;
+        while (next < src.length && /\s/.test(src[next] ?? "")) next++;
+        if (!/^from\b/.test(src.slice(next, next + 5))) return null;
+        i = next;
+        continue;
+      }
+      if (
+        ch === "f" &&
+        src.startsWith("from", i) &&
+        !isWordChar(src[i - 1]) &&
+        !isWordChar(src[i + 4])
+      ) {
+        const j = skipWhitespace(src, i + 4);
+        const quote = src[j];
+        if (quote !== "'" && quote !== '"') return null;
+        const end = skipQuoted(src, j, quote);
+        return {
+          fromIndex: i,
+          specifier: src.slice(j + 1, end - 1),
+        };
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
+/** True when every binding in a named clause is `type`-prefixed. */
+function namedItemsAllTypeOnly(inner: string): boolean {
+  return inner
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .every((item) => /^type\s+\S/.test(item));
+}
+
+/** Match a bare `{ ... }` named-imports/exports clause. */
+function namedOnlyClause(clause: string): RegExpMatchArray | null {
+  return clause.match(/^\{([\s\S]*)\}$/);
+}
+
 /** Offenders from one file's top-level import/export declarations. */
 function barrelValueOffenders(file: string, source: string): string[] {
-  const sourceFile = ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const stripped = stripComments(source);
   const offenders: string[] = [];
 
-  for (const statement of sourceFile.statements) {
-    if (ts.isImportDeclaration(statement)) {
-      const specifier = statement.moduleSpecifier;
-      if (!ts.isStringLiteral(specifier) || specifier.text !== BARREL_SPECIFIER) continue;
-
-      const clause = statement.importClause;
-      if (!clause) {
-        offenders.push(`${file}: side-effect import of the barrel`);
+  for (const declaration of findTopLevelDeclarations(stripped)) {
+    if (declaration.keyword === "import") {
+      const clauseStart = skipWhitespace(stripped, declaration.start + "import".length);
+      const first = stripped[clauseStart];
+      if (first === "'" || first === '"') {
+        const end = skipQuoted(stripped, clauseStart, first);
+        if (stripped.slice(clauseStart + 1, end - 1) === BARREL_SPECIFIER) {
+          offenders.push(`${file}: side-effect import of the barrel`);
+        }
         continue;
       }
-      if (clause.isTypeOnly) continue;
-      if (
-        clause.namedBindings &&
-        ts.isNamedImports(clause.namedBindings) &&
-        clause.namedBindings.elements.every((element) => element.isTypeOnly)
-      ) {
-        continue;
-      }
+      const tail = findFromSpecifier(stripped, clauseStart);
+      if (!tail || tail.specifier !== BARREL_SPECIFIER) continue;
+      const clause = stripped.slice(clauseStart, tail.fromIndex).trim();
+      if (/^type\b/.test(clause)) continue;
+      const named = namedOnlyClause(clause);
+      if (named && namedItemsAllTypeOnly(named[1] ?? "")) continue;
       offenders.push(`${file}: value import from the barrel`);
       continue;
     }
 
-    if (ts.isExportDeclaration(statement)) {
-      const specifier = statement.moduleSpecifier;
-      if (!specifier || !ts.isStringLiteral(specifier) || specifier.text !== BARREL_SPECIFIER) {
-        continue;
-      }
-      if (statement.isTypeOnly) continue;
-      if (
-        statement.exportClause &&
-        ts.isNamedExports(statement.exportClause) &&
-        statement.exportClause.elements.every((element) => element.isTypeOnly)
-      ) {
-        continue;
-      }
-      // A re-export carries a runtime binding exactly like a value import.
-      offenders.push(`${file}: value re-export of the barrel`);
+    let clauseStart = skipWhitespace(stripped, declaration.start + "export".length);
+    let isTypeOnly = false;
+    if (/^type\b/.test(stripped.slice(clauseStart))) {
+      isTypeOnly = true;
+      clauseStart = skipWhitespace(stripped, clauseStart + "type".length);
     }
+    const head = stripped[clauseStart];
+    if (head !== "*" && head !== "{") continue;
+    const tail = findFromSpecifier(stripped, clauseStart);
+    if (!tail || tail.specifier !== BARREL_SPECIFIER) continue;
+    if (isTypeOnly) continue;
+    const clause = stripped.slice(clauseStart, tail.fromIndex).trim();
+    const named = namedOnlyClause(clause);
+    if (named && namedItemsAllTypeOnly(named[1] ?? "")) continue;
+    // A re-export carries a runtime binding exactly like a value import.
+    offenders.push(`${file}: value re-export of the barrel`);
   }
 
   return offenders;
