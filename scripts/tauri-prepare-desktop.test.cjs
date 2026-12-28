@@ -1414,6 +1414,504 @@ try {
     pass('macOS target descriptors, pins, host mapping, --check and Tauri overlay files hold');
   }
 
+  // ── Group 21: macOS staging (285-01) ─────────────────────────────────────
+  {
+    const macho = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x00, 0x00]);
+    const writeFileDeep = (root, rel, content) => {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+      return full;
+    };
+
+    // extractZipUnixVerified: list -> validate -> unzip -q; traversal and errors fail closed.
+    {
+      const dest = path.join(makeFixture(), 'dest');
+      const calls = [];
+      const run = (command, args) => {
+        calls.push({ command, args });
+        if (args[0] === '-Z1') {
+          return { status: 0, stdout: 'a/b.txt\nc/d.txt\n', stderr: '' };
+        }
+        assert.deepStrictEqual(args, ['-q', 'archive.zip', '-d', dest]);
+        writeFileDeep(dest, 'a/b.txt', 'x');
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      const entries = tool.extractZipUnixVerified('archive.zip', dest, run);
+      assert.deepStrictEqual(entries, ['a/b.txt', 'c/d.txt']);
+      assert.deepStrictEqual(calls[0], { command: 'unzip', args: ['-Z1', 'archive.zip'] });
+      assert.deepStrictEqual(calls[1], { command: 'unzip', args: ['-q', 'archive.zip', '-d', dest] });
+      assert.ok(fs.existsSync(path.join(dest, 'a', 'b.txt')));
+
+      const badDest = path.join(makeFixture(), 'dest');
+      const badCalls = [];
+      assertThrowsMessage(
+        () =>
+          tool.extractZipUnixVerified('archive.zip', badDest, (command, args) => {
+            badCalls.push({ command, args });
+            return { status: 0, stdout: 'safe.txt\n../evil.txt\n', stderr: '' };
+          }),
+        ['unsafe archive entry', '../evil.txt'],
+      );
+      assert.strictEqual(badCalls.length, 1, 'traversal must abort before extraction');
+      assert.strictEqual(fs.existsSync(badDest), false);
+
+      assertThrowsMessage(
+        () =>
+          tool.extractZipUnixVerified('archive.zip', path.join(makeFixture(), 'd'), () => ({
+            status: 2,
+            stdout: '',
+            stderr: 'boom',
+          })),
+        ['unzip listing failed', 'boom'],
+      );
+    }
+
+    // extractTarGzUnixVerified: tar -tzf -> validate -> tar -xzf -C dest.
+    {
+      const dest = path.join(makeFixture(), 'dest');
+      const calls = [];
+      const run = (command, args) => {
+        calls.push({ command, args });
+        if (args[0] === '-tzf') {
+          return { status: 0, stdout: 'pgvector-0.8.7/Makefile\n', stderr: '' };
+        }
+        assert.deepStrictEqual(args, ['-xzf', 'src.tar.gz', '-C', dest]);
+        writeFileDeep(dest, 'pgvector-0.8.7/Makefile', 'mk');
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      const entries = tool.extractTarGzUnixVerified('src.tar.gz', dest, run);
+      assert.deepStrictEqual(entries, ['pgvector-0.8.7/Makefile']);
+      assert.deepStrictEqual(calls[0], { command: 'tar', args: ['-tzf', 'src.tar.gz'] });
+      assert.deepStrictEqual(calls[1], { command: 'tar', args: ['-xzf', 'src.tar.gz', '-C', dest] });
+      assert.ok(fs.existsSync(path.join(dest, 'pgvector-0.8.7', 'Makefile')));
+
+      const badCalls = [];
+      assertThrowsMessage(
+        () =>
+          tool.extractTarGzUnixVerified('src.tar.gz', path.join(makeFixture(), 'd'), (c, args) => {
+            badCalls.push({ c, args });
+            return { status: 0, stdout: '/etc/passwd\n', stderr: '' };
+          }),
+        ['unsafe archive entry', '/etc/passwd'],
+      );
+      assert.strictEqual(badCalls.length, 1);
+    }
+
+    // stageMacosNode: official darwin tarball -> binaries/simmetric-node-<triple>.
+    for (const [arch, binaryName] of [
+      ['arm64', 'simmetric-node-aarch64-apple-darwin'],
+      ['x64', 'simmetric-node-x86_64-apple-darwin'],
+    ]) {
+      const root = makeFixture();
+      const topDir = `node-v26.13.1-darwin-${arch}`;
+      const run = (command, args) => {
+        if (args[0] === '-tzf') {
+          return { status: 0, stdout: `${topDir}/bin/node\n`, stderr: '' };
+        }
+        const dest = args[args.indexOf('-C') + 1];
+        writeFileDeep(dest, `${topDir}/bin/node`, 'node-bytes');
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      const dest = tool.stageMacosNode('node.tar.gz', root, run, {
+        target: tool.TARGETS[`macos-${arch}`],
+      });
+      assert.strictEqual(dest, path.join(root, 'binaries', binaryName));
+      assert.strictEqual(fs.readFileSync(dest, 'utf8'), 'node-bytes');
+      assert.strictEqual(fs.statSync(dest).mode & 0o111, 0o111);
+    }
+    {
+      const root = makeFixture();
+      const run = (command, args) => {
+        if (args[0] === '-tzf') return { status: 0, stdout: 'other/file\n', stderr: '' };
+        const dest = args[args.indexOf('-C') + 1];
+        writeFileDeep(dest, 'other/file', 'x');
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      assertThrowsMessage(() => tool.stageMacosNode('node.tar.gz', root, run), [
+        'node-v26.13.1-darwin-arm64/bin/node',
+      ]);
+    }
+
+    // stageMacosPostgres: EDB layout, license files, lipo+codesign for Mach-O only.
+    const makePostgresRun = (root, options = {}) => {
+      const calls = [];
+      const files = {
+        'pgsql/bin/postgres': macho,
+        'pgsql/bin/initdb': macho,
+        'pgsql/lib/libpq.5.dylib': macho,
+        'pgsql/lib/postgresql/vector.dylib': macho,
+        'pgsql/share/postgresql/postgres.bki': 'bki',
+        'pgsql/share/postgresql/extension/vector.control': 'control',
+        'pgsql/include/server/postgres.h': 'header',
+        'pgsql/server_license.txt': 'license',
+        'pgsql/commandlinetools_3rd_party_licenses.txt': 'third-party',
+      };
+      const run = (command, args) => {
+        calls.push({ command, args });
+        if (command === 'unzip' && args[0] === '-Z1') {
+          return { status: 0, stdout: `${Object.keys(files).join('\n')}\n`, stderr: '' };
+        }
+        if (command === 'unzip' && args[0] === '-q') {
+          const dest = args[args.indexOf('-d') + 1];
+          for (const [rel, content] of Object.entries(files)) writeFileDeep(dest, rel, content);
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (command === 'lipo') {
+          if (options.lipoStatus) return { status: options.lipoStatus, stdout: '', stderr: 'lipo boom' };
+          const output = args[args.indexOf('-output') + 1];
+          fs.writeFileSync(output, macho);
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (command === 'codesign') {
+          if (options.codesignStatus) {
+            return { status: options.codesignStatus, stdout: '', stderr: 'codesign boom' };
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        return { status: 1, stdout: '', stderr: `unexpected ${command} ${args.join(' ')}` };
+      };
+      return { calls, run };
+    };
+
+    {
+      const root = makeFixture();
+      const { calls, run } = makePostgresRun(root);
+      tool.stageMacosPostgres('postgresql-19.0-3-osx-binaries.zip', root, run, {
+        target: tool.TARGETS['macos-arm64'],
+      });
+      for (const [rel, expected] of Object.entries({
+        'runtime/pg/bin/postgres': macho,
+        'runtime/pg/lib/libpq.5.dylib': macho,
+        'runtime/pg/share/postgresql/postgres.bki': 'bki',
+        'runtime/pg/share/postgresql/extension/vector.control': 'control',
+        'runtime/pg/include/server/postgres.h': 'header',
+        'runtime/pg/server_license.txt': 'license',
+        'runtime/pg/commandlinetools_3rd_party_licenses.txt': 'third-party',
+      })) {
+        assert.ok(fs.existsSync(path.join(root, rel)), `staging is missing ${rel}`);
+        assert.deepStrictEqual(fs.readFileSync(path.join(root, rel)), Buffer.from(expected));
+      }
+      assert.strictEqual(
+        fs.existsSync(path.join(root, 'runtime/pg/share/postgresql/postgresql')),
+        false,
+        'share must not be nested under share/postgresql',
+      );
+      const lipoCalls = calls.filter((call) => call.command === 'lipo');
+      const machoFiles = [
+        'postgres',
+        'initdb',
+        'libpq.5.dylib',
+        'vector.dylib',
+      ];
+      assert.strictEqual(lipoCalls.length, machoFiles.length);
+      for (const call of lipoCalls) {
+        assert.deepStrictEqual(call.args.slice(0, 2), ['-thin', 'arm64']);
+        assert.ok(call.args.includes('-output'));
+      }
+      const codesignCalls = calls.filter((call) => call.command === 'codesign');
+      assert.strictEqual(codesignCalls.length, machoFiles.length);
+      for (const call of codesignCalls) {
+        assert.deepStrictEqual(call.args.slice(0, 3), ['--force', '--sign', '-']);
+      }
+      const orders = calls.filter((c) => c.command === 'lipo' || c.command === 'codesign');
+      for (let i = 0; i < orders.length; i += 2) {
+        assert.strictEqual(orders[i].command, 'lipo');
+        assert.strictEqual(orders[i + 1].command, 'codesign');
+        assert.strictEqual(orders[i].args[2], orders[i + 1].args[3]);
+      }
+    }
+    {
+      const root = makeFixture();
+      const { run } = makePostgresRun(root, { lipoStatus: 1 });
+      assertThrowsMessage(
+        () =>
+          tool.stageMacosPostgres('edb.zip', root, run, {
+            target: tool.TARGETS['macos-arm64'],
+          }),
+        ['lipo -thin arm64 failed', 'lipo boom'],
+      );
+    }
+    {
+      const root = makeFixture();
+      const { run } = makePostgresRun(root, { codesignStatus: 1 });
+      assertThrowsMessage(
+        () =>
+          tool.stageMacosPostgres('edb.zip', root, run, {
+            target: tool.TARGETS['macos-arm64'],
+          }),
+        ['codesign --force --sign - failed', 'codesign boom'],
+      );
+    }
+
+    // pgvector command builder and PGXS build.
+    {
+      const commands = tool.pgvectorBuildCommandsMacos('/app', '/app/pgvector-0.8.7');
+      assert.strictEqual(commands.length, 2);
+      assert.strictEqual(commands[0], 'make -C /app/pgvector-0.8.7 PG_CONFIG=/app/runtime/pg/bin/pg_config');
+      assert.strictEqual(
+        commands[1],
+        'make -C /app/pgvector-0.8.7 PG_CONFIG=/app/runtime/pg/bin/pg_config install',
+      );
+
+      const makePgvectorRun = (root, { installOutputs = ['dylib', 'control', 'sql'], makeStatus = 0 } = {}) => {
+        const makeCalls = [];
+        const run = (command, args) => {
+          if (command === 'tar' && args[0] === '-tzf') {
+            return { status: 0, stdout: 'pgvector-0.8.7/Makefile\n', stderr: '' };
+          }
+          if (command === 'tar' && args[0] === '-xzf') {
+            const dest = args[args.indexOf('-C') + 1];
+            writeFileDeep(dest, 'pgvector-0.8.7/Makefile', 'mk');
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          if (command === 'make') {
+            makeCalls.push({ command, args });
+            if (makeStatus !== 0) return { status: makeStatus, stdout: '', stderr: 'make boom' };
+            if (args.includes('install')) {
+              if (installOutputs.includes('dylib')) {
+                writeFileDeep(root, 'runtime/pg/lib/postgresql/vector.dylib', 'dylib');
+              }
+              if (installOutputs.includes('control')) {
+                writeFileDeep(root, 'runtime/pg/share/postgresql/extension/vector.control', 'control');
+              }
+              if (installOutputs.includes('sql')) {
+                writeFileDeep(root, 'runtime/pg/share/postgresql/extension/vector--0.8.7.sql', 'sql');
+              }
+            }
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          return { status: 1, stdout: '', stderr: 'unexpected' };
+        };
+        return { makeCalls, run };
+      };
+
+      const okRoot = makeFixture();
+      const ok = makePgvectorRun(okRoot);
+      const outputs = tool.buildPgvectorMacos(okRoot, 'pgvector-0.8.7.tar.gz', ok.run, {
+        target: tool.TARGETS['macos-arm64'],
+      });
+      assert.strictEqual(outputs.length, 3);
+      const byArtifact = Object.fromEntries(outputs.map((entry) => [entry.artifact, entry]));
+      assert.strictEqual(
+        byArtifact['pgvector-vector.dylib'].extractedTo,
+        'runtime/pg/lib/postgresql/vector.dylib',
+      );
+      assert.strictEqual(
+        byArtifact['pgvector-vector.control'].extractedTo,
+        'runtime/pg/share/postgresql/extension/vector.control',
+      );
+      assert.strictEqual(
+        byArtifact['pgvector-vector--0.8.7.sql'].extractedTo,
+        'runtime/pg/share/postgresql/extension/vector--0.8.7.sql',
+      );
+      for (const output of outputs) {
+        assert.match(output.sha256, /^[0-9a-f]{64}$/);
+      }
+      assert.strictEqual(ok.makeCalls.length, 2);
+      assert.ok(ok.makeCalls[1].args.includes('install'));
+
+      const missingDylibRoot = makeFixture();
+      assertThrowsMessage(
+        () =>
+          tool.buildPgvectorMacos(
+            missingDylibRoot,
+            'pgvector-0.8.7.tar.gz',
+            makePgvectorRun(missingDylibRoot, { installOutputs: ['control', 'sql'] }).run,
+            { target: tool.TARGETS['macos-arm64'] },
+          ),
+        ['did not produce', 'vector.dylib'],
+      );
+      const missingControlRoot = makeFixture();
+      assertThrowsMessage(
+        () =>
+          tool.buildPgvectorMacos(
+            missingControlRoot,
+            'pgvector-0.8.7.tar.gz',
+            makePgvectorRun(missingControlRoot, { installOutputs: ['dylib', 'sql'] }).run,
+            { target: tool.TARGETS['macos-arm64'] },
+          ),
+        ['did not produce', 'vector.control'],
+      );
+      const failingRoot = makeFixture();
+      assertThrowsMessage(
+        () =>
+          tool.buildPgvectorMacos(
+            failingRoot,
+            'pgvector-0.8.7.tar.gz',
+            makePgvectorRun(failingRoot, { makeStatus: 1 }).run,
+            { target: tool.TARGETS['macos-arm64'] },
+          ),
+        ['pgvector build failed', 'make boom'],
+      );
+    }
+
+    // macosManifest: six-field identity, arch-aware artifacts, localRag/limitations.
+    {
+      const pgvectorOutputs = [
+        {
+          artifact: 'pgvector-vector.dylib',
+          sha256: '1'.repeat(64),
+          extractedTo: 'runtime/pg/lib/postgresql/vector.dylib',
+        },
+      ];
+      const arm = tool.macosManifest(tool.TARGETS['macos-arm64'], {
+        pgvectorOutputs,
+        schemaEngine: 'runtime/server/prisma-engine/schema-engine-darwin-arm64',
+        schemaEngineSha256: '7'.repeat(64),
+        rrfNode: 'runtime/server/native/rrf.node',
+        rrfNodeSha256: '8'.repeat(64),
+      });
+      assert.strictEqual(arm.os, 'macos');
+      assert.strictEqual(arm.arch, 'arm64');
+      assert.strictEqual(arm.targetTriple, 'aarch64-apple-darwin');
+      assert.strictEqual(arm.localRag, true);
+      assert.deepStrictEqual(arm.limitations, []);
+      for (const entry of [...arm.artifacts, arm.node]) {
+        assert.strictEqual(entry.os, 'macos');
+        assert.strictEqual(entry.arch, 'arm64');
+        assert.strictEqual(entry.targetTriple, 'aarch64-apple-darwin');
+        assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+        assert.ok(entry.version);
+        assert.ok(entry.extractedTo);
+      }
+      const armIds = arm.artifacts.map((entry) => entry.artifact);
+      for (const expectedId of [
+        'node',
+        'postgresql-19-macos',
+        'pgvector-0.8.7-source',
+        'pgvector-vector.dylib',
+        'prisma-schema-engine-darwin-arm64',
+        'native-rrf-node',
+        'sharp-darwin-arm64',
+        'onnxruntime-node-darwin-arm64',
+        'lancedb-darwin-arm64',
+      ]) {
+        assert.ok(armIds.includes(expectedId), `macOS arm64 manifest is missing ${expectedId}`);
+      }
+
+      const x64 = tool.macosManifest(tool.TARGETS['macos-x64'], {
+        schemaEngine: 'runtime/server/prisma-engine/schema-engine-darwin',
+        schemaEngineSha256: '7'.repeat(64),
+        rrfNode: 'runtime/server/native/rrf.node',
+        rrfNodeSha256: '8'.repeat(64),
+      });
+      assert.strictEqual(x64.os, 'macos');
+      assert.strictEqual(x64.arch, 'x64');
+      assert.strictEqual(x64.targetTriple, 'x86_64-apple-darwin');
+      assert.strictEqual(x64.localRag, false);
+      assert.deepStrictEqual(x64.limitations, [
+        'local-onnx-embeddings-unavailable',
+        'local-lancedb-unavailable',
+      ]);
+      const x64Ids = x64.artifacts.map((entry) => entry.artifact);
+      assert.ok(x64Ids.includes('prisma-schema-engine-darwin'));
+      assert.ok(x64Ids.includes('sharp-darwin-x64'));
+      assert.ok(!x64Ids.some((id) => id.includes('onnxruntime-node') || id.includes('lancedb')));
+    }
+
+    // pruneRuntime macOS: keeps vector.dylib + licenses, drops build inputs and foreign ONNX.
+    {
+      const sharedKeep = [
+        'pg/lib/postgresql/vector.dylib',
+        'pg/lib/postgresql/plpgsql.dylib',
+        'pg/lib/libpq.5.dylib',
+        'pg/server_license.txt',
+        'pg/commandlinetools_3rd_party_licenses.txt',
+        'server/native/rrf.node',
+      ];
+      const sharedDrop = [
+        'pg/include/server/postgres.h',
+        'pg/doc/postgres.html',
+        'pg/stackbuilder.app/Contents/Info.plist',
+        'pg/bin/pg_config',
+        'pg/lib/postgresql/pgxs/src/makefiles/pgxs.mk',
+        'pg/lib/libpgcommon.a',
+        'pg/lib/postgresql/btree_gin.dylib',
+      ];
+      for (const [arch, keepOnnx, dropOnnx] of [
+        ['arm64', 'darwin/arm64/onnxruntime_binding.node', 'darwin/x64/onnxruntime_binding.node'],
+        ['x64', null, 'darwin/arm64/onnxruntime_binding.node'],
+      ]) {
+        const root = makeFixture();
+        const runtime = path.join(root, 'runtime');
+        const keep = [...sharedKeep];
+        const drop = [...sharedDrop];
+        if (keepOnnx) keep.push(`collector/node_modules/onnxruntime-node/bin/napi-v6/${keepOnnx}`);
+        drop.push(`collector/node_modules/onnxruntime-node/bin/napi-v6/${dropOnnx}`);
+        drop.push('collector/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/onnxruntime_binding.node');
+        drop.push('collector/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node');
+        for (const rel of [...keep, ...drop]) {
+          writeFileDeep(runtime, rel, 'x');
+        }
+        const removed = tool.pruneRuntime(root, `macos-${arch}`);
+        assert.ok(removed > 0, `macos-${arch} prune must report removed bytes`);
+        for (const rel of keep) {
+          assert.ok(fs.existsSync(path.join(runtime, rel)), `macos-${arch} prune must keep runtime/${rel}`);
+        }
+        for (const rel of drop) {
+          assert.ok(!fs.existsSync(path.join(runtime, rel)), `macos-${arch} prune must drop runtime/${rel}`);
+        }
+        if (arch === 'x64') {
+          assert.strictEqual(
+            fs.existsSync(
+              path.join(runtime, 'collector/node_modules/onnxruntime-node/bin/napi-v6/darwin'),
+            ),
+            false,
+            'empty darwin dir must be removed on macos-x64',
+          );
+        }
+      }
+    }
+
+    // Host guard and tampered pins fail closed before any download or write.
+    {
+      let downloads = 0;
+      const download = () => {
+        downloads += 1;
+        return 'archive';
+      };
+      assertThrowsMessage(
+        () => tool.payloadFor('macos-arm64', makeFixture(), { platform: 'linux', download }),
+        ['macos-arm64', 'darwin', 'linux'],
+      );
+      assert.strictEqual(downloads, 0);
+
+      const arm = tool.TARGETS['macos-arm64'];
+      const originalPins = arm.pins;
+      try {
+        arm.pins = [
+          ...originalPins,
+          { id: 'bad-sha', version: '1', sha256: 'xyz', url: 'https://example.com/a' },
+        ];
+        const root = makeFixture();
+        assertThrowsMessage(
+          () => tool.payloadFor('macos-arm64', root, { platform: 'darwin', download }),
+          ['invalid pins', 'bad-sha'],
+        );
+        assert.strictEqual(downloads, 0, 'malformed pins must fail before any download');
+        assert.strictEqual(fs.existsSync(path.join(root, 'runtime')), false);
+        assert.strictEqual(fs.existsSync(path.join(root, 'binaries')), false);
+      } finally {
+        arm.pins = originalPins;
+      }
+      try {
+        arm.pins = originalPins.filter((pin) => pin.id !== 'postgresql-19-macos');
+        assertThrowsMessage(
+          () => tool.payloadFor('macos-arm64', makeFixture(), { platform: 'darwin', download }),
+          ['pin postgresql-19-macos is missing'],
+        );
+        assert.strictEqual(downloads, 0, 'a missing pin must fail before any download');
+      } finally {
+        arm.pins = originalPins;
+      }
+      assertThrowsMessage(() => tool.payloadMacos('linux-x64', makeFixture(), { platform: 'darwin' }), [
+        'requires a macos target',
+      ]);
+    }
+    pass('macOS extraction, EDB staging/thinning, pgvector build, manifest, prune and guards hold');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {

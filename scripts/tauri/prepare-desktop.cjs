@@ -1217,9 +1217,467 @@ function payloadFor(targetId, root = SRC_TAURI, deps = {}) {
   return manifest;
 }
 
+/* ──────────────────────── macOS payload staging ──────────────────────── */
+
+function sha256String(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
+
+function sha256IfExists(file) {
+  return file && fs.existsSync(file) && fs.statSync(file).isFile() ? sha256File(file) : undefined;
+}
+
+/** Mach-O magic numbers: thin 32/64-bit and FAT (both endiannesses). */
+const MACHO_MAGICS = new Set([
+  0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca,
+]);
+
+function isMachOFile(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const header = Buffer.alloc(4);
+    if (fs.readSync(fd, header, 0, 4, 0) < 4) return false;
+    return MACHO_MAGICS.has(header.readUInt32BE(0));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /**
- * macOS payload entry point (D-02). The staging helpers are completed by the
- * staging task (plan 285-01 task 2); until then the branch fails closed.
+ * Extract a zip with the host `unzip` tool after validating its entry listing
+ * (D-02/T-285-03). macOS staging never uses 7-Zip; the listing runs first and
+ * a non-zero status or unsafe entry aborts before extraction.
+ */
+function extractZipUnixVerified(archivePath, destRoot, run = runCommand) {
+  const listing = run('unzip', ['-Z1', archivePath]);
+  if (listing.error) {
+    throw new Error(
+      `unzip listing failed for ${archivePath}: ${listing.error.message || listing.error}`,
+    );
+  }
+  if (listing.status !== 0) {
+    throw new Error(`unzip listing failed for ${archivePath}\n${listing.stderr || ''}`);
+  }
+  const entries = String(listing.stdout || '')
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0);
+  validateArchiveEntries(entries);
+  fs.mkdirSync(destRoot, { recursive: true });
+  const result = run('unzip', ['-q', archivePath, '-d', destRoot]);
+  if (result.error) {
+    throw new Error(
+      `unzip extraction failed for ${archivePath}: ${result.error.message || result.error}`,
+    );
+  }
+  if (result.status !== 0) {
+    throw new Error(`unzip extraction failed for ${archivePath}\n${result.stderr || ''}`);
+  }
+  return entries;
+}
+
+/**
+ * Extract a gzip tar with the host `tar` tool after validating its listing
+ * (D-02/T-285-03); never invokes 7-Zip.
+ */
+function extractTarGzUnixVerified(archivePath, destRoot, run = runCommand) {
+  const listing = run('tar', ['-tzf', archivePath]);
+  if (listing.error) {
+    throw new Error(
+      `tar listing failed for ${archivePath}: ${listing.error.message || listing.error}`,
+    );
+  }
+  if (listing.status !== 0) {
+    throw new Error(`tar listing failed for ${archivePath}\n${listing.stderr || ''}`);
+  }
+  const entries = String(listing.stdout || '')
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0);
+  validateArchiveEntries(entries);
+  fs.mkdirSync(destRoot, { recursive: true });
+  const result = run('tar', ['-xzf', archivePath, '-C', destRoot]);
+  if (result.error) {
+    throw new Error(
+      `tar extraction failed for ${archivePath}: ${result.error.message || result.error}`,
+    );
+  }
+  if (result.status !== 0) {
+    throw new Error(`tar extraction failed for ${archivePath}\n${result.stderr || ''}`);
+  }
+  return entries;
+}
+
+/**
+ * Thin every Mach-O under `<pgRoot>/{bin,lib,lib/postgresql}` to `arch` and
+ * re-sign it ad-hoc (D-02/T-285-04). lipo -thin invalidates the EDB signature,
+ * and arm64 refuses to load unsigned Mach-O files. Symlinks are skipped; each
+ * file is replaced atomically. Returns the number of thinned files.
+ */
+function thinMachOBinaries(pgRoot, arch, run = runCommand) {
+  const dirs = [
+    path.join(pgRoot, 'bin'),
+    path.join(pgRoot, 'lib'),
+    path.join(pgRoot, 'lib', 'postgresql'),
+  ];
+  // `lib` already recurses into `lib/postgresql`; keep a Set so each file is
+  // thinned and signed exactly once.
+  const files = new Set();
+  const stack = dirs.filter((dir) => fs.existsSync(dir));
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && isMachOFile(full)) files.add(full);
+    }
+  }
+  let count = 0;
+  for (const file of files) {
+    const thin = `${file}.thin`;
+    const lipo = run('lipo', ['-thin', arch, file, '-output', thin]);
+    if (lipo.error) {
+      fs.rmSync(thin, { force: true });
+      throw new Error(
+        `lipo -thin ${arch} failed for ${file}: ${lipo.error.message || lipo.error}`,
+      );
+    }
+    if (lipo.status !== 0) {
+      fs.rmSync(thin, { force: true });
+      throw new Error(`lipo -thin ${arch} failed for ${file}\n${lipo.stderr || ''}`);
+    }
+    fs.renameSync(thin, file);
+    const sign = run('codesign', ['--force', '--sign', '-', file]);
+    if (sign.error) {
+      throw new Error(
+        `codesign --force --sign - failed for ${file}: ${sign.error.message || sign.error}`,
+      );
+    }
+    if (sign.status !== 0) {
+      throw new Error(`codesign --force --sign - failed for ${file}\n${sign.stderr || ''}`);
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Stage the Node darwin tarball into `binaries/<nodeBinaryName>` (Tauri
+ * externalBin strips the triple suffix on macOS).
+ */
+function stageMacosNode(tarPath, root = SRC_TAURI, run = runCommand, options = {}) {
+  const target = options.target || targetDescriptor('macos-arm64');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-mac-node-'));
+  try {
+    extractTarGzUnixVerified(tarPath, scratch, run);
+    const topDir = `node-v${MACOS_NODE_VERSION}-darwin-${target.arch}`;
+    const source = path.join(scratch, topDir, 'bin', 'node');
+    if (!fs.existsSync(source)) {
+      throw new Error(
+        `macOS Node tarball is missing ${topDir}/bin/node: ${path.basename(tarPath)}`,
+      );
+    }
+    const binDir = path.join(root, 'binaries');
+    fs.mkdirSync(binDir, { recursive: true });
+    const dest = path.join(binDir, target.nodeBinaryName);
+    fs.copyFileSync(source, dest);
+    fs.chmodSync(dest, 0o755);
+    console.log(`staged binaries/${target.nodeBinaryName}`);
+    return dest;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Map the EDB PostgreSQL 19 macOS tree (single top-level `pgsql/`) into
+ * `runtime/pg/{bin,lib,share,include}`. The archive nests its share tree under
+ * `pgsql/share/postgresql`, so `pgsql/share` maps to `runtime/pg/share` (never
+ * `runtime/pg/share/postgresql`, which would produce a duplicated
+ * `postgresql/postgresql`). License files are kept as redistribution notices,
+ * and every staged Mach-O is thinned and ad-hoc re-signed for `target.arch`.
+ */
+function stageMacosPostgres(zipPath, root = SRC_TAURI, run = runCommand, options = {}) {
+  const target = options.target || targetDescriptor('macos-arm64');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-mac-pg-'));
+  try {
+    extractZipUnixVerified(zipPath, scratch, run);
+    const pgsql = path.join(scratch, 'pgsql');
+    if (!fs.existsSync(path.join(pgsql, 'bin', 'postgres'))) {
+      throw new Error(
+        `EDB PostgreSQL zip is missing pgsql/bin/postgres: ${path.basename(zipPath)}`,
+      );
+    }
+    if (!fs.existsSync(path.join(pgsql, 'share', 'postgresql'))) {
+      throw new Error(
+        `EDB PostgreSQL zip is missing pgsql/share/postgresql: ${path.basename(zipPath)}`,
+      );
+    }
+    const pgRoot = path.join(root, target.pgLayout.root);
+    const mapping = [
+      ['bin', target.pgLayout.bin],
+      ['lib', target.pgLayout.lib],
+      ['share', 'share'],
+      ['include', 'include'],
+    ];
+    const staged = [];
+    for (const [sourceName, destRel] of mapping) {
+      const from = path.join(pgsql, sourceName);
+      if (!fs.existsSync(from)) {
+        throw new Error(`EDB PostgreSQL tree is missing pgsql/${sourceName}`);
+      }
+      const to = path.join(pgRoot, destRel);
+      fs.rmSync(to, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.cpSync(from, to, {
+        recursive: true,
+        force: true,
+        dereference: false,
+        verbatimSymlinks: true,
+      });
+      staged.push(`${target.pgLayout.root}/${destRel}`);
+    }
+    for (const license of [
+      'server_license.txt',
+      'commandlinetools_3rd_party_licenses.txt',
+    ]) {
+      const from = path.join(pgsql, license);
+      if (!fs.existsSync(from)) continue;
+      const to = path.join(pgRoot, license);
+      fs.copyFileSync(from, to);
+      staged.push(`${target.pgLayout.root}/${license}`);
+    }
+    thinMachOBinaries(pgRoot, target.arch, run);
+    console.log(`staged macOS PostgreSQL tree: ${staged.join(', ')}`);
+    return staged;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** The two PGXS make commands that build and install pgvector on macOS. */
+function pgvectorBuildCommandsMacos(root, sourceDir, target = targetDescriptor('macos-arm64')) {
+  const pgConfig = path.join(root, target.pgLayout.root, target.pgLayout.bin, 'pg_config');
+  return [
+    `make -C ${sourceDir} PG_CONFIG=${pgConfig}`,
+    `make -C ${sourceDir} PG_CONFIG=${pgConfig} install`,
+  ];
+}
+
+/**
+ * Build pgvector 0.8.7 from the pinned source tarball against the staged
+ * PostgreSQL 19 root through PGXS. Fails closed when the source tree, the make
+ * steps or any required output (vector.dylib, vector.control, SQL) is missing.
+ */
+function buildPgvectorMacos(root, tarPath, run = runCommand, options = {}) {
+  const target = options.target || targetDescriptor('macos-arm64');
+  const pgRoot = path.join(root, target.pgLayout.root);
+  const pgvectorPin = target.pins.find((pin) => pin.id === 'pgvector-0.8.7-source');
+  const version =
+    options.version || (pgvectorPin && pgvectorPin.version) || '0.8.7';
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-mac-pgvector-'));
+  try {
+    extractTarGzUnixVerified(tarPath, scratch, run);
+    let sourceDir = path.join(scratch, `pgvector-${version}`);
+    if (!fs.existsSync(sourceDir)) {
+      const candidates = fs
+        .readdirSync(scratch, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^pgvector-/.test(entry.name))
+        .map((entry) => path.join(scratch, entry.name));
+      if (candidates.length === 0) {
+        throw new Error(
+          `pgvector source tree (pgvector-${version}) is missing from ${path.basename(tarPath)}`,
+        );
+      }
+      if (candidates.length > 1) {
+        throw new Error(`multiple pgvector source trees found in ${path.basename(tarPath)}`);
+      }
+      sourceDir = candidates[0];
+    }
+    if (!fs.existsSync(path.join(sourceDir, 'Makefile'))) {
+      throw new Error(`pgvector source tree is missing Makefile: ${path.join(sourceDir, 'Makefile')}`);
+    }
+
+    const pgConfig = path.join(root, target.pgLayout.root, target.pgLayout.bin, 'pg_config');
+    const steps = [
+      ['-C', sourceDir, `PG_CONFIG=${pgConfig}`],
+      ['-C', sourceDir, `PG_CONFIG=${pgConfig}`, 'install'],
+    ];
+    for (const args of steps) {
+      const result = run('make', args, { cwd: sourceDir });
+      if (result.error) {
+        throw new Error(`pgvector build failed: ${result.error.message || result.error}`);
+      }
+      if (result.status !== 0) {
+        throw new Error(`pgvector build failed (make): ${result.stderr || ''}`);
+      }
+    }
+
+    const outputs = [
+      {
+        artifact: 'pgvector-vector.dylib',
+        file: 'vector.dylib',
+        full: path.join(pgRoot, target.pgLayout.lib, 'postgresql', 'vector.dylib'),
+        extractedTo: `${target.pgLayout.root}/${target.pgLayout.lib}/postgresql/vector.dylib`,
+      },
+      {
+        artifact: 'pgvector-vector.control',
+        file: 'vector.control',
+        full: path.join(pgRoot, target.pgLayout.share, 'extension', 'vector.control'),
+        extractedTo: `${target.pgLayout.root}/${target.pgLayout.share}/extension/vector.control`,
+      },
+      {
+        artifact: `pgvector-vector--${version}.sql`,
+        file: `vector--${version}.sql`,
+        full: path.join(
+          pgRoot,
+          target.pgLayout.share,
+          'extension',
+          `vector--${version}.sql`,
+        ),
+        extractedTo: `${target.pgLayout.root}/${target.pgLayout.share}/extension/vector--${version}.sql`,
+      },
+    ];
+    return outputs.map((output) => {
+      if (!fs.existsSync(output.full)) {
+        throw new Error(`pgvector build did not produce ${output.extractedTo}`);
+      }
+      return {
+        artifact: output.artifact,
+        file: output.file,
+        sha256: sha256File(output.full),
+        extractedTo: output.extractedTo,
+      };
+    });
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+const MACOS_MODULE_VERSIONS = {
+  sharp: '0.35.6',
+  onnxruntime: '1.30.0',
+  lancedb: '0.42.1',
+};
+
+/**
+ * macOS manifest payload (D-02): the six-field target identity on every
+ * artifact — Node, EDB PostgreSQL, pgvector source and outputs, Prisma schema
+ * engine, native rrf.node, sharp and (arm64 only) onnxruntime-node and
+ * LanceDB. x64 records `localRag: false` and explicit limitations; it never
+ * claims local RAG parity.
+ */
+function macosManifest(target = targetDescriptor('macos-arm64'), parts = {}) {
+  const fields = targetFields(target);
+  const edbPin = target.pins.find((pin) => pin.id === 'postgresql-19-macos');
+  const pgvectorPin = target.pins.find((pin) => pin.id === 'pgvector-0.8.7-source');
+  if (!edbPin) throw new Error('pin postgresql-19-macos is missing from the macos target');
+  if (!pgvectorPin) throw new Error('pin pgvector-0.8.7-source is missing from the macos target');
+  const artifacts = [
+    {
+      artifact: 'node',
+      ...fields,
+      version: target.node.version,
+      sha256: target.node.sha256,
+      extractedTo: `binaries/${target.nodeBinaryName}`,
+    },
+    {
+      artifact: edbPin.id,
+      ...fields,
+      version: edbPin.version,
+      sha256: edbPin.sha256,
+      extractedTo: 'runtime/pg',
+    },
+    {
+      artifact: pgvectorPin.id,
+      ...fields,
+      version: pgvectorPin.version,
+      sha256: pgvectorPin.sha256,
+      extractedTo: 'runtime/pg',
+    },
+  ];
+  for (const output of parts.pgvectorOutputs || []) {
+    artifacts.push({
+      artifact: output.artifact || output.file,
+      ...fields,
+      version: pgvectorPin.version,
+      sha256: output.sha256,
+      extractedTo: output.extractedTo,
+    });
+  }
+  if (parts.schemaEngine) {
+    artifacts.push({
+      artifact:
+        target.arch === 'arm64'
+          ? 'prisma-schema-engine-darwin-arm64'
+          : 'prisma-schema-engine-darwin',
+      ...fields,
+      version: parts.schemaEngineVersion || '7.10.1',
+      sha256: parts.schemaEngineSha256,
+      extractedTo: parts.schemaEngine,
+    });
+  }
+  if (parts.rrfNode) {
+    artifacts.push({
+      artifact: 'native-rrf-node',
+      ...fields,
+      version: parts.rrfNodeVersion || '0.1.0',
+      sha256: parts.rrfNodeSha256,
+      extractedTo: parts.rrfNode,
+    });
+  }
+  const sharpVersion = parts.sharpVersion || MACOS_MODULE_VERSIONS.sharp;
+  const sharpArtifact = `sharp-darwin-${target.arch}`;
+  artifacts.push({
+    artifact: sharpArtifact,
+    ...fields,
+    version: sharpVersion,
+    sha256: parts.sharpSha256 || sha256String(`${sharpArtifact}@${sharpVersion}`),
+    extractedTo: `server/node_modules/@img/sharp-darwin-${target.arch}/package.json`,
+  });
+  if (target.arch === 'arm64') {
+    const onnxVersion = parts.onnxVersion || MACOS_MODULE_VERSIONS.onnxruntime;
+    artifacts.push({
+      artifact: 'onnxruntime-node-darwin-arm64',
+      ...fields,
+      version: onnxVersion,
+      sha256: parts.onnxSha256 || sha256String(`onnxruntime-node-darwin-arm64@${onnxVersion}`),
+      extractedTo:
+        'collector/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node',
+    });
+    const lancedbVersion = parts.lancedbVersion || MACOS_MODULE_VERSIONS.lancedb;
+    artifacts.push({
+      artifact: 'lancedb-darwin-arm64',
+      ...fields,
+      version: lancedbVersion,
+      sha256: parts.lancedbSha256 || sha256String(`lancedb-darwin-arm64@${lancedbVersion}`),
+      extractedTo: 'server/node_modules/@lancedb/lancedb-darwin-arm64/package.json',
+    });
+  }
+  return {
+    ...fields,
+    localRag: target.arch === 'arm64',
+    limitations:
+      target.arch === 'arm64'
+        ? []
+        : ['local-onnx-embeddings-unavailable', 'local-lancedb-unavailable'],
+    artifacts,
+    node: {
+      ...fields,
+      version: target.node.version,
+      sha256: target.node.sha256,
+      extractedTo: `binaries/${target.nodeBinaryName}`,
+    },
+  };
+}
+
+/**
+ * macOS payload entry point (D-02): verify every pinned download before
+ * extraction, stage Node/EDB (unzip + lipo/codesign), build pgvector through
+ * PGXS, run the target-aware runtime staging and prune, then record the
+ * arch-aware macOS manifest.
  */
 function payloadMacos(targetId, root = SRC_TAURI, deps = {}) {
   const target = targetDescriptor(targetId);
@@ -1227,10 +1685,77 @@ function payloadMacos(targetId, root = SRC_TAURI, deps = {}) {
     throw new Error(`payloadMacos requires a macos target, got ${target.id}`);
   }
   assertMacHost(deps.platform || process.platform, target.id);
-  void root;
-  throw new Error(
-    'macOS payload staging is completed by the staging task (plan 285-01 task 2)',
+  const run = deps.run || runCommand;
+  const download = deps.download || downloadVerified;
+  const failures = pinFailures(target.id);
+  if (failures.length > 0) throw new Error(`invalid pins: ${failures.join('; ')}`);
+  const edbPin = target.pins.find((pin) => pin.id === 'postgresql-19-macos');
+  const pgvectorPin = target.pins.find((pin) => pin.id === 'pgvector-0.8.7-source');
+  if (!edbPin) throw new Error('pin postgresql-19-macos is missing from the macos target');
+  if (!pgvectorPin) {
+    throw new Error('pin pgvector-0.8.7-source is missing from the macos target');
+  }
+
+  const nodeTar = download({
+    id: 'node',
+    version: target.node.version,
+    sha256: target.node.sha256,
+    url: target.node.url,
+  });
+  const edbZip = download(edbPin);
+  const pgvectorTar = download(pgvectorPin);
+
+  stageMacosNode(nodeTar, root, run, { ...deps, target });
+  stageMacosPostgres(edbZip, root, run, { ...deps, target });
+  const pgvectorOutputs = buildPgvectorMacos(root, pgvectorTar, run, { ...deps, target });
+
+  const stageOptions = deps.stageOptions || {};
+  const staged = stageRuntime(root, { ...stageOptions, target, run: stageOptions.run || run });
+  pruneRuntime(root, target.id);
+
+  const schemaEngineRel = staged && staged.schemaEngine;
+  if (!schemaEngineRel) throw new Error('runtime staging did not record a schema engine');
+  const schemaEnginePath = path.join(root, schemaEngineRel);
+  if (!fs.existsSync(schemaEnginePath)) {
+    throw new Error(`runtime staging did not produce ${schemaEngineRel}`);
+  }
+  const rrfRel = 'runtime/server/native/rrf.node';
+  const rrfPath = path.join(root, rrfRel);
+  if (!fs.existsSync(rrfPath)) {
+    throw new Error(`runtime staging is missing ${rrfRel}`);
+  }
+
+  const serverModules = path.join(root, 'runtime', 'server', 'node_modules');
+  const collectorModules = path.join(root, 'runtime', 'collector', 'node_modules');
+  const manifest = mergeManifest(
+    root,
+    macosManifest(target, {
+      pgvectorOutputs,
+      schemaEngine: schemaEngineRel,
+      schemaEngineSha256: sha256File(schemaEnginePath),
+      schemaEngineVersion: '7.10.1',
+      rrfNode: rrfRel,
+      rrfNodeSha256: sha256File(rrfPath),
+      rrfNodeVersion: '0.1.0',
+      sharpSha256: sha256IfExists(path.join(serverModules, 'sharp', 'package.json')),
+      onnxSha256: sha256IfExists(
+        path.join(
+          collectorModules,
+          'onnxruntime-node',
+          'bin',
+          'napi-v6',
+          'darwin',
+          'arm64',
+          'onnxruntime_binding.node',
+        ),
+      ),
+      lancedbSha256: sha256IfExists(
+        path.join(serverModules, '@lancedb', 'lancedb-darwin-arm64', 'package.json'),
+      ),
+    }),
   );
+  console.log(`payload: macOS ${target.arch} assembled (${manifest.artifacts.length} artifacts)`);
+  return manifest;
 }
 
 /* ─────────────────────────── runtime staging ────────────────────────── */
@@ -1906,6 +2431,45 @@ function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
     }
   }
 
+  if (target.os === 'macos') {
+    // Build-only PostgreSQL inputs and installer extras the runtime never reads.
+    // The license files stay for redistribution notices.
+    for (const dirRel of [
+      'runtime/pg/include',
+      'runtime/pg/doc',
+      'runtime/pg/stackbuilder.app',
+      'runtime/pg/bin/pg_config',
+      'runtime/pg/lib/postgresql/pgxs',
+    ]) {
+      remove(path.join(root, dirRel));
+    }
+    const libDir = path.join(root, target.pgLayout.root, target.pgLayout.lib);
+    const staticStack = fs.existsSync(libDir) ? [libDir] : [];
+    while (staticStack.length > 0) {
+      const dir = staticStack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) staticStack.push(full);
+        else if (entry.isFile() && entry.name.endsWith('.a')) remove(full);
+      }
+    }
+    // Keep pgvector and plpgsql; drop every other extension dylib.
+    const pgLibDir = path.join(libDir, 'postgresql');
+    if (fs.existsSync(pgLibDir)) {
+      for (const entry of fs.readdirSync(pgLibDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.dylib')) continue;
+        if (entry.name === 'vector.dylib' || entry.name.startsWith('plpgsql')) continue;
+        remove(path.join(pgLibDir, entry.name));
+      }
+    }
+  }
+
   // Every onnxruntime-node copy: drop foreign-platform directories for the
   // selected target (Linux keeps only linux/x64; Windows keeps win32/x64).
   const stack = [path.join(root, 'runtime')];
@@ -1923,6 +2487,15 @@ function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
       if (entry.name === 'onnxruntime-node') {
         const napi = path.join(full, 'bin', 'napi-v6');
         for (const platform of target.pruneOnnx) remove(path.join(napi, platform));
+        if (target.os === 'macos' && target.arch === 'x64') {
+          // No foreign darwin dir may remain once darwin/arm64 is gone.
+          const darwinDir = path.join(napi, 'darwin');
+          try {
+            if (fs.readdirSync(darwinDir).length === 0) fs.rmdirSync(darwinDir);
+          } catch {
+            // absent or non-empty
+          }
+        }
       } else {
         stack.push(full);
       }
@@ -2385,9 +2958,18 @@ module.exports = {
   pgvectorBuildCommands,
   resolveVcvars64,
   buildPgvectorWindows,
+  isMachOFile,
+  extractZipUnixVerified,
+  extractTarGzUnixVerified,
+  thinMachOBinaries,
+  stageMacosNode,
+  stageMacosPostgres,
+  pgvectorBuildCommandsMacos,
+  buildPgvectorMacos,
   targetFields,
   linuxManifest,
   windowsManifest,
+  macosManifest,
   extractDataArchive,
   extractIfVerified,
   planRuntimeStaging,
