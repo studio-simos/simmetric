@@ -4,8 +4,9 @@
   "categories": { "correctness": "off" },
   "env": { "builtin": true },
   "ignorePatterns": [
+    "**/*.cjs", "!packages/frontend/**/*.cjs",
     "**/dist/**", "**/node_modules/**", "**/.prisma/**", "**/src/generated/**",
-    "**/__mocks__/**", "**/*.d.ts", "**/*.cjs",
+    "**/__mocks__/**", "**/*.d.ts",
     "**/.output/**", "**/.vinxi/**", "**/.tanstack/**", "**/.nitro/**",
     "**/.wrangler/**", "**/routeTree.gen.ts"
   ],
