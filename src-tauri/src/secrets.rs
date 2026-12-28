@@ -63,6 +63,10 @@ pub fn keyring_guidance_for(os: TargetOs) -> &'static str {
             "Make sure Windows Credential Manager is available in the current user session \
              and retry; Simmetric Chat never falls back to a plaintext file"
         }
+        TargetOs::MacOs => {
+            "Unlock the login Keychain and retry; \
+             Simmetric Chat never falls back to a plaintext file"
+        }
     }
 }
 
@@ -75,6 +79,9 @@ fn boot_log_hint_for(os: TargetOs, data_root: Option<&Path>) -> String {
         None => match os {
             TargetOs::Linux => "~/.local/share/simmetric-chat/logs/desktop.log".to_string(),
             TargetOs::Windows => "%APPDATA%\\simmetric-chat\\logs\\desktop.log".to_string(),
+            TargetOs::MacOs => {
+                "~/Library/Application Support/simmetric-chat/logs/desktop.log".to_string()
+            }
         },
     }
 }
@@ -328,7 +335,7 @@ fn parse_vapid_pair(json: &str) -> Result<(String, String), String> {
 /// (D-08). Only OS variables; never a secret.
 fn vapid_env_keys_for(os: TargetOs) -> &'static [&'static str] {
     match os {
-        TargetOs::Linux => &["PATH", "HOME", "TMPDIR"],
+        TargetOs::Linux | TargetOs::MacOs => &["PATH", "HOME", "TMPDIR"],
         TargetOs::Windows => &[
             "PATH",
             "SystemRoot",

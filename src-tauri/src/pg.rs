@@ -54,6 +54,7 @@ impl PgLayout {
         match os {
             TargetOs::Linux => self.root.join("usr/lib/postgresql/19/bin"),
             TargetOs::Windows => self.root.join("bin"),
+            TargetOs::MacOs => self.root.join("bin"),
         }
     }
 
@@ -61,6 +62,7 @@ impl PgLayout {
         match os {
             TargetOs::Linux => self.root.join("usr/share/postgresql/19"),
             TargetOs::Windows => self.root.join("share"),
+            TargetOs::MacOs => self.root.join("share/postgresql"),
         }
     }
 
@@ -70,6 +72,7 @@ impl PgLayout {
         match os {
             TargetOs::Linux => self.root.join("usr/lib/x86_64-linux-gnu"),
             TargetOs::Windows => self.root.join("lib"),
+            TargetOs::MacOs => self.root.join("lib"),
         }
     }
 
@@ -255,7 +258,7 @@ pub fn initdb_args_for(
     pwfile: &Path,
 ) -> Vec<OsString> {
     let auth_local = match target {
-        TargetOs::Linux => "--auth-local=trust",
+        TargetOs::Linux | TargetOs::MacOs => "--auth-local=trust",
         TargetOs::Windows => "--auth-local=scram-sha-256",
     };
     let mut args = vec![
@@ -270,7 +273,7 @@ pub fn initdb_args_for(
     ];
     match target {
         TargetOs::Linux => args.push(os("--locale=C.UTF-8")),
-        TargetOs::Windows => {
+        TargetOs::Windows | TargetOs::MacOs => {
             args.push(os("--locale-provider=builtin"));
             args.push(os("--builtin-locale=C.UTF-8"));
         }
@@ -302,7 +305,7 @@ pub fn start_args_for(
     socket_dir: &Path,
 ) -> Vec<OsString> {
     let options = match target {
-        TargetOs::Linux => format!(
+        TargetOs::Linux | TargetOs::MacOs => format!(
             "-c listen_addresses=127.0.0.1 -p {port} -c unix_socket_directories={}",
             pg_ctl_quote(&socket_dir.to_string_lossy())
         ),
@@ -409,7 +412,7 @@ pub fn search_path_env_value(
 ) -> OsString {
     let separator = match target {
         TargetOs::Windows => ";",
-        TargetOs::Linux => ":",
+        TargetOs::Linux | TargetOs::MacOs => ":",
     };
     match inherited {
         Some(existing) if !existing.is_empty() => {
@@ -446,6 +449,9 @@ pub fn pg_command_for(
                 search_path_env_value(target, &layout.bin_dir_for(target), inherited.as_deref()),
             );
         }
+        // macOS resolves the staged dylibs through the EDB rpath
+        // (`@loader_path/../lib`); dyld ignores LD_LIBRARY_PATH.
+        TargetOs::MacOs => {}
     }
     cmd
 }
@@ -472,7 +478,7 @@ pub enum PgCtlLogStdio {
 /// `pg_ctl` stdio mode for `target`.
 pub fn log_stdio_for(target: TargetOs) -> PgCtlLogStdio {
     match target {
-        TargetOs::Linux => PgCtlLogStdio::AppendToLog,
+        TargetOs::Linux | TargetOs::MacOs => PgCtlLogStdio::AppendToLog,
         TargetOs::Windows => PgCtlLogStdio::Detached,
     }
 }
@@ -488,7 +494,7 @@ pub fn start_pg(
 ) -> io::Result<Child> {
     // Windows binds TCP loopback only (D-06): there is no Unix socket
     // directory to create and `start_args_for` omits unix_socket_directories.
-    if TargetOs::current() == TargetOs::Linux {
+    if matches!(TargetOs::current(), TargetOs::Linux | TargetOs::MacOs) {
         fs::create_dir_all(socket_dir)?;
     }
     if let Some(parent) = log_file.parent() {
@@ -533,7 +539,7 @@ pub fn start_pg(
 /// loopback TCP on Windows (D-06).
 pub fn connection_host_for(target: TargetOs, socket_dir: &Path) -> OsString {
     match target {
-        TargetOs::Linux => socket_dir.as_os_str().to_os_string(),
+        TargetOs::Linux | TargetOs::MacOs => socket_dir.as_os_str().to_os_string(),
         TargetOs::Windows => OsString::from("127.0.0.1"),
     }
 }

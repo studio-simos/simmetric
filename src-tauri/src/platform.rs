@@ -16,6 +16,7 @@ use std::path::Path;
 pub enum TargetOs {
     Linux,
     Windows,
+    MacOs,
 }
 
 impl TargetOs {
@@ -25,14 +26,18 @@ impl TargetOs {
         {
             TargetOs::Windows
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            TargetOs::MacOs
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             TargetOs::Linux
         }
     }
 }
 
-/// Append the executable suffix for `os`: `.exe` on Windows, unchanged on Linux.
+/// Append the executable suffix for `os`: `.exe` on Windows, unchanged on Linux and macOS.
 pub fn exe_name_for(os: TargetOs, name: &str) -> String {
     match os {
         TargetOs::Windows => {
@@ -42,7 +47,7 @@ pub fn exe_name_for(os: TargetOs, name: &str) -> String {
                 format!("{name}.exe")
             }
         }
-        TargetOs::Linux => name.to_string(),
+        TargetOs::Linux | TargetOs::MacOs => name.to_string(),
     }
 }
 
@@ -94,22 +99,22 @@ const WINDOWS_ENV_ALLOWLIST: &[&str] = &[
 
 /// Return the sidecar environment allowlist for `os`.
 ///
-/// Production callers pass `TargetOs::current()`; tests pass both variants.
+/// Production callers pass `TargetOs::current()`; tests pass every variant.
 pub fn env_allowlist_for(os: TargetOs) -> &'static [&'static str] {
     match os {
-        TargetOs::Linux => LINUX_ENV_ALLOWLIST,
+        TargetOs::Linux | TargetOs::MacOs => LINUX_ENV_ALLOWLIST,
         TargetOs::Windows => WINDOWS_ENV_ALLOWLIST,
     }
 }
 
 /// Value for the `pgSocketDir` runtime-manifest key for `os`.
 ///
-/// Linux records the private Unix socket directory; Windows binds PostgreSQL
-/// on TCP loopback only and has no Unix socket directory, so the key is kept
-/// with an empty string (D-06).
+/// Linux and macOS record the private Unix socket directory; Windows binds
+/// PostgreSQL on TCP loopback only and has no Unix socket directory, so the
+/// key is kept with an empty string (D-06).
 pub fn pg_socket_dir_manifest_for(os: TargetOs, socket_dir: &Path) -> String {
     match os {
-        TargetOs::Linux => socket_dir.display().to_string(),
+        TargetOs::Linux | TargetOs::MacOs => socket_dir.display().to_string(),
         TargetOs::Windows => String::new(),
     }
 }
@@ -185,19 +190,41 @@ mod tests {
     }
 
     #[test]
+    fn exe_name_for_leaves_macos_names_unchanged() {
+        assert_eq!(
+            exe_name_for(TargetOs::MacOs, "simmetric-node"),
+            "simmetric-node"
+        );
+        assert_eq!(exe_name_for(TargetOs::MacOs, "postgres"), "postgres");
+        assert_eq!(exe_name_for(TargetOs::MacOs, "initdb"), "initdb");
+    }
+
+    #[test]
     fn exe_name_uses_the_current_target_os() {
         let expected = match TargetOs::current() {
             TargetOs::Windows => "simmetric-node.exe",
-            TargetOs::Linux => "simmetric-node",
+            TargetOs::Linux | TargetOs::MacOs => "simmetric-node",
         };
         assert_eq!(exe_name("simmetric-node"), expected);
     }
 
     #[test]
-    fn pg_socket_dir_is_empty_on_windows_and_the_socket_dir_on_linux() {
+    fn env_allowlist_for_macos_equals_the_linux_list() {
+        assert_eq!(
+            env_allowlist_for(TargetOs::MacOs),
+            env_allowlist_for(TargetOs::Linux)
+        );
+    }
+
+    #[test]
+    fn pg_socket_dir_is_empty_on_windows_and_the_socket_dir_on_unix() {
         let socket = Path::new("/data/pg/sock");
         assert_eq!(
             pg_socket_dir_manifest_for(TargetOs::Linux, socket),
+            socket.display().to_string()
+        );
+        assert_eq!(
+            pg_socket_dir_manifest_for(TargetOs::MacOs, socket),
             socket.display().to_string()
         );
         assert_eq!(pg_socket_dir_manifest_for(TargetOs::Windows, socket), "");

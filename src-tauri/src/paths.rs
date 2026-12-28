@@ -72,6 +72,13 @@ pub fn data_root_for(
         TargetOs::Windows => appdata
             .map(|dir| dir.join(APP_DIR_NAME))
             .ok_or(PathError::DataDirUnavailable),
+        TargetOs::MacOs => home
+            .map(|dir| {
+                dir.join("Library")
+                    .join("Application Support")
+                    .join(APP_DIR_NAME)
+            })
+            .ok_or(PathError::DataDirUnavailable),
     }
 }
 

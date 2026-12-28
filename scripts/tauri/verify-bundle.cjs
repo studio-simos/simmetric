@@ -107,6 +107,219 @@ function requiredWindowsPaths(resourceRel = '') {
   ];
 }
 
+/**
+ * The payload paths a macOS `.app` Contents/Resources root must carry (D-08).
+ * `resourceRel` prefixes the list; tests pass ''. arm64 additionally requires
+ * the darwin/arm64 ONNX + LanceDB payload; x64 ships without local RAG
+ * (onnxruntime-node 1.30.0 and @lancedb/lancedb 0.42.1 publish no darwin/x64).
+ */
+function requiredMacosPaths(resourceRel = '', arch = 'arm64') {
+  const join = (...parts) => path.join(resourceRel, ...parts);
+  const paths = [
+    join('MANIFEST.json'),
+    join('frontend', '.output', 'server', 'index.mjs'),
+    join('collector', 'dist', 'index.js'),
+    join('server', 'dist', 'index.js'),
+    join('server', 'dist', 'prisma', 'seed.js'),
+    join('pg', 'bin', 'postgres'),
+    join('pg', 'bin', 'initdb'),
+    join('pg', 'bin', 'pg_ctl'),
+    join('pg', 'bin', 'psql'),
+    join('pg', 'bin', 'pg_isready'),
+    join('pg', 'lib', 'postgresql', 'vector.dylib'),
+    join('pg', 'share', 'postgresql', 'extension', 'vector.control'),
+    join('pg', 'share', 'postgresql', 'extension', 'vector--0.8.7.sql'),
+    join('pg', 'lib', 'libpq.5.dylib'),
+    join('server', 'native', 'rrf.node'),
+    join('server', 'assets', 'ocr', 'tessdata', 'ita.traineddata'),
+    join('server', 'node_modules', 'prisma', 'build', 'index.js'),
+    join('server', 'node_modules', '.prisma', 'client'),
+    join('server', 'prisma-engine', arch === 'arm64' ? 'schema-engine-darwin-arm64' : 'schema-engine-darwin'),
+    join('server', 'node_modules', 'sharp', 'package.json'),
+    join('server', 'node_modules', '@img', `sharp-darwin-${arch}`, 'package.json'),
+    join('models', 'MANIFEST.json'),
+  ];
+  if (arch === 'arm64') {
+    paths.push(
+      join(
+        'collector',
+        'node_modules',
+        'onnxruntime-node',
+        'bin',
+        'napi-v6',
+        'darwin',
+        'arm64',
+        'onnxruntime_binding.node',
+      ),
+      join(
+        'collector',
+        'node_modules',
+        'onnxruntime-node',
+        'bin',
+        'napi-v6',
+        'darwin',
+        'arm64',
+        'libonnxruntime.1.30.0.dylib',
+      ),
+      join('server', 'node_modules', '@lancedb', 'lancedb-darwin-arm64', 'package.json'),
+    );
+  }
+  return paths;
+}
+
+const MACOS_MANIFEST_EXPECTATIONS = {
+  arm64: {
+    arch: 'arm64',
+    targetTriple: 'aarch64-apple-darwin',
+    nodeSha256: 'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735',
+    schemaEngine: 'schema-engine-darwin-arm64',
+    localRag: true,
+  },
+  x64: {
+    arch: 'x64',
+    targetTriple: 'x86_64-apple-darwin',
+    nodeSha256: '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+    schemaEngine: 'schema-engine-darwin',
+    localRag: false,
+  },
+};
+
+/** The pinned macOS payload hashes the manifest must record (D-02). */
+const MACOS_PINNED_SHA256 = [
+  {
+    id: 'EDB PostgreSQL 19.0-3 macOS zip',
+    sha256: '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
+  },
+  {
+    id: 'pgvector 0.8.7 source',
+    sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+  },
+];
+
+/**
+ * Validate the macOS MANIFEST.json schema, pinned hashes, arch-specific
+ * schema engine and local-RAG claim (D-02/D-08). When `root` is supplied the
+ * on-disk runtime file hashes are recomputed too.
+ */
+function validateMacosManifest(manifest, arch = 'arm64', root = undefined) {
+  const failures = [];
+  const expectation = MACOS_MANIFEST_EXPECTATIONS[arch];
+  if (!expectation) {
+    return [`unknown macos arch ${JSON.stringify(arch)} (expected arm64 or x64)`];
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return ['MANIFEST.json must be a JSON object'];
+  }
+  if (manifest.os !== 'macos') {
+    failures.push(`os is ${JSON.stringify(manifest.os)}, expected "macos"`);
+  }
+  if (manifest.arch !== expectation.arch) {
+    failures.push(`arch is ${JSON.stringify(manifest.arch)}, expected ${JSON.stringify(expectation.arch)}`);
+  }
+  if (manifest.targetTriple !== expectation.targetTriple) {
+    failures.push(
+      `targetTriple is ${JSON.stringify(manifest.targetTriple)}, expected ${JSON.stringify(expectation.targetTriple)}`,
+    );
+  }
+  if (manifest.localRag !== expectation.localRag) {
+    failures.push(
+      `localRag is ${JSON.stringify(manifest.localRag)}, expected ${JSON.stringify(expectation.localRag)} for ${arch}`,
+    );
+  }
+  if (arch === 'x64') {
+    if (!Array.isArray(manifest.limitations) || manifest.limitations.length === 0) {
+      failures.push('limitations must be a non-empty array for macos-x64');
+    }
+  }
+  if (manifest.limitations !== undefined && !Array.isArray(manifest.limitations)) {
+    failures.push('limitations must be an array when present');
+  }
+
+  const artifacts = manifest.artifacts;
+  if (!Array.isArray(artifacts) || artifacts.length === 0) {
+    failures.push('artifacts must be a non-empty array');
+  } else {
+    artifacts.forEach((entry, index) => {
+      const name =
+        entry && typeof entry === 'object' && entry.artifact
+          ? String(entry.artifact)
+          : `artifacts[${index}]`;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        failures.push(`${name} must be a JSON object`);
+        return;
+      }
+      if (typeof entry.version !== 'string' || entry.version.trim() === '') {
+        failures.push(`${name}: version is missing or empty`);
+      }
+      if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
+        failures.push(`${name}: sha256 is not 64 lowercase hex characters`);
+      }
+      if (typeof entry.extractedTo !== 'string' || entry.extractedTo.trim() === '') {
+        failures.push(`${name}: extractedTo is missing or empty`);
+      }
+      if (entry.os !== undefined && entry.os !== 'macos') {
+        failures.push(`${name}: os is ${JSON.stringify(entry.os)}, expected "macos"`);
+      }
+      if (entry.arch !== undefined && entry.arch !== expectation.arch) {
+        failures.push(
+          `${name}: arch is ${JSON.stringify(entry.arch)}, expected ${JSON.stringify(expectation.arch)}`,
+        );
+      }
+      if (entry.targetTriple !== undefined && entry.targetTriple !== expectation.targetTriple) {
+        failures.push(
+          `${name}: targetTriple is ${JSON.stringify(entry.targetTriple)}, expected ${JSON.stringify(expectation.targetTriple)}`,
+        );
+      }
+    });
+  }
+
+  const recorded = new Set();
+  if (Array.isArray(artifacts)) {
+    for (const entry of artifacts) {
+      if (entry && typeof entry === 'object' && typeof entry.sha256 === 'string') {
+        recorded.add(entry.sha256);
+      }
+    }
+  }
+  if (manifest.node && typeof manifest.node === 'object' && typeof manifest.node.sha256 === 'string') {
+    recorded.add(manifest.node.sha256);
+  }
+  for (const pin of [
+    { id: `Node darwin-${expectation.arch}`, sha256: expectation.nodeSha256 },
+    ...MACOS_PINNED_SHA256,
+  ]) {
+    if (!recorded.has(pin.sha256)) {
+      failures.push(`MANIFEST.json does not record the ${pin.id} sha256 ${pin.sha256}`);
+    }
+  }
+
+  const expectedEngine = expectation.schemaEngine;
+  const engine = manifest.schemaEngine;
+  if (typeof engine === 'string' && engine.trim() !== '') {
+    if (engine.split(/[\\/]/).pop() !== expectedEngine) {
+      failures.push(`schemaEngine is ${JSON.stringify(engine)}, expected ${expectedEngine}`);
+    }
+  } else {
+    const listed = Array.isArray(artifacts)
+      ? artifacts.some(
+          (entry) =>
+            entry &&
+            typeof entry.extractedTo === 'string' &&
+            entry.extractedTo.split(/[\\/]/).pop() === expectedEngine,
+        )
+      : false;
+    if (!listed) {
+      failures.push(`schemaEngine is missing; expected ${expectedEngine}`);
+    }
+  }
+
+  if (root) {
+    for (const failure of verifyManifestFileHashes(root, manifest)) failures.push(failure);
+  }
+
+  return failures;
+}
+
 function isFile(p) {
   try {
     return fs.statSync(p).isFile();
@@ -820,6 +1033,99 @@ function inspectWindowsPayload(treeRoot, options = {}) {
   return { failures: fail, resourceDir: root };
 }
 
+function macosPathExists(p) {
+  return isFile(p) || isDir(p);
+}
+
+/**
+ * Find the single `*.app` bundle under `<bundleDir>/macos`. Returns
+ * `{ app, failures }` and never throws.
+ */
+function discoverMacosApp(bundleDir) {
+  const dir = path.join(bundleDir, 'macos');
+  let apps = [];
+  try {
+    apps = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.endsWith('.app'))
+      .map((entry) => path.join(dir, entry.name))
+      .sort();
+  } catch {
+    apps = [];
+  }
+  if (apps.length !== 1) {
+    return {
+      app: null,
+      failures: [
+        `[artifact] expected exactly one *.app under ${dir}, found ${apps.length}` +
+          (apps.length ? ` (${apps.map((p) => path.basename(p)).join(', ')})` : ''),
+      ],
+    };
+  }
+  return { app: apps[0], failures: [] };
+}
+
+/**
+ * Inspect a macOS `.app` Contents/Resources tree (D-08): required paths,
+ * MANIFEST.json schema/pins/on-disk hashes and exactly one matching
+ * schema-engine. Failures are collected, never thrown.
+ * @param {string} resourceRoot `<app>/Contents/Resources`
+ * @param {{label?: string, arch?: 'arm64'|'x64', repoRoot?: string}} options
+ * @returns {{failures: string[], resourceDir: string|null}}
+ */
+function inspectMacosPayload(resourceRoot, options = {}) {
+  const label = options.label || resourceRoot;
+  const arch = options.arch || 'arm64';
+  const fail = [];
+  const add = (message) => fail.push(message);
+  const root = resourceRoot;
+  console.log(`SCAN ${label}`);
+
+  if (!isDir(root)) {
+    add(`[missing] ${label}: payload root ${root} is missing`);
+    return { failures: fail, resourceDir: null };
+  }
+
+  for (const required of requiredMacosPaths('', arch)) {
+    if (!macosPathExists(path.join(root, required))) {
+      add(`[missing] ${label}: ${required}`);
+    }
+  }
+
+  const manifestPath = path.join(root, 'MANIFEST.json');
+  if (!isFile(manifestPath)) {
+    add(`[manifest] ${label}: MANIFEST.json is missing`);
+  } else {
+    let manifest;
+    let parsed = true;
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch (error) {
+      parsed = false;
+      add(`[manifest] ${label}: MANIFEST.json is not valid JSON: ${error.message}`);
+    }
+    if (parsed) {
+      for (const failure of validateMacosManifest(manifest, arch, root)) {
+        add(`[manifest] ${label}: ${failure}`);
+      }
+    }
+  }
+
+  const expectedEngine = arch === 'arm64' ? 'schema-engine-darwin-arm64' : 'schema-engine-darwin';
+  const engineDir = path.join(root, 'server', 'prisma-engine');
+  const engines = schemaEngineFiles(engineDir);
+  if (engines.length !== 1 || path.basename(engines[0]) !== expectedEngine) {
+    const engineRel = path.relative(root, engineDir).split(path.sep).join('/') || '.';
+    add(
+      `[schema-engine] ${label}: expected exactly one ${expectedEngine} under ${engineRel}, ` +
+        `found ${engines.length}` +
+        (engines.length ? ` (${engines.map((entry) => path.basename(entry)).join(', ')})` : ''),
+    );
+  }
+
+  return { failures: fail, resourceDir: root };
+}
+
 function filesWithSuffix(dir, suffix) {
   if (!isDir(dir)) return [];
   return fs
@@ -1021,17 +1327,35 @@ function runCheck(appImagePath) {
   return [];
 }
 
-function resolvePlatform(platform = 'auto') {
+function resolvePlatform(platform = 'auto', bundleDir = undefined, hostPlatform = process.platform) {
   const value = platform === undefined || platform === null || platform === '' ? 'auto' : platform;
   if (value === 'auto') {
-    return process.platform === 'win32' ? 'windows' : 'linux';
+    if (hostPlatform === 'win32') return 'windows';
+    if (hostPlatform === 'darwin') return 'macos';
+    return 'linux';
   }
-  if (value === 'linux' || value === 'windows') return value;
-  throw new Error(`unknown platform "${value}" (expected linux, windows or auto)`);
+  if (value === 'linux' || value === 'windows' || value === 'macos') return value;
+  throw new Error(`unknown platform "${value}" (expected linux, windows, macos or auto)`);
+}
+
+/**
+ * Resolve the macOS payload architecture. An explicit `--arch` wins; absent on
+ * a darwin host it follows `process.arch`; on any other host it fails closed
+ * requiring `--arch`.
+ */
+function resolveMacosArch(arch, hostPlatform = process.platform, hostArch = process.arch) {
+  if (arch === 'arm64' || arch === 'x64') return arch;
+  if (arch !== undefined && arch !== null && arch !== '') {
+    throw new Error(`unknown arch "${arch}" (expected arm64 or x64)`);
+  }
+  if (hostPlatform === 'darwin') {
+    if (hostArch === 'arm64' || hostArch === 'x64') return hostArch;
+  }
+  throw new Error('--arch arm64|x64 is required when platform is macos on a non-darwin host');
 }
 
 function parseArgs(argv) {
-  const opts = { bundleDir: DEFAULT_BUNDLE_DIR, runCheck: false, platform: 'auto' };
+  const opts = { bundleDir: DEFAULT_BUNDLE_DIR, runCheck: false, platform: 'auto', arch: null };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--bundle-dir') {
@@ -1042,10 +1366,18 @@ function parseArgs(argv) {
     } else if (arg === '--platform') {
       const value = argv[i + 1];
       if (!value || value.startsWith('--')) {
-        throw new Error('--platform requires linux, windows or auto');
+        throw new Error('--platform requires linux, windows, macos or auto');
       }
       resolvePlatform(value);
       opts.platform = value;
+      i += 1;
+    } else if (arg === '--arch') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) throw new Error('--arch requires arm64 or x64');
+      if (value !== 'arm64' && value !== 'x64') {
+        throw new Error(`unknown arch "${value}" (expected arm64 or x64)`);
+      }
+      opts.arch = value;
       i += 1;
     } else if (arg === '--run-check') {
       opts.runCheck = true;
@@ -1054,6 +1386,32 @@ function parseArgs(argv) {
     }
   }
   return opts;
+}
+
+function treeSizeBytes(root) {
+  let total = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      let stat;
+      try {
+        stat = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (stat.isDirectory()) stack.push(full);
+      else if (stat.isFile()) total += stat.size;
+    }
+  }
+  return total;
 }
 
 function main(argv = process.argv.slice(2)) {
@@ -1069,6 +1427,42 @@ function main(argv = process.argv.slice(2)) {
 
   const failures = [];
   const workDirs = [];
+
+  if (platform === 'macos') {
+    let arch;
+    try {
+      arch = resolveMacosArch(opts.arch);
+    } catch (error) {
+      console.error(`FAIL [args] ${error instanceof Error ? error.message : String(error)}`);
+      return 1;
+    }
+
+    const discovered = discoverMacosApp(opts.bundleDir);
+    failures.push(...discovered.failures);
+    if (discovered.app) {
+      let size = 0;
+      try {
+        size = treeSizeBytes(discovered.app);
+      } catch {
+        size = 0;
+      }
+      console.log(`ARTIFACT ${path.basename(discovered.app)} ${size} bytes`);
+      const resourceDir = path.join(discovered.app, 'Contents', 'Resources');
+      const result = inspectMacosPayload(resourceDir, {
+        label: path.basename(discovered.app),
+        arch,
+      });
+      if (result.resourceDir) console.log(`SCAN ${result.resourceDir}`);
+      failures.push(...result.failures);
+    }
+
+    if (failures.length > 0) {
+      for (const failure of failures) console.error(`FAIL ${failure}`);
+      return 1;
+    }
+    console.log('BUNDLE_OK');
+    return 0;
+  }
 
   if (platform === 'windows') {
     const nsisDir = path.join(opts.bundleDir, 'nsis');
@@ -1206,6 +1600,11 @@ module.exports = {
   PG_BINARIES,
   requiredRuntimePaths,
   requiredWindowsPaths,
+  requiredMacosPaths,
+  validateMacosManifest,
+  discoverMacosApp,
+  inspectMacosPayload,
+  resolveMacosArch,
   discoverWindowsRoot,
   discoverResourceDir,
   schemaEngines,

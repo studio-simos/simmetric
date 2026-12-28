@@ -104,6 +104,35 @@ const WINDOWS_PINS = [
   },
 ];
 
+// macOS payload pins (verified 2026-12-26, 285-RESEARCH.md). Node ships one
+// official darwin tarball per arch; EDB 19.0-3 macOS binaries are universal
+// (thinned to the target arch during staging) and pgvector 0.8.7 is built
+// from the same pinned source tarball through PGXS.
+const MACOS_NODE_VERSION = '26.13.1';
+const MACOS_NODE_SHA256 = {
+  arm64: 'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735',
+  x64: '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+};
+
+function macosNodeUrl(arch) {
+  return `https://nodejs.org/dist/v${MACOS_NODE_VERSION}/node-v${MACOS_NODE_VERSION}-darwin-${arch}.tar.gz`;
+}
+
+const MACOS_PINS = [
+  {
+    id: 'postgresql-19-macos',
+    version: '19.0-3',
+    sha256: '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
+    url: 'https://get.enterprisedb.com/postgresql/postgresql-19.0-3-osx-binaries.zip',
+  },
+  {
+    id: 'pgvector-0.8.7-source',
+    version: '0.8.7',
+    sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+    url: 'https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz',
+  },
+];
+
 // Microsoft VC++ runtime DLLs the EDB PostgreSQL 19 binaries import (D-02).
 const VC_RUNTIME_DLLS = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'];
 const WINDOWS_PGVECTOR_VERSION = '0.8.7';
@@ -560,6 +589,18 @@ function extractNode(tarPath) {
 function assertWindowsHost(platform = process.platform) {
   if (platform !== 'win32') {
     throw new Error(`the windows-x64 target must be staged on win32 (current host: ${platform})`);
+  }
+}
+
+/**
+ * The macOS payload is assembled on macOS only: lipo, codesign, make and the
+ * bundled Node/Prisma binaries for the target arch must execute natively.
+ * Failing closed before any download keeps a Linux host from producing a
+ * half-staged macOS tree.
+ */
+function assertMacHost(platform = process.platform, targetId = 'macos') {
+  if (platform !== 'darwin') {
+    throw new Error(`the ${targetId} target must be staged on darwin (current host: ${platform})`);
   }
 }
 
@@ -1109,6 +1150,10 @@ function payloadFor(targetId, root = SRC_TAURI, deps = {}) {
     payload();
     return null;
   }
+  if (target.os === 'macos') {
+    assertMacHost(deps.platform || process.platform, target.id);
+    return payloadMacos(targetId, root, deps);
+  }
   assertWindowsHost(deps.platform || process.platform);
   const run = deps.run || runCommand;
   const download = deps.download || downloadVerified;
@@ -1170,6 +1215,22 @@ function payloadFor(targetId, root = SRC_TAURI, deps = {}) {
   );
   console.log(`payload: Windows x64 assembled (${manifest.artifacts.length} artifacts)`);
   return manifest;
+}
+
+/**
+ * macOS payload entry point (D-02). The staging helpers are completed by the
+ * staging task (plan 285-01 task 2); until then the branch fails closed.
+ */
+function payloadMacos(targetId, root = SRC_TAURI, deps = {}) {
+  const target = targetDescriptor(targetId);
+  if (target.os !== 'macos') {
+    throw new Error(`payloadMacos requires a macos target, got ${target.id}`);
+  }
+  assertMacHost(deps.platform || process.platform, target.id);
+  void root;
+  throw new Error(
+    'macOS payload staging is completed by the staging task (plan 285-01 task 2)',
+  );
 }
 
 /* ─────────────────────────── runtime staging ────────────────────────── */
@@ -1618,15 +1679,77 @@ const TARGETS = {
     },
     pruneOnnx: ['darwin', 'linux'],
   },
-};
-
-const HOST_TARGETS = {
-  linux: 'linux-x64',
-  win32: 'windows-x64',
+  'macos-arm64': {
+    id: 'macos-arm64',
+    os: 'macos',
+    arch: 'arm64',
+    targetTriple: 'aarch64-apple-darwin',
+    nodeBinaryName: 'simmetric-node-aarch64-apple-darwin',
+    node: {
+      version: MACOS_NODE_VERSION,
+      sha256: MACOS_NODE_SHA256.arm64,
+      url: macosNodeUrl('arm64'),
+    },
+    pins: MACOS_PINS,
+    runtimeLibs: [],
+    pgLayout: {
+      root: 'runtime/pg',
+      bin: 'bin',
+      share: 'share/postgresql',
+      lib: 'lib',
+    },
+    localRag: true,
+    // Keep darwin/arm64; drop linux, win32 and the other darwin arch.
+    pruneOnnx: ['linux', 'win32', 'darwin/x64'],
+  },
+  'macos-x64': {
+    id: 'macos-x64',
+    os: 'macos',
+    arch: 'x64',
+    targetTriple: 'x86_64-apple-darwin',
+    nodeBinaryName: 'simmetric-node-x86_64-apple-darwin',
+    node: {
+      version: MACOS_NODE_VERSION,
+      sha256: MACOS_NODE_SHA256.x64,
+      url: macosNodeUrl('x64'),
+    },
+    pins: MACOS_PINS,
+    runtimeLibs: [],
+    pgLayout: {
+      root: 'runtime/pg',
+      bin: 'bin',
+      share: 'share/postgresql',
+      lib: 'lib',
+    },
+    // onnxruntime-node 1.30.0 and @lancedb/lancedb 0.42.1 publish no darwin/x64
+    // binaries; x64 builds with pgvector + external embeddings only.
+    localRag: false,
+    pruneOnnx: ['linux', 'win32', 'darwin/arm64'],
+  },
 };
 
 function supportedTargetIds() {
   return Object.keys(TARGETS).join(', ');
+}
+
+/**
+ * Map a host platform/arch onto a supported target id. Linux and Windows keep
+ * their single x64 target; darwin resolves the two native architectures
+ * explicitly (no universal binary, D-01) and fails closed on any other arch.
+ */
+function hostTargetFor(platform, arch) {
+  if (platform === 'linux') return 'linux-x64';
+  if (platform === 'win32') return 'windows-x64';
+  if (platform === 'darwin') {
+    if (arch === 'arm64') return 'macos-arm64';
+    if (arch === 'x64') return 'macos-x64';
+    throw new Error(
+      `unsupported darwin architecture "${arch}" (supported: arm64, x64; targets: ${supportedTargetIds()})`,
+    );
+  }
+  throw new Error(
+    `unsupported host platform "${platform}" (supported targets: ${supportedTargetIds()})`,
+  );
 }
 
 function targetDescriptor(targetId) {
@@ -1639,10 +1762,11 @@ function targetDescriptor(targetId) {
 
 /**
  * Resolve the selected target from `--target <os>-<arch>` or `--os` + `--arch`.
- * With no target flags the host platform maps fail-closed (linux → linux-x64,
- * win32 → windows-x64); any other host fails naming the platform.
+ * With no target flags the host platform/arch map fail-closed (linux →
+ * linux-x64, win32 → windows-x64, darwin → macos-arm64|macos-x64); any other
+ * host or darwin architecture fails naming the value.
  */
-function resolveTarget(argv = []) {
+function resolveTarget(argv = [], host = process) {
   let targetId;
   let os;
   let arch;
@@ -1674,13 +1798,7 @@ function resolveTarget(argv = []) {
     }
     targetId = `${os}-${arch}`;
   } else {
-    const mapped = HOST_TARGETS[process.platform];
-    if (!mapped) {
-      throw new Error(
-        `unsupported host platform "${process.platform}" (supported targets: ${supportedTargetIds()})`,
-      );
-    }
-    targetId = mapped;
+    targetId = hostTargetFor(host.platform, host.arch);
   }
 
   return targetDescriptor(targetId);
@@ -2169,7 +2287,7 @@ function parseArgs(argv = []) {
   }
   const target = resolveTarget(targetFlags);
   const mode = modes.length === 0 ? 'default' : modes[0];
-  if (mode === 'spike' && target.os === 'windows') {
+  if (mode === 'spike' && target.os !== 'linux') {
     throw new Error('--spike runs only in the Linux container target');
   }
   return { mode, targetId: target.id };
@@ -2226,9 +2344,16 @@ module.exports = {
   WINDOWS_NODE_SHA256,
   WINDOWS_NODE_URL,
   WINDOWS_PINS,
+  MACOS_NODE_VERSION,
+  MACOS_NODE_SHA256,
+  MACOS_PINS,
+  macosNodeUrl,
   VC_RUNTIME_DLLS,
   WINDOWS_PGVECTOR_VERSION,
   TARGETS,
+  hostTargetFor,
+  assertMacHost,
+  payloadMacos,
   MODEL_ID,
   MODEL_RERANKER_ID,
   FEDORA_MISSING_SONAMES,

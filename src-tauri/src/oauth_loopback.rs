@@ -206,6 +206,12 @@ fn browser_invocation_with_program(
             raw_args: Vec::new(),
             creation_flags: None,
         }),
+        TargetOs::MacOs => Ok(BrowserInvocation {
+            program: "/usr/bin/open".to_string(),
+            args: vec![url.to_string()],
+            raw_args: Vec::new(),
+            creation_flags: None,
+        }),
         TargetOs::Windows => {
             if url.contains('"') {
                 return Err(

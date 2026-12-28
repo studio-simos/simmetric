@@ -651,6 +651,155 @@ try {
     contains(absentFails, 'missing');
     console.log('PASS (v) manifest output hashes are recomputed against the extracted payload');
   }
+  // (w) macOS platform resolution and --arch parsing.
+  {
+    assert.strictEqual(tool.resolvePlatform('macos'), 'macos');
+    assert.strictEqual(tool.resolvePlatform('auto', undefined, 'darwin'), 'macos');
+    assert.strictEqual(tool.resolvePlatform('auto', undefined, 'linux'), 'linux');
+    assert.strictEqual(tool.resolvePlatform('auto', undefined, 'win32'), 'windows');
+    assert.throws(() => tool.resolvePlatform('darwin'), /unknown platform/);
+    assert.strictEqual(tool.parseArgs([]).arch, null);
+    assert.strictEqual(tool.parseArgs(['--platform', 'macos']).platform, 'macos');
+    assert.strictEqual(tool.parseArgs(['--platform', 'macos', '--arch', 'arm64']).arch, 'arm64');
+    assert.throws(() => tool.parseArgs(['--platform', 'macos', '--arch', 'ia32']), /unknown arch/);
+    assert.strictEqual(tool.resolveMacosArch('x64'), 'x64');
+    assert.strictEqual(tool.resolveMacosArch(null, 'darwin', 'arm64'), 'arm64');
+    assert.throws(() => tool.resolveMacosArch(null, 'linux', 'x64'), /--arch/);
+    console.log('PASS (w) macOS platform resolution and --arch parsing are fail-closed');
+  }
+
+  // (x) macOS payload fixtures: complete arm64/x64 trees pass inspectMacosPayload.
+  {
+    const macosManifestFor = (arch = 'arm64', overrides = {}) => ({
+      os: 'macos',
+      arch,
+      targetTriple: arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin',
+      localRag: arch === 'arm64',
+      limitations:
+        arch === 'arm64' ? [] : ['local-onnx-embeddings-unavailable', 'local-lancedb-unavailable'],
+      artifacts: [
+        {
+          artifact: 'node',
+          version: '26.13.1',
+          sha256:
+            arch === 'arm64'
+              ? 'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735'
+              : '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+          extractedTo:
+            arch === 'arm64'
+              ? 'binaries/simmetric-node-aarch64-apple-darwin'
+              : 'binaries/simmetric-node-x86_64-apple-darwin',
+        },
+        {
+          artifact: 'postgresql-19-macos',
+          version: '19.0-3',
+          sha256: '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
+          extractedTo: 'runtime/pg',
+        },
+        {
+          artifact: 'pgvector-0.8.7-source',
+          version: '0.8.7',
+          sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+          extractedTo: 'runtime/pg',
+        },
+      ],
+      schemaEngine: arch === 'arm64' ? 'schema-engine-darwin-arm64' : 'schema-engine-darwin',
+      ...overrides,
+    });
+
+    const makeMacosTree = (name, { arch = 'arm64', remove = null, manifest = null } = {}) => {
+      const root = tempRoot(name);
+      for (const rel of tool.requiredMacosPaths('', arch)) {
+        if (rel === 'MANIFEST.json') continue;
+        if (rel.endsWith(path.join('.prisma', 'client'))) {
+          fs.mkdirSync(path.join(root, rel), { recursive: true });
+          continue;
+        }
+        writeFile(path.join(root, rel), 'x');
+      }
+      writeFile(
+        path.join(root, 'MANIFEST.json'),
+        JSON.stringify(manifest || macosManifestFor(arch)),
+      );
+      if (remove) fs.rmSync(path.join(root, remove), { recursive: true, force: true });
+      return root;
+    };
+
+    for (const arch of ['arm64', 'x64']) {
+      const root = makeMacosTree(`macos-complete-${arch}`, { arch });
+      const result = tool.inspectMacosPayload(root, { label: `macos-complete-${arch}`, arch });
+      assert.deepStrictEqual(
+        result.failures,
+        [],
+        `complete macOS ${arch} tree must pass:\n${result.failures.join('\n')}`,
+      );
+      assert.strictEqual(result.resourceDir, root);
+    }
+
+    const missingVector = tool.inspectMacosPayload(
+      makeMacosTree('macos-no-vector', { remove: path.join('pg', 'lib', 'postgresql', 'vector.dylib') }),
+      { label: 'macos-no-vector', arch: 'arm64' },
+    ).failures;
+    contains(missingVector, 'vector.dylib');
+
+    const wrongTriple = tool.inspectMacosPayload(
+      makeMacosTree('macos-wrong-triple', {
+        manifest: macosManifestFor('arm64', { targetTriple: 'x86_64-apple-darwin' }),
+      }),
+      { label: 'macos-wrong-triple', arch: 'arm64' },
+    ).failures;
+    contains(wrongTriple, 'targetTriple');
+
+    const x64WithRag = tool.inspectMacosPayload(
+      makeMacosTree('macos-x64-rag', {
+        arch: 'x64',
+        manifest: macosManifestFor('x64', { localRag: true, limitations: [] }),
+      }),
+      { label: 'macos-x64-rag', arch: 'x64' },
+    ).failures;
+    contains(x64WithRag, 'localRag');
+    contains(x64WithRag, 'limitations');
+
+    const armPaths = tool.requiredMacosPaths('', 'arm64');
+    const x64Paths = tool.requiredMacosPaths('', 'x64');
+    assert.ok(armPaths.some((entry) => entry.includes('onnxruntime_binding.node')));
+    assert.ok(armPaths.some((entry) => entry.includes('lancedb-darwin-arm64')));
+    assert.ok(!x64Paths.some((entry) => entry.includes('onnxruntime-node') || entry.includes('lancedb')));
+
+    // discoverMacosApp: zero, one and two apps.
+    const empty = tempRoot('macos-apps-zero');
+    fs.mkdirSync(path.join(empty, 'macos'), { recursive: true });
+    const zero = tool.discoverMacosApp(empty);
+    assert.strictEqual(zero.app, null);
+    contains(zero.failures, 'found 0');
+
+    const one = tempRoot('macos-apps-one');
+    fs.mkdirSync(path.join(one, 'macos', 'Simmetric Chat.app'), { recursive: true });
+    const oneResult = tool.discoverMacosApp(one);
+    assert.deepStrictEqual(oneResult.failures, []);
+    assert.strictEqual(oneResult.app, path.join(one, 'macos', 'Simmetric Chat.app'));
+
+    const two = tempRoot('macos-apps-two');
+    fs.mkdirSync(path.join(two, 'macos', 'A.app'), { recursive: true });
+    fs.mkdirSync(path.join(two, 'macos', 'B.app'), { recursive: true });
+    const twoResult = tool.discoverMacosApp(two);
+    assert.strictEqual(twoResult.app, null);
+    contains(twoResult.failures, 'found 2');
+
+    // main() on a complete .app fixture prints BUNDLE_OK and returns 0.
+    const bundle = tempRoot('macos-bundle');
+    const app = path.join(bundle, 'macos', 'Simmetric Chat.app');
+    const resources = path.join(app, 'Contents', 'Resources');
+    const tree = makeMacosTree('macos-main-resources', { arch: 'arm64' });
+    fs.mkdirSync(path.dirname(resources), { recursive: true });
+    fs.cpSync(tree, resources, { recursive: true });
+    assert.strictEqual(
+      tool.main(['--platform', 'macos', '--arch', 'arm64', '--bundle-dir', bundle]),
+      0,
+      'a complete macOS .app fixture must print BUNDLE_OK',
+    );
+    console.log('PASS (x) macOS payload fixtures pass and fail naming the missing item/manifest field');
+  }
 } finally {
   for (const root of TEMP_ROOTS) {
     try {

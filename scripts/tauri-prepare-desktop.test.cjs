@@ -1240,6 +1240,180 @@ try {
     pass('malformed, missing and non-https pins fail closed before any download');
   }
 
+  // ── Group 20: macOS target contract (285-01) ─────────────────────────────
+  {
+    assert.strictEqual(tool.MACOS_NODE_VERSION, '26.13.1');
+    assert.strictEqual(
+      tool.MACOS_NODE_SHA256.arm64,
+      'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735',
+    );
+    assert.strictEqual(
+      tool.MACOS_NODE_SHA256.x64,
+      '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+    );
+    assert.strictEqual(
+      tool.macosNodeUrl('arm64'),
+      'https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz',
+    );
+    assert.strictEqual(
+      tool.macosNodeUrl('x64'),
+      'https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-x64.tar.gz',
+    );
+
+    const arm = tool.TARGETS['macos-arm64'];
+    const x64 = tool.TARGETS['macos-x64'];
+    assert.ok(arm && x64, 'TARGETS must declare macos-arm64 and macos-x64');
+    assert.strictEqual(arm.os, 'macos');
+    assert.strictEqual(arm.arch, 'arm64');
+    assert.strictEqual(arm.targetTriple, 'aarch64-apple-darwin');
+    assert.strictEqual(arm.nodeBinaryName, 'simmetric-node-aarch64-apple-darwin');
+    assert.strictEqual(arm.node.version, '26.13.1');
+    assert.strictEqual(
+      arm.node.sha256,
+      'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735',
+    );
+    assert.strictEqual(arm.node.url, 'https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz');
+    assert.strictEqual(arm.pgLayout.root, 'runtime/pg');
+    assert.strictEqual(arm.pgLayout.bin, 'bin');
+    assert.strictEqual(arm.pgLayout.share, 'share/postgresql');
+    assert.strictEqual(arm.pgLayout.lib, 'lib');
+    assert.strictEqual(arm.localRag, true);
+    assert.deepStrictEqual(arm.pruneOnnx, ['linux', 'win32', 'darwin/x64']);
+
+    assert.strictEqual(x64.os, 'macos');
+    assert.strictEqual(x64.arch, 'x64');
+    assert.strictEqual(x64.targetTriple, 'x86_64-apple-darwin');
+    assert.strictEqual(x64.nodeBinaryName, 'simmetric-node-x86_64-apple-darwin');
+    assert.strictEqual(
+      x64.node.sha256,
+      '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+    );
+    assert.strictEqual(x64.pgLayout.share, 'share/postgresql');
+    assert.strictEqual(x64.localRag, false);
+    assert.deepStrictEqual(x64.pruneOnnx, ['linux', 'win32', 'darwin/arm64']);
+
+    const macPins = Object.fromEntries(tool.MACOS_PINS.map((pin) => [pin.id, pin]));
+    assert.strictEqual(tool.MACOS_PINS.length, 2);
+    assert.strictEqual(
+      macPins['postgresql-19-macos'].version,
+      '19.0-3',
+    );
+    assert.strictEqual(
+      macPins['postgresql-19-macos'].sha256,
+      '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
+    );
+    assert.strictEqual(
+      macPins['postgresql-19-macos'].url,
+      'https://get.enterprisedb.com/postgresql/postgresql-19.0-3-osx-binaries.zip',
+    );
+    assert.strictEqual(
+      macPins['pgvector-0.8.7-source'].sha256,
+      'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+    );
+    assert.strictEqual(
+      macPins['pgvector-0.8.7-source'].url,
+      'https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz',
+    );
+    assert.deepStrictEqual(tool.pinFailuresFor('macos-arm64'), []);
+    assert.deepStrictEqual(tool.pinFailuresFor('macos-x64'), []);
+
+    assert.strictEqual(tool.hostTargetFor('linux', 'x64'), 'linux-x64');
+    assert.strictEqual(tool.hostTargetFor('win32', 'x64'), 'windows-x64');
+    assert.strictEqual(tool.hostTargetFor('darwin', 'arm64'), 'macos-arm64');
+    assert.strictEqual(tool.hostTargetFor('darwin', 'x64'), 'macos-x64');
+    assertThrowsMessage(() => tool.hostTargetFor('darwin', 'ia32'), [
+      'unsupported darwin architecture',
+      'ia32',
+    ]);
+    assertThrowsMessage(() => tool.hostTargetFor('freebsd', 'x64'), [
+      'unsupported host platform',
+      'freebsd',
+    ]);
+    assert.strictEqual(
+      tool.resolveTarget([], { platform: 'darwin', arch: 'arm64' }).id,
+      'macos-arm64',
+    );
+    assert.strictEqual(
+      tool.resolveTarget([], { platform: 'darwin', arch: 'x64' }).id,
+      'macos-x64',
+    );
+    assertThrowsMessage(() => tool.parseArgs(['--target', 'macos-arm64', '--spike']), [
+      '--spike',
+      'Linux',
+    ]);
+    assert.deepStrictEqual(tool.parseArgs(['--check', '--target', 'macos-arm64']), {
+      mode: 'check',
+      targetId: 'macos-arm64',
+    });
+
+    const script = path.join(tool.REPO_ROOT, 'scripts', 'tauri', 'prepare-desktop.cjs');
+    const armCheck = spawnSync('node', [script, '--target', 'macos-arm64', '--check'], {
+      encoding: 'utf8',
+      cwd: tool.REPO_ROOT,
+    });
+    assert.strictEqual(armCheck.status, 0, armCheck.stderr);
+    for (const needle of [
+      'aarch64-apple-darwin',
+      'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735',
+      '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
+      'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+      'external-bin simmetric-node-aarch64-apple-darwin',
+      'TAURI_PREPARE_DESKTOP_CHECK_OK',
+    ]) {
+      assert.ok(armCheck.stdout.includes(needle), `macos-arm64 --check output is missing ${needle}`);
+    }
+
+    const x64Check = spawnSync('node', [script, '--target', 'macos-x64', '--check'], {
+      encoding: 'utf8',
+      cwd: tool.REPO_ROOT,
+    });
+    assert.strictEqual(x64Check.status, 0, x64Check.stderr);
+    for (const needle of [
+      'x86_64-apple-darwin',
+      '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+      'TAURI_PREPARE_DESKTOP_CHECK_OK',
+    ]) {
+      assert.ok(x64Check.stdout.includes(needle), `macos-x64 --check output is missing ${needle}`);
+    }
+
+    const unknownMac = spawnSync('node', [script, '--target', 'macos-unknown', '--check'], {
+      encoding: 'utf8',
+      cwd: tool.REPO_ROOT,
+    });
+    assert.notStrictEqual(unknownMac.status, 0, 'an unknown macOS target must exit non-zero');
+    assert.ok(
+      `${unknownMac.stderr || ''}${unknownMac.stdout || ''}`.includes('unknown target'),
+      `unknown macOS target error must name the failure, got: ${unknownMac.stderr}`,
+    );
+
+    // Tauri overlay, ATS Info.plist and entitlements carry the exact keys.
+    const overlay = JSON.parse(
+      fs.readFileSync(path.join(tool.REPO_ROOT, 'src-tauri', 'tauri.macos.conf.json'), 'utf8'),
+    );
+    assert.deepStrictEqual(overlay.bundle.targets, ['dmg', 'app']);
+    assert.strictEqual(overlay.bundle.macOS.minimumSystemVersion, '14.0');
+    assert.strictEqual(overlay.bundle.macOS.hardenedRuntime, true);
+    assert.strictEqual(overlay.bundle.macOS.entitlements, './Entitlements.plist');
+    assert.strictEqual(overlay.bundle.macOS.infoPlist, './Info.plist');
+    assert.strictEqual(overlay.bundle.macOS.signingIdentity, null);
+    assert.strictEqual(overlay.bundle.resources['runtime/MANIFEST.json'], 'MANIFEST.json');
+    const infoPlist = fs.readFileSync(path.join(tool.REPO_ROOT, 'src-tauri', 'Info.plist'), 'utf8');
+    assert.ok(infoPlist.includes('NSAppTransportSecurity'));
+    assert.ok(infoPlist.includes('NSAllowsLocalNetworking'));
+    const entitlements = fs.readFileSync(
+      path.join(tool.REPO_ROOT, 'src-tauri', 'Entitlements.plist'),
+      'utf8',
+    );
+    for (const key of [
+      'com.apple.security.cs.allow-jit',
+      'com.apple.security.cs.allow-unsigned-executable-memory',
+      'com.apple.security.cs.disable-library-validation',
+    ]) {
+      assert.ok(entitlements.includes(key), `Entitlements.plist is missing ${key}`);
+    }
+    pass('macOS target descriptors, pins, host mapping, --check and Tauri overlay files hold');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {
