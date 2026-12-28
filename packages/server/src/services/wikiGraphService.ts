@@ -34,6 +34,7 @@
 
 import graphology from "graphology";
 import louvain from "graphology-communities-louvain";
+import type { AbstractGraph } from "graphology-types";
 import type { ArchiveGraph, GraphNode, GraphEdge } from "./archiveGraphService";
 
 // graphology@0.26.0 ships a CJS build where `Graph` is a named export, but the
@@ -47,11 +48,12 @@ import type { ArchiveGraph, GraphNode, GraphEdge } from "./archiveGraphService";
 // `(graphology as any).Graph` is the real constructor in both tsc and swc.
 //
 // The bundled d.ts pulls its instance methods from `graphology-types`, which is
-// not installed as a resolvable package here (skipLibCheck skips the d.ts body,
-// leaving the instance type method-less). Rather than add a types-only dep, we
-// declare a minimal GraphLike interface covering exactly the surface this
-// module uses (nodes/edges/degree/addNode/hasNode/mergeEdge). The runtime class
-// satisfies it structurally.
+// declared as a server devDependency to satisfy the graphology peer
+// (pnpm peers check). This module still declares a minimal GraphLike interface
+// covering exactly the surface it uses (nodes/edges/degree/addNode/hasNode/
+// mergeEdge) so the runtime class is typed structurally, and casts to
+// AbstractGraph only at the `graphology-communities-louvain` call site, where
+// the runtime Graph truly is an AbstractGraph.
 interface GraphLike {
   nodes(): string[];
   edges(): string[];
@@ -184,7 +186,7 @@ export function detectCommunities(
   const g = buildGraphologyGraph(graph.nodes, graph.edges);
 
   const rng = mulberry32(cyrb53(archiveId));
-  const details = louvain.detailed(g, {
+  const details = louvain.detailed(g as unknown as AbstractGraph, {
     rng,
     resolution: 1,
     fastLocalMoves: true,

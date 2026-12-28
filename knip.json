@@ -271,7 +271,10 @@
         // dispatcher that WILL consume it; today only the dispatcher's own
         // primitives are wired (upgradeDispatcher.ts), so no import exists
         // yet. Drop this entry when the web-studio loader lands.
-        "http-proxy-middleware"
+        "http-proxy-middleware",
+        // types-only peer of @apidevtools/swagger-parser (via swagger-jsdoc);
+        // declared to satisfy `pnpm peers check` and never imported directly.
+        "openapi-types"
       ],
       // jest.config.integration-nodb.js: consumed via `npx jest --config
       // jest.config.integration-nodb.js` (a CLI flag knip cannot see) —
