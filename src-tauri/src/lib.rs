@@ -471,8 +471,10 @@ fn boot(
         .map_err(|err| err.to_string())?;
     // The Prisma schema engine is linked against OpenSSL 3; Fedora 45 ships
     // OpenSSL 4, so the bundled libssl3/libcrypto3 must be on its search path.
-    // Windows resolves its DLLs through the inherited environment (D-06).
-    #[cfg(unix)]
+    // Windows resolves its DLLs through the inherited environment (D-06);
+    // macOS relies on the EDB rpath and its self-contained Prisma engine, so
+    // no library-path override is set there (D-04).
+    #[cfg(all(unix, not(target_os = "macos")))]
     migrate_cmd.env("LD_LIBRARY_PATH", pg::library_path(&layout));
     migrate_cmd.stdout(Stdio::from(
         migrate_log
@@ -494,7 +496,7 @@ fn boot(
     if let Some(mut seed_cmd) =
         migrate::seed_command(&node, &server_dir, &database_url, &dirs.root.join("bootstrap"))
     {
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "macos")))]
         seed_cmd.env("LD_LIBRARY_PATH", pg::library_path(&layout));
         let seed_log = open_log(root, "seed.log")?;
         seed_cmd.stdout(Stdio::from(

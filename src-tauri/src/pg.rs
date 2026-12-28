@@ -739,21 +739,53 @@ fn process_alive(pid: i32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
-/// True when `pid` is a live Postgres process on Unix.
+/// True when a process name is exactly `postgres` after trimming trailing NUL
+/// bytes and whitespace. Pure so the macOS `libc::proc_name` comparison is
+/// testable on any host.
+fn is_postgres_process_name(name: &str) -> bool {
+    name.trim_end_matches(|ch: char| ch == '\0' || ch.is_whitespace()) == "postgres"
+}
+
+/// True when `pid` is a live Postgres process on Unix without macOS.
 ///
 /// PID reuse means a stale `postmaster.pid` can name an unrelated same-user
 /// process; only SIGKILL a PID whose `/proc/<pid>/comm` is `postgres`
 /// (WR-01, parity with the Windows image-name check). An unreadable `/proc`
 /// fails closed.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn process_is_postgres(pid: i32) -> bool {
     if pid <= 0 {
         return false;
     }
     match fs::read_to_string(format!("/proc/{pid}/comm")) {
-        Ok(comm) => comm.trim() == "postgres",
+        Ok(comm) => is_postgres_process_name(&comm),
         Err(_) => false,
     }
+}
+
+/// True when `pid` is a live Postgres process on macOS.
+///
+/// macOS has no `/proc`; `libc::proc_name` reads the BSD process name (truncated
+/// to 31 bytes, which `postgres` fits). Any read failure fails closed so
+/// `terminate_started_postmaster` never SIGKILLs an unidentified PID.
+#[cfg(target_os = "macos")]
+fn process_is_postgres(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let mut buffer = [0u8; 64];
+    let len = unsafe {
+        libc::proc_name(
+            pid as libc::pid_t,
+            buffer.as_mut_ptr() as *mut libc::c_void,
+            buffer.len() as u32,
+        )
+    };
+    if len <= 0 {
+        return false;
+    }
+    let end = (len as usize).min(buffer.len());
+    is_postgres_process_name(&String::from_utf8_lossy(&buffer[..end]))
 }
 
 #[cfg(windows)]
@@ -1684,6 +1716,27 @@ mod tests {
         assert_eq!(pg_hba_trust_line("  \n"), None);
         assert!(pg_hba_trust_line("local all all TRUST\n").is_some());
         assert!(pg_hba_trust_line("host all all 127.0.0.1/32 trust # local dev\n").is_some());
+    }
+
+    #[test]
+    fn is_postgres_process_name_matches_only_postgres() {
+        assert!(is_postgres_process_name("postgres"));
+        assert!(is_postgres_process_name("postgres\0\0\0"));
+        assert!(is_postgres_process_name("postgres\n"));
+        assert!(is_postgres_process_name("postgres "));
+        assert!(!is_postgres_process_name("postgresql"));
+        assert!(!is_postgres_process_name("postgre"));
+        assert!(!is_postgres_process_name("postgres.exe"));
+        assert!(!is_postgres_process_name("not-postgres"));
+        assert!(!is_postgres_process_name(""));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_is_postgres_rejects_the_test_binary_on_macos() {
+        let me = std::process::id() as i32;
+        assert!(process_alive(me));
+        assert!(!process_is_postgres(me), "the test binary is not postgres");
     }
 
     #[cfg(unix)]
