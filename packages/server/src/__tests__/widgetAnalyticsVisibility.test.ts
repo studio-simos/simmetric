@@ -370,7 +370,7 @@ describe("widget analytics — agency arms (D-06 ownership rollup)", () => {
     mockOwnership([SUB_USER_ID]);
     (p.widgetEvent.findMany as jest.Mock).mockImplementation(async (args: any) =>
       [eventRow(), eventRow({ widgetId: SUB_WIDGET })].filter((r) =>
-        (args.where.widgetId?.in as string[]).includes(r.widgetId),
+        (args.where.widgetId?.in as string[] | undefined)?.includes(r.widgetId) ?? false,
       ),
     );
 
@@ -401,7 +401,7 @@ describe("widget analytics — agency arms (D-06 ownership rollup)", () => {
         eventRow(),
         eventRow({ widgetId: SUB_WIDGET, hasCitations: false, qualityScore: 0.2 }),
         eventRow({ widgetId: FOREIGN_WIDGET, hasCitations: false, qualityScore: 0.0 }),
-      ].filter((r) => (args.where.widgetId?.in as string[]).includes(r.widgetId)),
+      ].filter((r) => (args.where.widgetId?.in as string[] | undefined)?.includes(r.widgetId) ?? false),
     );
 
     const res = await request(makeApp("/api/widgets", widgetRoutes))
@@ -422,7 +422,7 @@ describe("widget analytics — agency arms (D-06 ownership rollup)", () => {
     mockOwnership([SUB_USER_ID]);
     (p.widgetEvent.findMany as jest.Mock).mockImplementation(async (args: any) =>
       [eventRow(), eventRow({ widgetId: SUB_WIDGET, topicCategory: "sales" })].filter((r) =>
-        (args.where.widgetId?.in as string[]).includes(r.widgetId),
+        (args.where.widgetId?.in as string[] | undefined)?.includes(r.widgetId) ?? false,
       ),
     );
 
@@ -486,7 +486,7 @@ describe("widget analytics — agency arms (D-06 ownership rollup)", () => {
   it("a foreign widgetId NEVER matches even inside the IN-list arm (no enumeration via query shape)", async () => {
     mockOwnership([SUB_USER_ID]);
     (p.widgetEvent.findMany as jest.Mock).mockImplementation(async (args: any) =>
-      [eventRow()].filter((r) => (args.where.widgetId?.in as string[]).includes(r.widgetId)),
+      [eventRow()].filter((r) => (args.where.widgetId?.in as string[] | undefined)?.includes(r.widgetId) ?? false),
     );
 
     const res = await request(makeApp("/api/widgets", widgetRoutes))

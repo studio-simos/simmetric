@@ -558,7 +558,7 @@ describe("gdrive_search skill — execute arms", () => {
       authorizedRowWithBlob("https://www.googleapis.com/auth/drive.readonly"),
     );
     globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
-      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer at-connector-test-token");
+      expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBe("Bearer at-connector-test-token");
       return new Response(
         JSON.stringify({
           files: [{ id: "f1", name: "Spec", mimeType: "application/pdf", size: "55", modifiedTime: "2026-01-02T00:00:00Z" }],
@@ -1738,7 +1738,7 @@ describe("gmail_search skill — execute arms (Phase 197 MCPO-05)", () => {
     globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
       const u = String(url);
       if (u.includes("/gmail/v1/users/me/messages?")) {
-        expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer at-connector-test-token");
+        expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBe("Bearer at-connector-test-token");
         return realFetch(url, init);
       }
       return new Response(
@@ -1835,7 +1835,7 @@ describe("gmail_get_thread + gmail_ingest_thread skills — execute arms (Phase 
         return new Response(JSON.stringify({ chunkCount: 5 }), { status: 200 });
       }
       if (u.includes("/gmail/v1/users/me/threads/th1")) {
-        expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer at-connector-test-token");
+        expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBe("Bearer at-connector-test-token");
         return new Response(
           JSON.stringify({
             id: "th1",
