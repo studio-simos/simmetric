@@ -48,7 +48,7 @@ Practical consequence: setting an env var for a UI-editable key only acts as a *
 
 ## Config file format
 
-The only file-based runtime configuration is the root `.env`, using the minimal `KEY=VALUE` parser format described above — there is no YAML/TOML/JSON runtime-config layer. Tooling files (`package.json`, `turbo.json`, `eslint.config.mjs`) are build-time only and are not read by the services. Admin-editable runtime settings live in the Postgres `SystemConfig` table (see below), not in a config file.
+The only file-based runtime configuration is the root `.env`, using the minimal `KEY=VALUE` parser format described above — there is no YAML/TOML/JSON runtime-config layer. Tooling files (`package.json`, `turbo.json`, `.oxlintrc.json`, `pnpm-workspace.yaml`) are build-time only and are not read by the services. Admin-editable runtime settings live in the Postgres `SystemConfig` table (see below), not in a config file.
 
 ## Build-time toolchain configuration (Rust / WASM)
 

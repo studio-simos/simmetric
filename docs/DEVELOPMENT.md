@@ -71,7 +71,7 @@ Because of the package-level turbo edges, `pnpm build`, `pnpm lint`, `pnpm typec
 |---------|-------------|
 | `pnpm dev` | Start all services via Turborepo (server `:3000`, frontend `:5173`, collector `:3210`, widget `:3211`). Builds `@simmetric-chat/wasm-core-node#build` first; does not rebuild the WASM pkg |
 | `pnpm build` | Production build all packages (depends on `^build` + `db:generate`). Turbo builds `@simmetric-chat/wasm-core#build` for frontend/widget and `@simmetric-chat/wasm-core-node#build` for server. The frontend writes `.output/**` (Nitro `node-server`: `.output/server/index.mjs` + `.output/public/`) and then runs the `check-plugin-runtime.mjs`, `check-community-bundle.mjs` and `check-pwa-artifacts.mjs` build guards; the other TypeScript packages write `dist/**` (`build:widget` emits the preact bundle into `dist-widget/`) |
-| `pnpm lint` | ESLint across all packages. The frontend cascade pulls in `@simmetric-chat/wasm-core#build`, so `wasm-pack` is required |
+| `pnpm lint` | oxlint across all packages. The frontend cascade pulls in `@simmetric-chat/wasm-core#build`, so `wasm-pack` is required |
 | `pnpm typecheck` | TypeScript strict-mode checking across all packages; same frontend → wasm build cascade |
 | `pnpm test` | Workspace test run via Turborepo: vitest for the frontend, Jest for shared/server/collector/widget, and `cargo test` for `wasm-core`. Turbo builds the WASM pkg and the native addon first — Rust + `wasm-pack` required. Postgres-free (DB mocked) |
 | `pnpm test:all` | Alias of `pnpm test` (Turborepo). The root multi-project `jest.config.cjs` aggregator was removed on 2026-10-24: `jest` is not a root dependency, so the file was not runnable |
@@ -158,28 +158,29 @@ Prisma rules: never call `new PrismaClient()` — import the singleton from `pac
 
 ## Code Style
 
-**Linting: ESLint 10 flat config only** (`eslint.config.mjs` at repo root) with `typescript-eslint`. **No Prettier or Biome** — formatting is enforced through ESLint and TypeScript strict mode. Several rules are intentionally `warn` with debt documented inline in the config — do not "fix" them as drive-by changes.
+**Linting: oxlint only** (`.oxlintrc.json` at repo root). **No Prettier or Biome** — formatting is enforced through oxlint and TypeScript strict mode. oxlint runs syntax-only rules (no type-aware rules and no `oxlint-tsgolint`). Several rules are intentionally `warn` with debt documented in `.oxlintrc.json` and `docs/OXLINT_MIGRATION.md` — do not "fix" them as drive-by changes.
 
-Key rules (verified in `eslint.config.mjs`):
+Key rules (verified in `.oxlintrc.json`):
 
 | Rule | Setting |
 |------|---------|
-| `@typescript-eslint/no-explicit-any` | `warn` |
-| `@typescript-eslint/no-unused-vars` | `warn` (`_`-prefixed args/vars ignored) |
-| `@typescript-eslint/no-require-imports` | `off` (server, collector, shared, and widget are CommonJS) |
-| `@typescript-eslint/no-unsafe-function-type` | `warn` |
+| `typescript/no-explicit-any` | `warn` |
+| `no-unused-vars` | `warn` (`_`-prefixed args/vars ignored) |
+| `typescript/no-require-imports` | `off` (server, collector, shared, and widget are CommonJS) |
+| `typescript/no-namespace` | `off` |
+| `typescript/no-unsafe-function-type` | `warn` |
 | `no-async-promise-executor` | `warn` |
 | `no-empty` | `error` with `allowEmptyCatch: true` |
 | `no-control-regex` | `off` (deliberate control-char sanitization in `fileUtils.ts`) |
 | `preserve-caught-error` | `error` |
-| `react-compiler/react-compiler` | `error` in source; `off` in `__tests__/` |
-| `react-hooks/rules-of-hooks` | `error` |
-| `react-hooks/exhaustive-deps` | `warn` |
-| `@typescript-eslint/ban-ts-comment` | `off` in `__tests__/` (`@ts-nocheck` is allowed there only) |
+| `react/rules-of-hooks` | `error` |
+| `react/exhaustive-deps` | `warn` |
+| `typescript/ban-ts-comment` | `off` in `__tests__/` (`@ts-nocheck` is allowed there only) |
+| React Compiler | 8 rules at `error` (`error-boundaries`, `globals`, `incompatible-library`, `preserve-manual-memoization`, `purity`, `set-state-in-render`, `use-memo`, `unsupported-syntax`); 4 deferred at `off` (`immutability`, `refs`, `set-state-in-effect`, `static-components`), documented in `docs/OXLINT_MIGRATION.md` |
 
-`projectService` is intentionally not enabled (syntax-only rules). Run with `pnpm lint` (all packages) or `pnpm --filter <pkg> lint`.
+The root config folds in the former frontend overrides (browser/node/serviceworker env, the `server-only` import ban, `react/only-export-components` and test overrides). Run with `pnpm lint` (all packages) or `pnpm --filter <pkg> lint`.
 
-**TypeScript:** `strict: true` and `noUncheckedIndexedAccess: true` in all five TypeScript packages; target `ES2022`. `exactOptionalPropertyTypes` is enabled in **frontend and shared**. The frontend additionally enables `noPropertyAccessFromIndexSignature`, `noImplicitOverride`, `noImplicitReturns` and `noFallthroughCasesInSwitch` (its `noUnusedLocals` / `noUnusedParameters` are `false`). Root tooling pins TypeScript `^6.0.3`. Run `pnpm typecheck`.
+**TypeScript:** `strict: true` and `noUncheckedIndexedAccess: true` in all five TypeScript packages; target `ES2022`. `exactOptionalPropertyTypes` is enabled in **frontend and shared**. The frontend additionally enables `noPropertyAccessFromIndexSignature`, `noImplicitOverride`, `noImplicitReturns` and `noFallthroughCasesInSwitch` (its `noUnusedLocals` / `noUnusedParameters` are `false`). Dependency ranges, including TypeScript `^6.0.3`, live in the `pnpm-workspace.yaml` default catalog (the frontend keeps `~6.0.3` literal). Run `pnpm typecheck`.
 
 **Module formats differ per package** — root and frontend are ESM (`"type": "module"`); server, collector, shared, and widget are CommonJS. Respect each package's tsconfig `module` setting.
 

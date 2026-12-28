@@ -24,10 +24,11 @@ requests.
 3. [Cohorts](#cohorts)
 4. [Exclusions](#exclusions)
 5. [Release age](#release-age)
-6. [Accepted advisories](#accepted-advisories)
-7. [What Renovate does not do](#what-renovate-does-not-do)
-8. [Before merging a Renovate pull request](#before-merging-a-renovate-pull-request)
-9. [Disabling Renovate](#disabling-renovate)
+6. [Catalog centralization](#catalog-centralization)
+7. [Accepted advisories](#accepted-advisories)
+8. [What Renovate does not do](#what-renovate-does-not-do)
+9. [Before merging a Renovate pull request](#before-merging-a-renovate-pull-request)
+10. [Disabling Renovate](#disabling-renovate)
 
 ---
 
@@ -94,7 +95,7 @@ commit plus one legal-artifacts regeneration.
 |---|---|
 | `tier-1 runtime` | Production runtime patch/minor bumps: `axios`, `dompurify`, `express-rate-limit`, `pg-boss`, `ws`, `simple-git`, `puppeteer`, `stdnum`, `pdfjs-dist`, `nodemailer`, the AWS S3 pair, `dotenv`, the MCP client/server pair, `@tavily/core`, the LangChain pair, `read-excel-file`, `youtube-transcript-plus` |
 | `tier-2 framework` | Framework and frontend majors: Express, React, TanStack Query/Charts, Tailwind, Vite, and the pinned framework family |
-| `tier-3 dev tooling` | ESLint, TypeScript tooling, Knip, Turbo, the Jest/vitest toolchain, Babel and the bundler |
+| `tier-3 dev tooling` | oxlint, TypeScript tooling, Knip, Turbo, the Jest/vitest toolchain, Babel and the bundler |
 | `tier-4 dev-only` | Test and build-only packages: Testing Library, `supertest`, PostCSS, `@types/*` |
 
 A package that is both grouped and held stays held: the exclusion sets
@@ -150,6 +151,26 @@ policy, not two thresholds to keep in sync by hand.
 devDependencies to exact versions. The local rules override both: the npm
 release-age is reset to one day, and devDependencies keep the caret convention
 (`rangeStrategy: "replace"`) restored in Phase 253.
+
+## Catalog centralization
+
+Shared dependency ranges live in the `catalog:` block of `pnpm-workspace.yaml`
+(the default catalog); the six manifests reference them as `"catalog:"`, so a
+catalog update touches `pnpm-workspace.yaml` + `pnpm-lock.yaml`.
+
+- **Renovate:** catalog entries are extracted as `depType: pnpm.catalog.default`
+  (not `dependencies`/`devDependencies`). An explicit
+  `rangeStrategy: "replace"` rule on `pnpm.catalog.*` preserves carets, and
+  package-name groups and global holds still apply by name.
+- **Release age:** the 24-hour policy applies to catalog entries too — pnpm
+  enforces `minimumReleaseAge` when resolving the lockfile, and Renovate's
+  npm rule applies to the catalog entry's npm datasource.
+- **Holds and literal exceptions:** the server-scoped holds (`ioredis`, `jsdom`,
+  `undici`, `@zilliz/milvus2-sdk-node`) stay literal in
+  `packages/server/package.json`, so their file-scoped `matchFileNames` hold
+  applies only while they stay literal. `vite` (widget and frontend) and the
+  frontend's `typescript: "~6.0.3"` pin also stay literal, as do workspace and
+  private plugin links/peers.
 
 ## Accepted advisories
 

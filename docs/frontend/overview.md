@@ -282,7 +282,7 @@ These constraints affect nearly every frontend change:
 - **CSP-safe boot.** `server.ts` creates a per-request nonce, and `router.tsx` passes it to Start. `lib/zod-jitless` must remain the first import in the router and server entries.
 - **Base-path aware URLs.** `VITE_BASE_PATH` drives Vite `base` and `routerBasepath()`. Use `withBase()` for root-relative public assets instead of assuming deployment at `/`; the generated web manifest, the shell service worker and the static offline page are base-aware consumers too.
 - **Strict locale parity.** Visible strings belong in all eight files under `src/i18n/locales/`. `i18n/resources.ts` is the bundled-language registry. Run the frontend i18n check after adding keys.
-- **Reusable visual primitives.** Start with `components/ui/`, Tailwind theme variables, and the aliases in `components.json`. Do not introduce Prettier or Biome; the package uses its own ESLint flat config.
+- **Reusable visual primitives.** Start with `components/ui/`, Tailwind theme variables, and the aliases in `components.json`. Do not introduce Prettier or Biome; the repo uses the root oxlint configuration (`.oxlintrc.json`).
 - **Compiler does not relax hook rules.** Vite runs the React Compiler through Babel. Components still need valid hook dependencies and render behavior; compiler lint warnings are not a reason for unrelated cleanup.
 
 ## Configuration and local services
