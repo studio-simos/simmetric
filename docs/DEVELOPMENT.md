@@ -121,7 +121,7 @@ Because of the package-level turbo edges, `pnpm build`, `pnpm lint`, `pnpm typec
 
 ## Testing Strategy
 
-Three runners: **vitest 5** for the frontend (`packages/frontend/vitest.config.ts` — jsdom, `src/test/setup.ts`, include glob `src/**/*.{test,spec}.{ts,tsx}`), **Jest 30** with `@swc/jest` for shared, server, collector and widget (`ts-jest` is retained only as a documented rollback path), and **`cargo test`** for the Rust `wasm-core` crate. Turborepo runs each package's own script; there is no root aggregator config since 2026-10-24.
+Three runners: **vitest 5** for the frontend (`packages/frontend/vitest.config.ts` — jsdom, `src/test/setup.ts`, include glob `src/**/*.{test,spec}.{ts,tsx}`), **Jest 30** with `@swc/jest` for shared, server, collector and widget, and **`cargo test`** for the Rust `wasm-core` crate. Turborepo runs each package's own script; there is no root aggregator config since 2026-10-24.
 
 `pnpm test` therefore also builds artifacts before the suites run: `@simmetric-chat/wasm-core#build` (wasm-pack) for the frontend, and `@simmetric-chat/wasm-core-node#build` (napi) for the server. CI installs a Rust toolchain (with `wasm32-unknown-unknown`) and pinned `wasm-pack` 0.15.1 before `pnpm test`; a clean checkout has no `pkg/` or `native/` (both gitignored), and the frontend suites fail to resolve `@wasm-core` without them.
 

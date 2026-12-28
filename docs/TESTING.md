@@ -20,7 +20,7 @@ Simmetric Chat runs **six test tasks across seven packages**: **vitest 5** (`^5.
 | Desktop Rust unit (`src-tauri`) | `cargo test` via `scripts/tauri/cargo-test.sh` | Docker container (Rust 1.100 + WebKitGTK 4.1 dev) | None | Inline `#[cfg(test)]` modules under `src-tauri/src/**` |
 | Desktop packaged smoke | Node harness (`scripts/tauri/smoke-desktop.cjs`) | Headless X (`xvfb-run` + `dbus-run-session`) inside the artifact's distro | Bundled PostgreSQL 19 inside the artifact (pgvector arm) or the collector ingest path (LanceDB arm) | `scripts/tauri/smoke-desktop.cjs` |
 
-The four Jest configs transform TypeScript with **`@swc/jest`**. `ts-jest` remains in devDependencies only as a documented rollback transformer — it is not used at runtime (each `jest.config.*` header notes the `git revert` path). The frontend runs through Vite's own transform pipeline (`vitest.config.ts`), so it needs neither `@swc/jest` nor `ts-jest`. Both Rust crates (`wasm-core` and the desktop shell) use cargo's built-in test harness; neither has a Jest/vitest config.
+The Jest configs (four project configs plus three integration configs) transform TypeScript with **`@swc/jest`**; no other transformer is declared in devDependencies. The frontend runs through Vite's own transform pipeline (`vitest.config.ts`), so it needs neither `@swc/jest` nor another TypeScript transformer. Both Rust crates (`wasm-core` and the desktop shell) use cargo's built-in test harness; neither has a Jest/vitest config.
 
 ### Package test runners
 
