@@ -1126,6 +1126,662 @@ function inspectMacosPayload(resourceRoot, options = {}) {
   return { failures: fail, resourceDir: root };
 }
 
+// ── macOS Mach-O, leak, foreign-artifact, signing and dmg checks (D-08) ────
+
+const MACHO_CPUTYPE_NAMES = new Map([
+  [0x01000007, 'x64'],
+  [0x0100000c, 'arm64'],
+]);
+
+const MACHO_MAX_MIN_OS = { major: 14, minor: 0, patch: 0 };
+
+/** macOS Mach-O magic values (file-byte order independent). */
+function isMachOMagic(buffer) {
+  if (!buffer || buffer.length < 4) return false;
+  const be = buffer.readUInt32BE(0);
+  return (
+    be === 0xcafebabe || // FAT_MAGIC
+    be === 0xbebafeca || // FAT_CIGAM
+    be === 0xcafebabf || // FAT_MAGIC_64
+    be === 0xbfbafeca || // FAT_CIGAM_64
+    be === 0xfeedface || // MH_MAGIC (big-endian bytes)
+    be === 0xcefaedfe || // MH_CIGAM
+    be === 0xfeedfacf || // MH_MAGIC_64 (big-endian bytes)
+    be === 0xcffaedfe // MH_CIGAM_64
+  );
+}
+
+function machoArchName(cputype) {
+  const key = cputype >>> 0;
+  return MACHO_CPUTYPE_NAMES.get(key) || `unknown-0x${key.toString(16)}`;
+}
+
+function decodeMachOVersion(packed) {
+  return {
+    major: (packed >>> 16) & 0xffff,
+    minor: (packed >>> 8) & 0xff,
+    patch: packed & 0xff,
+  };
+}
+
+function minOsGreaterThan(minOs, limit = MACHO_MAX_MIN_OS) {
+  if (!minOs) return false;
+  if (minOs.major !== limit.major) return minOs.major > limit.major;
+  if (minOs.minor !== limit.minor) return minOs.minor > limit.minor;
+  return minOs.patch > limit.patch;
+}
+
+/**
+ * Parse one thin Mach-O image between `start` and `end`. Returns null on any
+ * short/truncated header or load command so a malformed binary fails closed.
+ */
+function parseThinMachO(buffer, start, end) {
+  if (end - start < 28) return null;
+  const be = buffer.readUInt32BE(start);
+  const le = buffer.readUInt32LE(start);
+  let is64;
+  let little;
+  if (le === 0xfeedfacf) {
+    is64 = true;
+    little = true;
+  } else if (be === 0xfeedfacf) {
+    is64 = true;
+    little = false;
+  } else if (le === 0xfeedface) {
+    is64 = false;
+    little = true;
+  } else if (be === 0xfeedface) {
+    is64 = false;
+    little = false;
+  } else {
+    return null;
+  }
+  const headerSize = is64 ? 32 : 28;
+  if (end - start < headerSize) return null;
+  const u32 = (off) => (little ? buffer.readUInt32LE(off) : buffer.readUInt32BE(off));
+  const i32 = (off) => (little ? buffer.readInt32LE(off) : buffer.readInt32BE(off));
+
+  const cputype = i32(start + 4);
+  const ncmds = u32(start + 16);
+  const sizeofcmds = u32(start + 20);
+  const cmdsStart = start + headerSize;
+  if (cmdsStart + sizeofcmds > end) return null;
+  const cmdsEnd = cmdsStart + sizeofcmds;
+
+  let pos = cmdsStart;
+  let buildMinOs = null;
+  let versionMinOs = null;
+  let hasCodeSignature = false;
+  for (let i = 0; i < ncmds; i += 1) {
+    if (pos + 8 > cmdsEnd) return null;
+    const cmd = u32(pos);
+    const cmdsize = u32(pos + 4);
+    if (cmdsize < 8 || pos + cmdsize > cmdsEnd) return null;
+    if (cmd === 0x32 && cmdsize >= 24) {
+      // LC_BUILD_VERSION: platform 1 == macOS.
+      const platform = u32(pos + 8);
+      if (platform === 1) buildMinOs = decodeMachOVersion(u32(pos + 12));
+    } else if (cmd === 0x24 && cmdsize >= 16) {
+      // LC_VERSION_MIN_MACOSX
+      versionMinOs = decodeMachOVersion(u32(pos + 8));
+    } else if (cmd === 0x1d && cmdsize >= 16) {
+      // LC_CODE_SIGNATURE
+      hasCodeSignature = true;
+    }
+    pos += cmdsize;
+  }
+
+  return {
+    arch: machoArchName(cputype),
+    cputype,
+    minOs: buildMinOs || versionMinOs || null,
+    hasCodeSignature,
+  };
+}
+
+/**
+ * Pure Mach-O header parser (D-08). Returns null when the buffer is not a
+ * Mach-O image or cannot be parsed. Supports FAT_MAGIC/FAT_CIGAM (and the
+ * 64-bit fat variants), MH_MAGIC/MH_MAGIC_64, LC_BUILD_VERSION (macOS),
+ * LC_VERSION_MIN_MACOSX and LC_CODE_SIGNATURE.
+ * @param {Buffer|Uint8Array} input
+ * @returns {{architectures: string[], slices: Array<{arch:string, cputype:number, minOs: {major:number, minor:number, patch:number}|null, hasCodeSignature:boolean}>}|null}
+ */
+function inspectMachO(input) {
+  if (!input) return null;
+  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  if (buffer.length < 4) return null;
+  const be = buffer.readUInt32BE(0);
+
+  const isFat =
+    be === 0xcafebabe || be === 0xbebafeca || be === 0xcafebabf || be === 0xbfbafeca;
+  if (isFat) {
+    if (buffer.length < 8) return null;
+    const little = be === 0xbebafeca || be === 0xbfbafeca;
+    const fat64 = be === 0xcafebabf || be === 0xbfbafeca;
+    const u32 = (off) => (little ? buffer.readUInt32LE(off) : buffer.readUInt32BE(off));
+    const nfat = u32(4);
+    const entrySize = fat64 ? 32 : 20;
+    if (nfat === 0 || 8 + nfat * entrySize > buffer.length) return null;
+    const slices = [];
+    for (let i = 0; i < nfat; i += 1) {
+      const off = 8 + i * entrySize;
+      let offset;
+      let size;
+      if (fat64) {
+        offset = Number(little ? buffer.readBigUInt64LE(off + 8) : buffer.readBigUInt64BE(off + 8));
+        size = Number(little ? buffer.readBigUInt64LE(off + 16) : buffer.readBigUInt64BE(off + 16));
+      } else {
+        offset = u32(off + 8);
+        size = u32(off + 12);
+      }
+      if (!Number.isFinite(offset) || !Number.isFinite(size) || size < 28) return null;
+      if (offset < 0 || offset + size > buffer.length) return null;
+      const slice = parseThinMachO(buffer, offset, offset + size);
+      if (!slice) return null;
+      slices.push(slice);
+    }
+    return { architectures: slices.map((slice) => slice.arch), slices };
+  }
+
+  const thin = parseThinMachO(buffer, 0, buffer.length);
+  if (!thin) return null;
+  return { architectures: [thin.arch], slices: [thin] };
+}
+
+/**
+ * Walk every regular file under `root` (string or array of directories, never
+ * following symlinks). Files whose first four bytes are Mach-O magic must
+ * parse and satisfy: exactly `[expectedArch]`, minOS <= 14.0.0 and, on arm64,
+ * a code signature (D-08, T-285-11).
+ */
+function scanMacosMachOBinaries(root, expectedArch, options = {}) {
+  const failures = [];
+  if (expectedArch !== 'arm64' && expectedArch !== 'x64') {
+    return [`[macho] unknown expected arch ${JSON.stringify(expectedArch)} (expected arm64 or x64)`];
+  }
+  const roots = Array.isArray(root) ? root : [root];
+  const multi = roots.length > 1;
+  for (const base of roots) {
+    if (!isDir(base)) {
+      if (!options.ignoreMissing) failures.push(`[macho] ${base}: directory is missing`);
+      continue;
+    }
+    const stack = [base];
+    while (stack.length > 0) {
+      const dir = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        let magic;
+        let fd;
+        try {
+          fd = fs.openSync(full, 'r');
+          const head = Buffer.alloc(4);
+          const read = fs.readSync(fd, head, 0, 4, 0);
+          magic = head.subarray(0, read);
+        } catch {
+          continue;
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd);
+        }
+        if (!isMachOMagic(magic)) continue;
+        const relRaw = path.relative(base, full).split(path.sep).join('/');
+        const rel = multi ? `${path.basename(base)}/${relRaw}` : relRaw;
+        let parsed;
+        try {
+          parsed = inspectMachO(fs.readFileSync(full));
+        } catch (error) {
+          failures.push(
+            `[macho] ${rel}: cannot read Mach-O: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        }
+        if (!parsed) {
+          failures.push(`[macho] ${rel}: Mach-O header could not be parsed`);
+          continue;
+        }
+        if (parsed.architectures.length !== 1 || parsed.architectures[0] !== expectedArch) {
+          failures.push(
+            `[macho] ${rel}: architectures [${parsed.architectures.join(', ')}] do not match expected [${expectedArch}]`,
+          );
+        }
+        for (const slice of parsed.slices) {
+          if (!slice.minOs) {
+            failures.push(
+              `[macho] ${rel}: missing minimum macOS version (LC_BUILD_VERSION/LC_VERSION_MIN_MACOSX)`,
+            );
+          } else if (minOsGreaterThan(slice.minOs)) {
+            failures.push(
+              `[macho] ${rel}: minOS ${slice.minOs.major}.${slice.minOs.minor}.${slice.minOs.patch} exceeds ${MACHO_MAX_MIN_OS.major}.${MACHO_MAX_MIN_OS.minor}.${MACHO_MAX_MIN_OS.patch}`,
+            );
+          }
+          if (expectedArch === 'arm64' && !slice.hasCodeSignature) {
+            failures.push(
+              `[macho] ${rel}: missing LC_CODE_SIGNATURE (arm64 requires a code signature)`,
+            );
+          }
+        }
+      }
+    }
+  }
+  return failures;
+}
+
+/**
+ * macOS build-path leak scan (D-08, T-285-12): the manifest targets plus
+ * SCANNED_RUNTIME_DIRS, never the vendor `pg/` tree (EDB embeds
+ * /Users/runner/work/postgresql-packaging-foundation legitimately). Matches
+ * case-insensitively /Users/<user>/, /Users/runner/work/ and the checkout.
+ * Returns hits with resource-relative paths.
+ */
+function checkMacosLeaks(resourceDir, repoRoot = REPO_ROOT, users = leakUsers()) {
+  const targets = SCANNED_RUNTIME_DIRS.map((rel) => path.join(resourceDir, rel)).filter(isDir);
+  for (const manifest of [
+    path.join(resourceDir, 'MANIFEST.json'),
+    path.join(resourceDir, 'models', 'MANIFEST.json'),
+    path.join(resourceDir, 'server', 'MANIFEST.json'),
+  ]) {
+    if (isFile(manifest)) targets.push(manifest);
+  }
+  const pgDir = path.join(resourceDir, 'pg');
+  const hits = [];
+  const stack = targets.slice();
+  while (stack.length > 0) {
+    const target = stack.pop();
+    if (target === pgDir || target.startsWith(pgDir + path.sep)) continue;
+    if (isFile(target)) {
+      let content;
+      try {
+        content = fs.readFileSync(target, 'utf8');
+      } catch {
+        continue;
+      }
+      const rel = path.relative(resourceDir, target).split(path.sep).join('/');
+      const lower = content.toLowerCase();
+      let hit = null;
+      if (repoRoot && lower.includes(repoRoot.toLowerCase())) {
+        hit = `contains the build checkout ${repoRoot}`;
+      }
+      if (!hit && lower.includes('/users/runner/work/')) {
+        hit = 'contains /Users/runner/work/';
+      }
+      if (!hit) {
+        for (const user of users) {
+          const marker = `/users/${String(user).toLowerCase()}/`;
+          if (lower.includes(marker)) {
+            hit = `contains /Users/${user}/`;
+            break;
+          }
+        }
+      }
+      if (!hit) {
+        const match = content.match(/\/Users\/[A-Za-z0-9._-]+\//i);
+        if (match) hit = `contains ${match[0]}`;
+      }
+      if (hit) hits.push({ file: rel, hit });
+      continue;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(target, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(target, entry.name);
+      if (entry.isDirectory()) {
+        if (full === pgDir) continue;
+        stack.push(full);
+      } else if (entry.isFile()) {
+        stack.push(full);
+      }
+    }
+  }
+  return hits;
+}
+
+/**
+ * Reject Linux/Windows-only artifacts and bundled web runtimes in a macOS
+ * payload (D-08): .deb/.exe/.dll/.so, usr/lib/postgresql, vcruntime,
+ * onnxruntime.dll, onnxruntime-node linux/win32 dirs and WebKit/Electron/Chromium.
+ */
+function checkMacosForeignArtifacts(resourceDir) {
+  const hits = [];
+  if (!isDir(resourceDir)) return hits;
+  const stack = [resourceDir];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(resourceDir, full).split(path.sep).join('/');
+      const relLower = rel.toLowerCase();
+      const nameLower = entry.name.toLowerCase();
+      const isDirEntry = entry.isDirectory();
+      let hit = null;
+      if (
+        entry.name === 'WebKit.framework' ||
+        entry.name === 'Electron Framework' ||
+        entry.name === 'Chromium'
+      ) {
+        hit = `bundled web runtime ${entry.name}`;
+      } else if (relLower.includes('usr/lib/postgresql')) {
+        hit = 'Linux-only usr/lib/postgresql path';
+      } else if (
+        isDirEntry &&
+        /(?:^|\/)onnxruntime-node\/bin\/napi-v6\/(?:linux|win32)(?:\/|$)/.test(relLower)
+      ) {
+        hit = 'foreign onnxruntime-node platform directory';
+      } else if (/onnxruntime-node\/bin\/napi-v6\/(?:linux|win32)(?:\/|$)/.test(relLower)) {
+        hit = 'foreign onnxruntime-node platform path';
+      } else if (relLower.includes('vcruntime') || nameLower === 'onnxruntime.dll') {
+        hit = 'Windows-only runtime artifact';
+      } else if (entry.isFile()) {
+        if (nameLower.endsWith('.deb')) hit = 'Linux-only .deb artifact';
+        else if (nameLower.endsWith('.exe')) hit = 'Windows-only .exe artifact';
+        else if (nameLower.endsWith('.dll')) hit = 'Windows-only .dll artifact';
+        else if (nameLower.endsWith('.so')) hit = 'Linux-only .so artifact';
+      }
+      if (hit) {
+        hits.push({ file: rel, hit });
+        continue;
+      }
+      if (isDirEntry) stack.push(full);
+    }
+  }
+  return hits.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+function describeCommandFailure(result) {
+  if (!result) return 'no result';
+  if (result.error) return result.error.message || String(result.error);
+  const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
+  const firstLine = output ? output.split(/\r?\n/)[0] : '';
+  return `exit ${String(result.status)}${firstLine ? `: ${firstLine}` : ''}`;
+}
+
+/**
+ * macOS signing/notarization gate (D-06/D-07, T-285-13). `codesign -dv` must
+ * report `Authority=Developer ID Application` for a signed artifact; signed
+ * requires codesign --verify --deep --strict, spctl --assess and
+ * xcrun stapler validate to exit 0. Otherwise the artifact is unsigned and
+ * requires UNSIGNED.txt beside the app/dmg and rejects any Developer ID
+ * authority. `options.run` is injectable for fixture tests.
+ */
+function checkMacosSigning(appPath, options = {}) {
+  const run = options.run || spawnSync;
+  const failures = [];
+  const name = path.basename(appPath);
+  const report = run('codesign', ['-dv', '--verbose=4', appPath], {
+    encoding: 'utf8',
+    timeout: 120_000,
+    maxBuffer: 16 << 20,
+  });
+  const reportOutput = `${report && report.stdout ? report.stdout : ''}${report && report.stderr ? report.stderr : ''}`;
+  if (report && report.error && reportOutput.trim() === '') {
+    return {
+      signed: false,
+      failures: [
+        `[signing] codesign -dv could not run for ${name}: ${report.error.message || report.error}`,
+      ],
+    };
+  }
+
+  const signed = /Authority=Developer ID Application/.test(reportOutput);
+  if (signed) {
+    const checks = [
+      {
+        command: 'codesign',
+        args: ['--verify', '--deep', '--strict', '--verbose=2', appPath],
+        label: 'codesign --verify',
+      },
+      {
+        command: 'spctl',
+        args: ['--assess', '--type', 'execute', '--verbose=4', appPath],
+        label: 'spctl --assess',
+      },
+      {
+        command: 'xcrun',
+        args: ['stapler', 'validate', appPath],
+        label: 'xcrun stapler validate',
+      },
+    ];
+    for (const check of checks) {
+      const result = run(check.command, check.args, {
+        encoding: 'utf8',
+        timeout: 120_000,
+        maxBuffer: 16 << 20,
+      });
+      if (!result || result.error || result.status !== 0) {
+        failures.push(
+          `[signing] ${check.label} failed for ${name}: ${describeCommandFailure(result)}`,
+        );
+      }
+    }
+    return { signed: true, failures };
+  }
+
+  if (/Authority=Developer ID/.test(reportOutput)) {
+    failures.push(
+      `[signing] ${name} reports a Developer ID authority but not a Developer ID Application signature`,
+    );
+  }
+
+  const candidates = [];
+  if (options.unsignedLabelPath) {
+    candidates.push(options.unsignedLabelPath);
+  } else {
+    candidates.push(path.join(path.dirname(appPath), 'UNSIGNED.txt'));
+    candidates.push(path.resolve(appPath, '..', '..', 'dmg', 'UNSIGNED.txt'));
+    if (options.dmgPath) candidates.push(path.join(path.dirname(options.dmgPath), 'UNSIGNED.txt'));
+  }
+  if (!candidates.some((candidate) => isFile(candidate))) {
+    failures.push(
+      `[signing] unsigned ${name} requires an UNSIGNED.txt label (checked ${candidates.join(', ')})`,
+    );
+  }
+  return { signed: false, failures };
+}
+
+/** Fail-closed macOS dmg size budget: 1.5 GiB (D-07, matching Windows). */
+const MACOS_DMG_MAX_BYTES = 1610612736;
+
+/**
+ * Stat the macOS dmg and fail closed when it exceeds `maxBytes`. Logs the
+ * measured size and returns failure messages (empty when in budget).
+ */
+function checkMacosDmgSize(dmgPath, maxBytes = MACOS_DMG_MAX_BYTES) {
+  const name = path.basename(dmgPath);
+  let size;
+  try {
+    size = fs.statSync(dmgPath).size;
+  } catch (error) {
+    return [
+      `[size] ${name}: cannot stat dmg: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  const limit = Number.isFinite(maxBytes) ? maxBytes : MACOS_DMG_MAX_BYTES;
+  console.log(`SIZE ${name} ${size} bytes (budget ${limit} bytes)`);
+  if (size > limit) {
+    return [`[size] ${name} is ${size} bytes, over the ${limit} byte budget`];
+  }
+  return [];
+}
+
+/**
+ * Find the single `*.dmg` under `<bundleDir>/dmg`. Returns `{ dmg, failures }`
+ * and never throws (zero or multiple dmgs fail naming the count).
+ */
+function discoverMacosDmg(bundleDir) {
+  const dir = path.join(bundleDir, 'dmg');
+  const dmgs = filesWithSuffix(dir, '.dmg');
+  if (dmgs.length !== 1) {
+    return {
+      dmg: null,
+      failures: [
+        `[artifact] expected exactly one *.dmg under ${dir}, found ${dmgs.length}` +
+          (dmgs.length ? ` (${dmgs.map((p) => path.basename(p)).join(', ')})` : ''),
+      ],
+    };
+  }
+  return { dmg: dmgs[0], failures: [] };
+}
+
+/**
+ * Mount a produced `.dmg` via `hdiutil attach -nobrowse -readonly` into a
+ * temp mountpoint, assert `Simmetric Chat.app/Contents/MacOS/simmetric-chat`
+ * exists with exactly the target architecture, and always detach in finally.
+ * `options.run` is injectable for fixture tests; attach failure fails closed.
+ */
+function inspectMacosDmg(dmgPath, arch, options = {}) {
+  const run = options.run || spawnSync;
+  const failures = [];
+  const name = path.basename(dmgPath);
+  if (arch !== 'arm64' && arch !== 'x64') {
+    return { failures: [`[dmg] ${name}: unknown arch ${JSON.stringify(arch)} (expected arm64 or x64)`] };
+  }
+  const mountpoint = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-dmg-'));
+  try {
+    const attach = run(
+      'hdiutil',
+      ['attach', '-nobrowse', '-readonly', '-mountpoint', mountpoint, dmgPath],
+      { encoding: 'utf8', timeout: 180_000, maxBuffer: 16 << 20 },
+    );
+    if (!attach || attach.error || attach.status !== 0) {
+      failures.push(`[dmg] hdiutil attach failed for ${name}: ${describeCommandFailure(attach)}`);
+      return { failures };
+    }
+    const exe = path.join(mountpoint, 'Simmetric Chat.app', 'Contents', 'MacOS', 'simmetric-chat');
+    if (!isFile(exe)) {
+      failures.push(`[dmg] ${name}: missing Simmetric Chat.app/Contents/MacOS/simmetric-chat`);
+      return { failures };
+    }
+    let parsed;
+    try {
+      parsed = inspectMachO(fs.readFileSync(exe));
+    } catch (error) {
+      failures.push(
+        `[dmg] ${name}: cannot read mounted simmetric-chat: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { failures };
+    }
+    if (!parsed) {
+      failures.push(`[dmg] ${name}: mounted simmetric-chat is not a parseable Mach-O`);
+    } else if (parsed.architectures.length !== 1 || parsed.architectures[0] !== arch) {
+      failures.push(
+        `[dmg] ${name}: mounted simmetric-chat architectures [${parsed.architectures.join(', ')}] do not match expected [${arch}]`,
+      );
+    }
+    return { failures };
+  } finally {
+    try {
+      run('hdiutil', ['detach', mountpoint, '-force'], { encoding: 'utf8', timeout: 120_000 });
+    } catch {
+      // Detach is best-effort; the mountpoint directory is removed below.
+    }
+    try {
+      fs.rmSync(mountpoint, { recursive: true, force: true });
+    } catch {
+      // Temporary mountpoint cleanup is best-effort.
+    }
+  }
+}
+
+/**
+ * Inspect a produced macOS `.app` bundle (D-08): required payload paths,
+ * manifest pins, exactly one arch-matching schema engine, Mach-O architecture/
+ * minOS/signature over Contents/MacOS + Contents/Resources, leak and
+ * foreign-artifact rejection, and (when a runner is injected or on darwin)
+ * signing verification. Returns `{ failures, resourceDir, signed, arch }`.
+ */
+function inspectMacosBundle(appPath, options = {}) {
+  const label = options.label || path.basename(appPath);
+  const macosDir = path.join(appPath, 'Contents', 'MacOS');
+  const resourceRoot = path.join(appPath, 'Contents', 'Resources');
+  const failures = [];
+  const add = (message) => failures.push(message);
+
+  if (!isDir(appPath)) {
+    add(`[bundle] ${label}: ${appPath} is not a directory`);
+    return { failures, resourceDir: resourceRoot, signed: false, arch: options.arch || null };
+  }
+  if (!isDir(macosDir)) add(`[missing] ${label}: Contents/MacOS is missing`);
+  if (!isDir(resourceRoot)) add(`[missing] ${label}: Contents/Resources is missing`);
+
+  let arch = options.arch;
+  if (!arch) {
+    const manifestPath = path.join(resourceRoot, 'MANIFEST.json');
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (manifest && (manifest.arch === 'arm64' || manifest.arch === 'x64')) {
+        arch = manifest.arch;
+      }
+    } catch {
+      // Missing/malformed manifest is reported by inspectMacosPayload below.
+    }
+    if (!arch) {
+      add(`[manifest] ${label}: cannot determine arch from MANIFEST.json`);
+      return { failures, resourceDir: resourceRoot, signed: false, arch: null };
+    }
+  }
+  if (arch !== 'arm64' && arch !== 'x64') {
+    add(`[arch] ${label}: unknown arch ${JSON.stringify(arch)} (expected arm64 or x64)`);
+    return { failures, resourceDir: resourceRoot, signed: false, arch };
+  }
+
+  for (const name of ['simmetric-chat', 'simmetric-node']) {
+    if (!isFile(path.join(macosDir, name))) {
+      add(`[missing] ${label}: ${path.join('Contents', 'MacOS', name)}`);
+    }
+  }
+
+  const repoRoot = options.repoRoot || REPO_ROOT;
+  const users = options.users || leakUsers();
+  const payload = inspectMacosPayload(resourceRoot, { label, arch, repoRoot });
+  failures.push(...payload.failures);
+
+  if (isDir(macosDir)) {
+    failures.push(...scanMacosMachOBinaries([macosDir, resourceRoot], arch));
+  }
+
+  for (const leak of checkMacosLeaks(resourceRoot, repoRoot, users)) {
+    add(`[build-path] ${label}: ${leak.file} — ${leak.hit}`);
+  }
+  for (const foreign of checkMacosForeignArtifacts(resourceRoot)) {
+    add(`[foreign] ${label}: ${foreign.file} — ${foreign.hit}`);
+  }
+
+  let signed = false;
+  const run = options.run || (process.platform === 'darwin' ? spawnSync : undefined);
+  if (run) {
+    const signing = checkMacosSigning(appPath, { ...options, run });
+    signed = signing.signed;
+    failures.push(...signing.failures);
+  }
+
+  return { failures, resourceDir: resourceRoot, signed, arch };
+}
+
 function filesWithSuffix(dir, suffix) {
   if (!isDir(dir)) return [];
   return fs
@@ -1414,7 +2070,7 @@ function treeSizeBytes(root) {
   return total;
 }
 
-function main(argv = process.argv.slice(2)) {
+function main(argv = process.argv.slice(2), options = {}) {
   let opts;
   let platform;
   try {
@@ -1437,23 +2093,55 @@ function main(argv = process.argv.slice(2)) {
       return 1;
     }
 
+    const run = typeof options.run === 'function' ? options.run : null;
+    const nativeAvailable = process.platform === 'darwin' || run !== null;
+    if (!nativeAvailable) {
+      failures.push(
+        `[native] macOS verification requires darwin for codesign, spctl, stapler and hdiutil; current host is ${process.platform} (inject options.run for fixtures)`,
+      );
+    }
+
     const discovered = discoverMacosApp(opts.bundleDir);
     failures.push(...discovered.failures);
+    const discoveredDmg = discoverMacosDmg(opts.bundleDir);
+    failures.push(...discoveredDmg.failures);
+    const dmg = discoveredDmg.dmg;
+
+    if (dmg) {
+      let dmgSize = null;
+      try {
+        dmgSize = fs.statSync(dmg).size;
+      } catch {
+        dmgSize = null;
+      }
+      if (dmgSize !== null) console.log(`ARTIFACT ${path.basename(dmg)} ${dmgSize} bytes`);
+      failures.push(...checkMacosDmgSize(dmg, MACOS_DMG_MAX_BYTES));
+    }
+
     if (discovered.app) {
+      const app = discovered.app;
       let size = 0;
       try {
-        size = treeSizeBytes(discovered.app);
+        size = treeSizeBytes(app);
       } catch {
         size = 0;
       }
-      console.log(`ARTIFACT ${path.basename(discovered.app)} ${size} bytes`);
-      const resourceDir = path.join(discovered.app, 'Contents', 'Resources');
-      const result = inspectMacosPayload(resourceDir, {
-        label: path.basename(discovered.app),
+      console.log(`ARTIFACT ${path.basename(app)} ${size} bytes`);
+      const result = inspectMacosBundle(app, {
+        label: path.basename(app),
         arch,
+        repoRoot: REPO_ROOT,
+        dmgPath: dmg || undefined,
+        unsignedLabelPath: dmg ? path.join(path.dirname(dmg), 'UNSIGNED.txt') : undefined,
+        run: run || undefined,
       });
       if (result.resourceDir) console.log(`SCAN ${result.resourceDir}`);
       failures.push(...result.failures);
+    }
+
+    if (dmg && nativeAvailable) {
+      const dmgResult = inspectMacosDmg(dmg, arch, { run: run || spawnSync });
+      failures.push(...dmgResult.failures);
     }
 
     if (failures.length > 0) {
@@ -1603,7 +2291,17 @@ module.exports = {
   requiredMacosPaths,
   validateMacosManifest,
   discoverMacosApp,
+  discoverMacosDmg,
   inspectMacosPayload,
+  inspectMachO,
+  scanMacosMachOBinaries,
+  checkMacosLeaks,
+  checkMacosForeignArtifacts,
+  checkMacosSigning,
+  inspectMacosDmg,
+  checkMacosDmgSize,
+  inspectMacosBundle,
+  MACOS_DMG_MAX_BYTES,
   resolveMacosArch,
   discoverWindowsRoot,
   discoverResourceDir,

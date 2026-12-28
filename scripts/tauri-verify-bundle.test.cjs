@@ -197,6 +197,253 @@ function makeWindowsTree(
   return root;
 }
 
+/**
+ * Write a minimal valid thin Mach-O 64-bit header: MH_MAGIC_64 little-endian,
+ * one LC_BUILD_VERSION (platform macOS) with the requested minOS and an
+ * optional LC_CODE_SIGNATURE command.
+ */
+function machOHeader({
+  arch = 'arm64',
+  minOs = { major: 14, minor: 0, patch: 0 },
+  codeSignature = arch === 'arm64',
+} = {}) {
+  const cputype = arch === 'arm64' ? 0x0100000c : 0x01000007;
+  const commands = [];
+  const build = Buffer.alloc(24);
+  build.writeUInt32LE(0x32, 0); // LC_BUILD_VERSION
+  build.writeUInt32LE(24, 4);
+  build.writeUInt32LE(1, 8); // platform 1 = macOS
+  build.writeUInt32LE(
+    ((minOs.major & 0xffff) << 16) | ((minOs.minor & 0xff) << 8) | (minOs.patch & 0xff),
+    12,
+  );
+  build.writeUInt32LE(0, 16);
+  build.writeUInt32LE(0, 20);
+  commands.push(build);
+  if (codeSignature) {
+    const sig = Buffer.alloc(16);
+    sig.writeUInt32LE(0x1d, 0); // LC_CODE_SIGNATURE
+    sig.writeUInt32LE(16, 4);
+    commands.push(sig);
+  }
+  const header = Buffer.alloc(32);
+  header.writeUInt32LE(0xfeedfacf, 0); // MH_MAGIC_64
+  header.writeUInt32LE(cputype >>> 0, 4);
+  header.writeUInt32LE(0, 8);
+  header.writeUInt32LE(2, 12);
+  header.writeUInt32LE(commands.length, 16);
+  header.writeUInt32LE(
+    commands.reduce((total, cmd) => total + cmd.length, 0),
+    20,
+  );
+  header.writeUInt32LE(0, 24);
+  header.writeUInt32LE(0, 28);
+  return Buffer.concat([header, ...commands]);
+}
+
+function machOFat({ archs = ['x64', 'arm64'], littleEndian = false } = {}) {
+  const slices = archs.map((arch) => machOHeader({ arch, codeSignature: true }));
+  const base = 4096;
+  const offsets = archs.map((_, index) => base + index * 4096);
+  const total = offsets[offsets.length - 1] + slices[slices.length - 1].length;
+  const buffer = Buffer.alloc(total);
+  const write32 = (value, offset) =>
+    littleEndian ? buffer.writeUInt32LE(value >>> 0, offset) : buffer.writeUInt32BE(value >>> 0, offset);
+  write32(0xcafebabe, 0);
+  write32(archs.length, 4);
+  archs.forEach((arch, index) => {
+    const off = 8 + index * 20;
+    write32(arch === 'arm64' ? 0x0100000c : 0x01000007, off);
+    write32(0, off + 4);
+    write32(offsets[index], off + 8);
+    write32(slices[index].length, off + 12);
+    write32(12, off + 16);
+    slices[index].copy(buffer, offsets[index]);
+  });
+  return buffer;
+}
+
+function macosManifestFor(arch = 'arm64', overrides = {}) {
+  return {
+    os: 'macos',
+    arch,
+    targetTriple: arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin',
+    localRag: arch === 'arm64',
+    limitations:
+      arch === 'arm64' ? [] : ['local-onnx-embeddings-unavailable', 'local-lancedb-unavailable'],
+    artifacts: [
+      {
+        artifact: 'node',
+        version: '26.13.1',
+        sha256:
+          arch === 'arm64'
+            ? 'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735'
+            : '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
+        extractedTo:
+          arch === 'arm64'
+            ? 'binaries/simmetric-node-aarch64-apple-darwin'
+            : 'binaries/simmetric-node-x86_64-apple-darwin',
+      },
+      {
+        artifact: 'postgresql-19-macos',
+        version: '19.0-3',
+        sha256: '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
+        extractedTo: 'runtime/pg',
+      },
+      {
+        artifact: 'pgvector-0.8.7-source',
+        version: '0.8.7',
+        sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+        extractedTo: 'runtime/pg',
+      },
+    ],
+    schemaEngine: arch === 'arm64' ? 'schema-engine-darwin-arm64' : 'schema-engine-darwin',
+    ...overrides,
+  };
+}
+
+function isMacosMachOPath(rel) {
+  const norm = rel.split(path.sep).join('/');
+  if (norm.startsWith('pg/bin/')) return true;
+  if (norm.endsWith('.dylib') || norm.endsWith('.node')) return true;
+  if (norm.includes('prisma-engine/schema-engine-')) return true;
+  return false;
+}
+
+/** Build a complete macOS payload fixture from requiredMacosPaths. */
+function makeMacosTree(
+  name,
+  { arch = 'arm64', remove = null, manifest = null, manifestRaw = null, extraFiles = {} } = {},
+) {
+  const root = tempRoot(name);
+  for (const rel of tool.requiredMacosPaths('', arch)) {
+    if (rel === 'MANIFEST.json') continue;
+    if (rel.endsWith(path.join('.prisma', 'client'))) {
+      fs.mkdirSync(path.join(root, rel), { recursive: true });
+      continue;
+    }
+    if (isMacosMachOPath(rel)) {
+      writeFile(path.join(root, rel), machOHeader({ arch, codeSignature: arch === 'arm64' }));
+    } else {
+      writeFile(path.join(root, rel), 'x');
+    }
+  }
+  writeFile(
+    path.join(root, 'MANIFEST.json'),
+    manifestRaw !== null ? manifestRaw : JSON.stringify(manifest || macosManifestFor(arch)),
+  );
+  for (const [rel, content] of Object.entries(extraFiles)) {
+    writeFile(path.join(root, rel), content);
+  }
+  if (remove) fs.rmSync(path.join(root, remove), { recursive: true, force: true });
+  return root;
+}
+
+/** Build a complete `.app` bundle fixture with Contents/MacOS + Resources. */
+function makeMacosApp(
+  name,
+  {
+    arch = 'arm64',
+    remove = null,
+    manifest = null,
+    manifestRaw = null,
+    extraFiles = {},
+    appContents = {},
+  } = {},
+) {
+  const bundleRoot = tempRoot(`macos-bundle-${name}`);
+  const app = path.join(bundleRoot, 'macos', 'Simmetric Chat.app');
+  const resources = path.join(app, 'Contents', 'Resources');
+  const tree = makeMacosTree(`macos-res-${name}`, {
+    arch,
+    remove,
+    manifest,
+    manifestRaw,
+    extraFiles,
+  });
+  fs.mkdirSync(resources, { recursive: true });
+  fs.cpSync(tree, resources, { recursive: true });
+  const macho = machOHeader({ arch, codeSignature: arch === 'arm64' });
+  for (const rel of Object.keys(appContents)) {
+    writeFile(path.join(app, 'Contents', rel), appContents[rel]);
+  }
+  if (!Object.prototype.hasOwnProperty.call(appContents, 'MacOS/simmetric-chat')) {
+    writeFile(path.join(app, 'Contents', 'MacOS', 'simmetric-chat'), macho);
+  }
+  if (!Object.prototype.hasOwnProperty.call(appContents, 'MacOS/simmetric-node')) {
+    writeFile(path.join(app, 'Contents', 'MacOS', 'simmetric-node'), macho);
+  }
+  return { bundleRoot, app, resources };
+}
+
+function addMacosDmg(bundleRoot, name = 'Simmetric Chat_0.40.0_aarch64.dmg', content = 'dmg') {
+  const dir = path.join(bundleRoot, 'dmg');
+  fs.mkdirSync(dir, { recursive: true });
+  const dmg = path.join(dir, name);
+  fs.writeFileSync(dmg, content);
+  return dmg;
+}
+
+/** Inject a spawnSync-shaped runner for codesign/hdiutil fixture tests. */
+function macosRunner(options = {}) {
+  const {
+    arch = 'arm64',
+    signed = false,
+    mountArch = arch,
+    createMountedApp = true,
+    attachStatus = 0,
+    fail = null,
+    log = [],
+  } = options;
+  const run = (command, args) => {
+    log.push({ command, args: args.slice() });
+    if (fail && command === fail.command && (!fail.arg || args.includes(fail.arg))) {
+      return { status: 1, stdout: '', stderr: `${command} refused` };
+    }
+    if (command === 'codesign' && args[0] === '-dv') {
+      if (signed) {
+        return {
+          status: 0,
+          stdout: 'Authority=Developer ID Application: Test Signer (ABCDE12345)\n',
+          stderr: '',
+        };
+      }
+      return { status: 1, stdout: '', stderr: 'code object is not signed at all\n' };
+    }
+    if (command === 'hdiutil' && args[0] === 'attach') {
+      if (attachStatus !== 0) {
+        return { status: attachStatus, stdout: '', stderr: 'attach failed' };
+      }
+      if (createMountedApp) {
+        const mount = args[args.indexOf('-mountpoint') + 1];
+        writeFile(
+          path.join(mount, 'Simmetric Chat.app', 'Contents', 'MacOS', 'simmetric-chat'),
+          machOHeader({ arch: mountArch }),
+        );
+      }
+      return { status: 0, stdout: 'attached', stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  return { run, log };
+}
+
+function captureConsole(fn) {
+  const originalError = console.error;
+  const originalLog = console.log;
+  const errors = [];
+  const logs = [];
+  console.error = (...args) => errors.push(args.join(' '));
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    const result = fn();
+    return { result, errors, logs };
+  } finally {
+    console.error = originalError;
+    console.log = originalLog;
+  }
+}
+
 try {
   // (a) complete fixture: no failures and a discovered spaced resource dir.
   {
@@ -670,61 +917,6 @@ try {
 
   // (x) macOS payload fixtures: complete arm64/x64 trees pass inspectMacosPayload.
   {
-    const macosManifestFor = (arch = 'arm64', overrides = {}) => ({
-      os: 'macos',
-      arch,
-      targetTriple: arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin',
-      localRag: arch === 'arm64',
-      limitations:
-        arch === 'arm64' ? [] : ['local-onnx-embeddings-unavailable', 'local-lancedb-unavailable'],
-      artifacts: [
-        {
-          artifact: 'node',
-          version: '26.13.1',
-          sha256:
-            arch === 'arm64'
-              ? 'aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735'
-              : '82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f',
-          extractedTo:
-            arch === 'arm64'
-              ? 'binaries/simmetric-node-aarch64-apple-darwin'
-              : 'binaries/simmetric-node-x86_64-apple-darwin',
-        },
-        {
-          artifact: 'postgresql-19-macos',
-          version: '19.0-3',
-          sha256: '502ccd3c4ebf4550eca9b4d81f9ecc822a3bbf261ddc1dbd33407a6dfa9d375b',
-          extractedTo: 'runtime/pg',
-        },
-        {
-          artifact: 'pgvector-0.8.7-source',
-          version: '0.8.7',
-          sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
-          extractedTo: 'runtime/pg',
-        },
-      ],
-      schemaEngine: arch === 'arm64' ? 'schema-engine-darwin-arm64' : 'schema-engine-darwin',
-      ...overrides,
-    });
-
-    const makeMacosTree = (name, { arch = 'arm64', remove = null, manifest = null } = {}) => {
-      const root = tempRoot(name);
-      for (const rel of tool.requiredMacosPaths('', arch)) {
-        if (rel === 'MANIFEST.json') continue;
-        if (rel.endsWith(path.join('.prisma', 'client'))) {
-          fs.mkdirSync(path.join(root, rel), { recursive: true });
-          continue;
-        }
-        writeFile(path.join(root, rel), 'x');
-      }
-      writeFile(
-        path.join(root, 'MANIFEST.json'),
-        JSON.stringify(manifest || macosManifestFor(arch)),
-      );
-      if (remove) fs.rmSync(path.join(root, remove), { recursive: true, force: true });
-      return root;
-    };
-
     for (const arch of ['arm64', 'x64']) {
       const root = makeMacosTree(`macos-complete-${arch}`, { arch });
       const result = tool.inspectMacosPayload(root, { label: `macos-complete-${arch}`, arch });
@@ -786,19 +978,365 @@ try {
     assert.strictEqual(twoResult.app, null);
     contains(twoResult.failures, 'found 2');
 
-    // main() on a complete .app fixture prints BUNDLE_OK and returns 0.
-    const bundle = tempRoot('macos-bundle');
-    const app = path.join(bundle, 'macos', 'Simmetric Chat.app');
-    const resources = path.join(app, 'Contents', 'Resources');
-    const tree = makeMacosTree('macos-main-resources', { arch: 'arm64' });
-    fs.mkdirSync(path.dirname(resources), { recursive: true });
-    fs.cpSync(tree, resources, { recursive: true });
+    // main() on a complete macOS bundle: fails closed on non-darwin without an
+    // injected runner and prints BUNDLE_OK when the runner is supplied.
+    const { bundleRoot, app } = makeMacosApp('main');
+    const dmg = addMacosDmg(bundleRoot, 'Simmetric Chat_0.40.0_aarch64.dmg');
+    fs.writeFileSync(path.join(path.dirname(dmg), 'UNSIGNED.txt'), 'UNSIGNED: macOS artifact\n');
+    const { run } = macosRunner({ arch: 'arm64' });
     assert.strictEqual(
-      tool.main(['--platform', 'macos', '--arch', 'arm64', '--bundle-dir', bundle]),
+      tool.main(['--platform', 'macos', '--arch', 'arm64', '--bundle-dir', bundleRoot], { run }),
       0,
-      'a complete macOS .app fixture must print BUNDLE_OK',
+      'a complete macOS fixture with an injected runner must print BUNDLE_OK',
     );
     console.log('PASS (x) macOS payload fixtures pass and fail naming the missing item/manifest field');
+  }
+
+  // (y) inspectMachO parses thin and fat Mach-O headers without throwing.
+  {
+    const arm = tool.inspectMachO(machOHeader({ arch: 'arm64' }));
+    assert.deepStrictEqual(arm.architectures, ['arm64']);
+    assert.strictEqual(arm.slices.length, 1);
+    assert.deepStrictEqual(arm.slices[0].minOs, { major: 14, minor: 0, patch: 0 });
+    assert.strictEqual(arm.slices[0].hasCodeSignature, true);
+
+    const x64 = tool.inspectMachO(machOHeader({ arch: 'x64' }));
+    assert.deepStrictEqual(x64.architectures, ['x64']);
+    assert.strictEqual(x64.slices[0].hasCodeSignature, false);
+
+    const universal = tool.inspectMachO(machOFat({ archs: ['x64', 'arm64'] }));
+    assert.deepStrictEqual(universal.architectures, ['x64', 'arm64']);
+    assert.strictEqual(universal.slices.length, 2);
+
+    const cigam = tool.inspectMachO(machOFat({ archs: ['arm64', 'x64'], littleEndian: true }));
+    assert.deepStrictEqual(cigam.architectures, ['arm64', 'x64']);
+
+    assert.strictEqual(tool.inspectMachO(Buffer.from('not a mach-o')), null);
+    assert.strictEqual(tool.inspectMachO(Buffer.from([0xcf, 0xfa])), null);
+    assert.strictEqual(tool.inspectMachO(Buffer.alloc(0)), null);
+    assert.strictEqual(tool.inspectMachO(null), null);
+    console.log('PASS (y) inspectMachO parses thin/fat Mach-O headers and rejects short buffers');
+  }
+
+  // (z) complete arm64 and x64 .app bundles pass inspectMacosBundle.
+  {
+    for (const arch of ['arm64', 'x64']) {
+      const { app } = makeMacosApp(`bundle-pass-${arch}`, { arch });
+      const byOption = tool.inspectMacosBundle(app, { label: `bundle-${arch}`, arch });
+      assert.deepStrictEqual(
+        byOption.failures,
+        [],
+        `complete macOS ${arch} bundle must pass:\n${byOption.failures.join('\n')}`,
+      );
+      assert.strictEqual(byOption.arch, arch);
+      assert.strictEqual(byOption.signed, false);
+
+      // Arch is also inferred from MANIFEST.json when options.arch is absent.
+      const inferred = tool.inspectMacosBundle(app, { label: `bundle-inferred-${arch}` });
+      assert.deepStrictEqual(inferred.failures, []);
+      assert.strictEqual(inferred.arch, arch);
+    }
+    console.log('PASS (z) complete arm64 and x64 macOS bundles pass inspectMacosBundle');
+  }
+
+  // (aa) missing required macOS items fail naming the item.
+  {
+    for (const [name, item] of [
+      ['bundle-no-vector-dylib', path.join('pg', 'lib', 'postgresql', 'vector.dylib')],
+      [
+        'bundle-no-vector-control',
+        path.join('pg', 'share', 'postgresql', 'extension', 'vector.control'),
+      ],
+      [
+        'bundle-no-engine',
+        path.join('server', 'prisma-engine', 'schema-engine-darwin-arm64'),
+      ],
+      ['bundle-no-manifest', 'MANIFEST.json'],
+    ]) {
+      const { app } = makeMacosApp(name, { arch: 'arm64', remove: item });
+      const fails = tool.inspectMacosBundle(app, { label: name, arch: 'arm64' }).failures;
+      contains(fails, path.basename(item));
+    }
+    console.log('PASS (aa) a missing macOS payload item fails naming the item');
+  }
+
+  // (ab) wrong-arch, universal and unsigned-arm64 Mach-O binaries fail.
+  {
+    const { app: wrongArchApp } = makeMacosApp('macho-wrong-arch');
+    writeFile(
+      path.join(wrongArchApp, 'Contents', 'MacOS', 'simmetric-node'),
+      machOHeader({ arch: 'x64' }),
+    );
+    const wrongArch = tool.inspectMacosBundle(wrongArchApp, {
+      label: 'macho-wrong-arch',
+      arch: 'arm64',
+    }).failures;
+    contains(wrongArch, '[macho]');
+    contains(wrongArch, 'do not match expected [arm64]');
+
+    const { app: universalApp } = makeMacosApp('macho-universal');
+    writeFile(
+      path.join(universalApp, 'Contents', 'MacOS', 'simmetric-chat'),
+      machOFat({ archs: ['x64', 'arm64'] }),
+    );
+    const universal = tool.inspectMacosBundle(universalApp, {
+      label: 'macho-universal',
+      arch: 'arm64',
+    }).failures;
+    contains(universal, '[macho]');
+    contains(universal, 'x64, arm64');
+
+    const { app: unsignedApp } = makeMacosApp('macho-unsigned');
+    writeFile(
+      path.join(unsignedApp, 'Contents', 'MacOS', 'simmetric-chat'),
+      machOHeader({ arch: 'arm64', codeSignature: false }),
+    );
+    const unsigned = tool.inspectMacosBundle(unsignedApp, {
+      label: 'macho-unsigned',
+      arch: 'arm64',
+    }).failures;
+    contains(unsigned, '[macho]');
+    contains(unsigned, 'LC_CODE_SIGNATURE');
+    console.log('PASS (ab) wrong-arch, universal and unsigned arm64 Mach-O binaries fail');
+  }
+
+  // (ac) Mach-O minOS above 14.0.0 fails.
+  {
+    const { app } = makeMacosApp('macho-minos');
+    writeFile(
+      path.join(app, 'Contents', 'MacOS', 'simmetric-chat'),
+      machOHeader({ arch: 'arm64', minOs: { major: 15, minor: 0, patch: 0 } }),
+    );
+    const fails = tool.inspectMacosBundle(app, { label: 'macho-minos', arch: 'arm64' }).failures;
+    contains(fails, '[macho]');
+    contains(fails, 'minOS 15.0.0 exceeds 14.0.0');
+    console.log('PASS (ac) a Mach-O with minOS 15.0.0 fails');
+  }
+
+  // (ad) manifest with a wrong Node hash or arm64 localRag false fails.
+  {
+    const wrongHashManifest = macosManifestFor('arm64');
+    wrongHashManifest.artifacts[0].sha256 = '0'.repeat(64);
+    const wrongHash = tool.inspectMacosBundle(
+      makeMacosApp('manifest-node-hash', { manifest: wrongHashManifest }).app,
+      { label: 'manifest-node-hash', arch: 'arm64' },
+    ).failures;
+    contains(wrongHash, 'Node darwin-arm64');
+
+    const armNoRag = tool.inspectMacosBundle(
+      makeMacosApp('manifest-arm-no-rag', {
+        manifest: macosManifestFor('arm64', { localRag: false, limitations: [] }),
+      }).app,
+      { label: 'manifest-arm-no-rag', arch: 'arm64' },
+    ).failures;
+    contains(armNoRag, 'localRag');
+    contains(armNoRag, 'expected true for arm64');
+    console.log('PASS (ad) a wrong Node hash and arm64 localRag false fail');
+  }
+
+  // (ae) macOS leak scan fails on /Users/<user>/ but ignores the vendor pg/ tree.
+  {
+    const { app, resources } = makeMacosApp('macos-leak', {
+      extraFiles: {
+        [path.join('server', 'dist', 'leak.js')]: 'const p = "/Users/alice/app";',
+        [path.join('pg', 'share', 'postgresql', 'example.txt')]:
+          'path /Users/runner/work/postgresql-packaging-foundation/x',
+      },
+    });
+    const hits = tool.checkMacosLeaks(resources);
+    assert.ok(
+      hits.some((entry) => entry.file === 'server/dist/leak.js'),
+      `expected the server/dist leak to be reported, got ${JSON.stringify(hits)}`,
+    );
+    assert.ok(
+      !hits.some((entry) => entry.file.startsWith('pg/')),
+      'the vendor pg/ tree must be excluded from the macOS leak scan',
+    );
+    const fails = tool.inspectMacosBundle(app, { label: 'macos-leak', arch: 'arm64' }).failures;
+    contains(fails, '[build-path]');
+    contains(fails, 'server/dist/leak.js');
+    assert.ok(
+      !fails.some((line) => line.includes('postgresql-packaging-foundation')),
+      'vendor pg/ paths must not fail the macOS bundle',
+    );
+    console.log('PASS (ae) a /Users/<user>/ leak in server/dist fails while pg/ vendor paths are ignored');
+  }
+
+  // (af) foreign artifacts and bundled web runtimes fail.
+  {
+    for (const [name, rel, needle] of [
+      ['foreign-deb', 'payload.deb', '.deb'],
+      ['foreign-so', path.join('server', 'libfoo.so'), '.so'],
+      ['foreign-exe', path.join('pg', 'bin', 'postgres.exe'), '.exe'],
+      ['foreign-dll', path.join('pg', 'bin', 'vcruntime140.dll'), 'Windows-only runtime artifact'],
+      ['foreign-linux-onnx', path.join('onnxruntime-node', 'bin', 'napi-v6', 'linux', 'x.node'), 'foreign onnxruntime-node'],
+      ['foreign-webkit', path.join('Frameworks', 'WebKit.framework', 'WebKit'), 'bundled web runtime'],
+    ]) {
+      const { app, resources } = makeMacosApp(name, { extraFiles: { [rel]: 'x' } });
+      const hits = tool.checkMacosForeignArtifacts(resources);
+      assert.ok(
+        hits.some((entry) => entry.hit.includes(needle)),
+        `expected foreign hit "${needle}" for ${rel}, got ${JSON.stringify(hits)}`,
+      );
+      const fails = tool.inspectMacosBundle(app, { label: name, arch: 'arm64' }).failures;
+      contains(fails, '[foreign]');
+    }
+    console.log('PASS (af) .deb, .so, .exe, .dll, foreign onnxruntime and WebKit.framework entries fail');
+  }
+
+  // (ag) checkMacosSigning: signed verification and unsigned labelling.
+  {
+    const { app } = makeMacosApp('signing-app');
+
+    const signedLog = [];
+    const signed = macosRunner({ signed: true, log: signedLog });
+    const signedResult = tool.checkMacosSigning(app, { run: signed.run });
+    assert.strictEqual(signedResult.signed, true);
+    assert.deepStrictEqual(signedResult.failures, []);
+    const commands = signedLog.map((entry) => `${entry.command} ${entry.args.join(' ')}`);
+    assert.ok(commands.some((line) => line.startsWith('codesign -dv')), 'must run codesign -dv');
+    assert.ok(
+      commands.some((line) => line.includes('codesign --verify --deep --strict')),
+      'must run codesign --verify --deep --strict',
+    );
+    assert.ok(commands.some((line) => line.startsWith('spctl --assess')), 'must run spctl --assess');
+    assert.ok(commands.some((line) => line.startsWith('xcrun stapler validate')), 'must run stapler validate');
+
+    for (const fail of [
+      { command: 'codesign', arg: '--verify' },
+      { command: 'spctl' },
+      { command: 'xcrun', arg: 'stapler' },
+    ]) {
+      const failing = macosRunner({ signed: true, fail });
+      const result = tool.checkMacosSigning(app, { run: failing.run });
+      assert.strictEqual(result.signed, true);
+      assert.ok(result.failures.length > 0, `a failed ${fail.command} check must fail closed`);
+      assert.ok(result.failures.some((line) => line.includes('[signing]')));
+    }
+
+    const unsigned = macosRunner({ signed: false });
+    const noLabel = tool.checkMacosSigning(app, {
+      run: unsigned.run,
+      unsignedLabelPath: path.join(tempRoot('no-label'), 'UNSIGNED.txt'),
+    });
+    assert.strictEqual(noLabel.signed, false);
+    assert.ok(noLabel.failures.some((line) => line.includes('UNSIGNED.txt')));
+
+    const labelDir = tempRoot('unsigned-label');
+    const label = path.join(labelDir, 'UNSIGNED.txt');
+    fs.writeFileSync(label, 'UNSIGNED: macOS artifact\n');
+    const withLabel = tool.checkMacosSigning(app, {
+      run: unsigned.run,
+      unsignedLabelPath: label,
+    });
+    assert.strictEqual(withLabel.signed, false);
+    assert.deepStrictEqual(withLabel.failures, []);
+
+    // A report naming Developer ID must be verified, never silently unsigned.
+    const spoofed = (command, args) => {
+      if (command === 'codesign' && args[0] === '-dv') {
+        return { status: 0, stdout: 'Authority=Developer ID Application: X (Y)\n', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'verification failed' };
+    };
+    const spoof = tool.checkMacosSigning(app, {
+      run: spoofed,
+      unsignedLabelPath: label,
+    });
+    assert.strictEqual(spoof.signed, true);
+    assert.ok(spoof.failures.length === 3, 'all three native checks must fail closed');
+    console.log('PASS (ag) checkMacosSigning requires verify/spctl/stapler when signed and UNSIGNED.txt when unsigned');
+  }
+
+  // (ah) dmg size budget and discovery.
+  {
+    assert.strictEqual(tool.MACOS_DMG_MAX_BYTES, 1610612736);
+    const dir = tempRoot('macos-dmg-size');
+    const dmg = path.join(dir, 'Simmetric Chat_0.40.0_aarch64.dmg');
+    writeFile(dmg, 'x'.repeat(100));
+    assert.deepStrictEqual(tool.checkMacosDmgSize(dmg, 1000), []);
+    const over = tool.checkMacosDmgSize(dmg, 50);
+    contains(over, 'over the 50 byte budget');
+    const missing = tool.checkMacosDmgSize(path.join(dir, 'absent.dmg'), 1000);
+    contains(missing, 'cannot stat');
+
+    const zero = tempRoot('macos-dmg-zero');
+    fs.mkdirSync(path.join(zero, 'dmg'), { recursive: true });
+    const zeroResult = tool.discoverMacosDmg(zero);
+    assert.strictEqual(zeroResult.dmg, null);
+    contains(zeroResult.failures, 'found 0');
+
+    const one = tempRoot('macos-dmg-one');
+    addMacosDmg(one, 'Simmetric Chat_0.40.0_aarch64.dmg');
+    const oneResult = tool.discoverMacosDmg(one);
+    assert.deepStrictEqual(oneResult.failures, []);
+    assert.strictEqual(oneResult.dmg, path.join(one, 'dmg', 'Simmetric Chat_0.40.0_aarch64.dmg'));
+
+    const two = tempRoot('macos-dmg-two');
+    addMacosDmg(two, 'A.dmg');
+    addMacosDmg(two, 'B.dmg');
+    const twoResult = tool.discoverMacosDmg(two);
+    assert.strictEqual(twoResult.dmg, null);
+    contains(twoResult.failures, 'found 2');
+    console.log('PASS (ah) checkMacosDmgSize passes under and fails over budget; discoverMacosDmg requires one dmg');
+  }
+
+  // (ai) inspectMacosDmg mounts, checks arch and always detaches.
+  {
+    const dir = tempRoot('macos-dmg-mount');
+    const dmg = path.join(dir, 'Simmetric Chat_0.40.0_aarch64.dmg');
+    writeFile(dmg, 'dmg');
+
+    const okLog = [];
+    const ok = macosRunner({ arch: 'arm64', log: okLog });
+    const okResult = tool.inspectMacosDmg(dmg, 'arm64', { run: ok.run });
+    assert.deepStrictEqual(okResult.failures, []);
+    const attach = okLog.find((entry) => entry.command === 'hdiutil' && entry.args[0] === 'attach');
+    assert.ok(attach, 'must call hdiutil attach');
+    assert.deepStrictEqual(attach.args.slice(0, 4), ['attach', '-nobrowse', '-readonly', '-mountpoint']);
+    assert.ok(
+      okLog.some((entry) => entry.command === 'hdiutil' && entry.args[0] === 'detach' && entry.args[2] === '-force'),
+      'must detach the dmg with -force',
+    );
+
+    const missingLog = [];
+    const missing = macosRunner({ createMountedApp: false, log: missingLog });
+    const missingResult = tool.inspectMacosDmg(dmg, 'arm64', { run: missing.run });
+    contains(missingResult.failures, 'missing Simmetric Chat.app/Contents/MacOS/simmetric-chat');
+    assert.ok(
+      missingLog.some((entry) => entry.args && entry.args[0] === 'detach'),
+      'detach must run even when the mounted app is missing',
+    );
+
+    const wrongArch = macosRunner({ mountArch: 'x64' });
+    const wrongArchResult = tool.inspectMacosDmg(dmg, 'arm64', { run: wrongArch.run });
+    contains(wrongArchResult.failures, 'do not match expected [arm64]');
+
+    const attachFailLog = [];
+    const attachFail = macosRunner({ attachStatus: 1, log: attachFailLog });
+    const attachFailResult = tool.inspectMacosDmg(dmg, 'arm64', { run: attachFail.run });
+    contains(attachFailResult.failures, 'hdiutil attach failed');
+    assert.ok(
+      attachFailLog.some((entry) => entry.args && entry.args[0] === 'detach'),
+      'detach must run in finally even when attach fails',
+    );
+    console.log('PASS (ai) inspectMacosDmg checks the mounted app arch, fails closed and always detaches');
+  }
+
+  // (aj) main --platform macos fails closed on non-darwin without an injected runner.
+  {
+    const { bundleRoot } = makeMacosApp('main-native');
+    const dmg = addMacosDmg(bundleRoot);
+    fs.writeFileSync(path.join(path.dirname(dmg), 'UNSIGNED.txt'), 'UNSIGNED: macOS artifact\n');
+    const captured = captureConsole(() =>
+      tool.main(['--platform', 'macos', '--arch', 'arm64', '--bundle-dir', bundleRoot]),
+    );
+    assert.strictEqual(captured.result, 1, 'non-darwin without a runner must fail closed');
+    assert.ok(
+      captured.errors.some((line) => line.includes('darwin') && line.includes('codesign')),
+      `expected a clear native-check failure, got: ${captured.errors.join('\n')}`,
+    );
+    console.log('PASS (aj) main --platform macos fails closed on non-darwin without an injected runner');
   }
 } finally {
   for (const root of TEMP_ROOTS) {
