@@ -34,9 +34,9 @@ Quick reference:
 
 ## Coding Standards
 
-- **Linting**: ESLint 10 with flat config (`eslint.config.mjs`) and `typescript-eslint`. Run `pnpm lint` across all packages. Several rules are intentionally `warn` with debt documented inline in the config — do not "fix" them as drive-by changes.
+- **Linting**: `oxlint` (`.oxlintrc.json` at repo root). Run `pnpm lint` across all packages. Several rules are intentionally `warn` with debt documented in the config / `docs/OXLINT_MIGRATION.md` — do not "fix" them as drive-by changes.
 - **Type checking**: TypeScript strict mode in all five TypeScript packages (`shared`, `server`, `frontend`, `collector`, `widget`); run `pnpm typecheck`. Avoid `any` where possible; narrow errors with `err instanceof Error ? err.message : String(err)` in catch blocks. The two Rust crates are checked by `cargo` through their package builds, not by `tsc`.
-- **Formatting**: No Prettier or Biome — ESLint and TypeScript strict mode enforce style. Respect each package's `tsconfig.json` `module` setting: `frontend` is ESM (`module: ESNext`, plus `"type": "module"`), while `server`, `collector`, `shared` and `widget` are CommonJS (`module: commonjs`; `widget` also pins `"type": "commonjs"`). The root manifest is ESM via `"type": "module"` and has no `tsconfig.json` of its own.
+- **Formatting**: No Prettier or Biome — oxlint and TypeScript strict mode enforce style. Respect each package's `tsconfig.json` `module` setting: `frontend` is ESM (`module: ESNext`, plus `"type": "module"`), while `server`, `collector`, `shared` and `widget` are CommonJS (`module: commonjs`; `widget` also pins `"type": "commonjs"`). The root manifest is ESM via `"type": "module"` and has no `tsconfig.json` of its own.
 - **Dead code**: `pnpm knip` runs the dead-code gate (unused files, dependencies, exports) against the allowlists in `knip.json` (including the WASM crate script entries). Keep the gate green; only document a new allowance when it is intentional.
 - **License headers**: TypeScript/TSX files under `packages/*/src/**` carry the AGPL-3.0-or-later SPDX header — except `packages/shared/src/**`, which carries the dual `AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial` expression — and Rust sources under `packages/wasm-core/src`, `packages/wasm-core-node` and `src-tauri` carry the AGPL-3.0-or-later header; each Cargo manifest declares `license = "AGPL-3.0-or-later"`. When you create new TS/TSX files, run `node scripts/add-headers.cjs` (idempotent; it covers the five TypeScript `src/` trees only — copy the existing Rust header shape by hand for new `.rs` files; `scripts/license-artifacts.test.cjs` pins the `src-tauri` ones). Never remove or rewrite existing headers.
 - **Rust/WASM changes**: the WASM core has its own unit suite (`pnpm --filter @simmetric-chat/wasm-core test`, i.e. `cargo test`) and a build-output gate (`pnpm wasm:build && pnpm check:wasm`). The frontend runs DLP and normalizer parity tests against the built `.wasm`; the server imports the native RRF addon at module load, so a broken native build fails loud rather than degrading.
@@ -83,7 +83,7 @@ pnpm check              # every local gate: hygiene, docs gates, script self-tes
                         # deps:check, secret scan
 pnpm check:full         # pnpm check + the full unit battery (vitest for the frontend,
                         # Jest for the other packages)
-pnpm lint               # ESLint across all packages
+pnpm lint               # oxlint across all packages
 pnpm typecheck          # TypeScript strict-mode checking across all packages
 pnpm knip               # Dead-code gate (unused files/deps/exports) against knip.json
 pnpm test               # Unit tests (vitest for the frontend, Jest for the other packages)

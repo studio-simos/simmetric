@@ -82,7 +82,7 @@ Package manager: **pnpm 12.30.1** (pinned via `packageManager` in root `package.
 | `pnpm dev` | All 4 services: server :3000, frontend :5173 (SSR via `vite dev`), collector :3210, widget :3211 |
 | `pnpm build` / `pnpm lint` / `pnpm typecheck` / `pnpm test` | Via turbo (cached on `^build`). The frontend runs **vitest**; shared, server, collector and widget run **Jest** |
 | `pnpm --filter @simmetric-chat/frontend test` | Frontend unit suite — **vitest** (`vitest run`); `… test:watch` for watch mode |
-| `pnpm --filter @simmetric-chat/frontend typecheck` / `… lint` / `… build` | Package-scoped `tsc --noEmit` / `eslint .` / `vite build` → `.output/` (Nitro `node-server`), plus the bundle guards |
+| `pnpm --filter @simmetric-chat/frontend typecheck` / `… lint` / `… build` | Package-scoped `tsc --noEmit` / `oxlint .` / `vite build` → `.output/` (Nitro `node-server`), plus the bundle guards |
 | `pnpm test:all` | Alias of `pnpm test` (turbo) |
 | `pnpm test:e2e` | Playwright — see below |
 | `pnpm check:docs` | Docs/boundary gates: repo + tier boundaries, doc facts, license language, protocol table, `verify-doc-commands --dry-run` |
@@ -127,7 +127,7 @@ Package manager: **pnpm 12.30.1** (pinned via `packageManager` in root `package.
 
 ## Conventions
 
-- **Lint**: ESLint 10 flat config only; no Prettier/Biome. Several rules are intentionally `warn` with debt documented inline in `eslint.config.mjs` — don't "fix" them as drive-by. `@ts-nocheck` is allowed in `__tests__/` files.
+- **Lint**: oxlint only; no Prettier/Biome. Several rules are intentionally `warn` with debt documented in `.oxlintrc.json` / `docs/OXLINT_MIGRATION.md` — don't "fix" them as drive-by. `@ts-nocheck` is allowed in `__tests__/` files.
 - **i18n**: new UI strings must exist in all 8 locales — `pnpm i18n:check` runs the frontend `scripts/i18n-check.mjs` and the widget's mirrored `scripts/i18n-check.cjs`, then exits 1 on any missing/extra key in ANY locale relative to `en`; de/fr/es/zh/pt cannot lag (the widget script also fails on empty values). The frontend script adds plural-aware checks (base-key parity, valid `Intl.PluralRules` forms) plus an in-file usage rule that fails on literal `t()` keys and template prefixes absent from `en` (calls with a safe fallback are skipped — there is no separate `i18n-usage-check.cjs`). The frontend check is unscoped — it scans all of `packages/frontend/src` (excluding `src/test`) and `src/i18n/locales`; there is no `--namespaces=` list. Shared's `widgetLocalesParity.test.ts` pins widget ↔ frontend locale sets.
 - **Schemas**: define in `packages/shared/src/schemas/`, export inferred types, validate with `safeParse` (not `parse`) in handlers. Never re-declare schemas per-package.
 - **API shape**: errors follow the canonical envelope `{ error: { code, message, details?, requestId } }` (`sendError` in `packages/server/src/utils/httpError.ts`; a 500 always uses `sendInternalServerError`, which never echoes internal text); settings PUT returns `{ updated, rejected }` (partial success is normal — refetch after save); license-gated failures return 402 `{ error, feature, tier }`.

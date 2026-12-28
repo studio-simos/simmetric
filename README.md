@@ -240,7 +240,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines, development setup, and co
 pnpm dev          # Start all services in dev mode
 pnpm build        # Production build for all packages
 pnpm typecheck    # TypeScript type checking
-pnpm lint         # ESLint across all packages
+pnpm lint         # oxlint across all packages
 pnpm test         # Unit tests (vitest for the frontend, Jest for the other packages)
 pnpm test:e2e     # Playwright end-to-end tests
 pnpm i18n:check   # Validate translation parity
