@@ -1310,6 +1310,34 @@ function extractTarGzUnixVerified(archivePath, destRoot, run = runCommand) {
 }
 
 /**
+ * The Mach-O architecture name that lipo and clang expect for a target arch.
+ * `x64` is the platform vocabulary (`macos-x64`, npm `darwin-x64`); Mach-O
+ * names the architecture `x86_64` — `lipo -thin x64` fails with "unknown
+ * architecture specification flag: x64" (CI run 52609208431, macos-15-intel).
+ */
+function machoArchName(arch) {
+  return arch === 'x64' ? 'x86_64' : arch;
+}
+
+/**
+ * Rewrite `pg_config --cflags` for a single target arch. The EDB macOS
+ * PostgreSQL binaries are configured universal (`-arch x86_64 -arch arm64`):
+ * PGXS compiles AND links pgvector with those CFLAGS (COMPILER = CC + CFLAGS),
+ * but the staged `postgres` bundle loader is thinned to the target arch, so
+ * the other slice fails to link (`symbol(s) not found for architecture ...`,
+ * CI run 52609208431, macos-latest). Strip the universal `-arch` pairs and pin
+ * the target slice.
+ */
+function macosPgCflagsForArch(baseCflags, arch) {
+  const stripped = String(baseCflags || '')
+    .replace(/(^|\s)-arch\s+\S+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const target = machoArchName(arch);
+  return stripped.length > 0 ? `${stripped} -arch ${target}` : `-arch ${target}`;
+}
+
+/**
  * Thin every Mach-O under `<pgRoot>/{bin,lib,lib/postgresql}` to `arch` and
  * re-sign it ad-hoc (D-02/T-285-04). lipo -thin invalidates the EDB signature,
  * and arm64 refuses to load unsigned Mach-O files. Symlinks are skipped; each
@@ -1449,7 +1477,7 @@ function stageMacosPostgres(zipPath, root = SRC_TAURI, run = runCommand, options
       fs.copyFileSync(from, to);
       staged.push(`${target.pgLayout.root}/${license}`);
     }
-    thinMachOBinaries(pgRoot, target.arch, run);
+    thinMachOBinaries(pgRoot, machoArchName(target.arch), run);
     console.log(`staged macOS PostgreSQL tree: ${staged.join(', ')}`);
     return staged;
   } finally {
@@ -1457,12 +1485,22 @@ function stageMacosPostgres(zipPath, root = SRC_TAURI, run = runCommand, options
   }
 }
 
-/** The two PGXS make commands that build and install pgvector on macOS. */
-function pgvectorBuildCommandsMacos(root, sourceDir, target = targetDescriptor('macos-arm64')) {
+/**
+ * The two PGXS make commands that build and install pgvector on macOS.
+ * `cflags` pins the target `-arch` slice (see macosPgCflagsForArch); when
+ * absent the commands are printed without the CFLAGS override.
+ */
+function pgvectorBuildCommandsMacos(
+  root,
+  sourceDir,
+  target = targetDescriptor('macos-arm64'),
+  cflags = '',
+) {
   const pgConfig = path.join(root, target.pgLayout.root, target.pgLayout.bin, 'pg_config');
+  const cflagsArg = cflags ? ` CFLAGS=${cflags}` : '';
   return [
-    `make -C ${sourceDir} PG_CONFIG=${pgConfig}`,
-    `make -C ${sourceDir} PG_CONFIG=${pgConfig} install`,
+    `make -C ${sourceDir} PG_CONFIG=${pgConfig}${cflagsArg}`,
+    `make -C ${sourceDir} PG_CONFIG=${pgConfig}${cflagsArg} install`,
   ];
 }
 
@@ -1501,9 +1539,19 @@ function buildPgvectorMacos(root, tarPath, run = runCommand, options = {}) {
     }
 
     const pgConfig = path.join(root, target.pgLayout.root, target.pgLayout.bin, 'pg_config');
+    // EDB's pg_config reports universal CFLAGS (`-arch x86_64 -arch arm64`);
+    // pin the target slice so the PGXS build AND link match the thinned
+    // bundle loader (`postgres`).
+    const cflagsResult = run(pgConfig, ['--cflags']);
+    if (cflagsResult.error || cflagsResult.status !== 0) {
+      throw new Error(
+        `pgvector build failed: pg_config --cflags failed${cflagsResult.stderr ? `\n${cflagsResult.stderr}` : ''}`,
+      );
+    }
+    const cflags = macosPgCflagsForArch(cflagsResult.stdout, target.arch);
     const steps = [
-      ['-C', sourceDir, `PG_CONFIG=${pgConfig}`],
-      ['-C', sourceDir, `PG_CONFIG=${pgConfig}`, 'install'],
+      ['-C', sourceDir, `PG_CONFIG=${pgConfig}`, `CFLAGS=${cflags}`],
+      ['-C', sourceDir, `PG_CONFIG=${pgConfig}`, `CFLAGS=${cflags}`, 'install'],
     ];
     for (const args of steps) {
       const result = run('make', args, { cwd: sourceDir });
@@ -2965,6 +3013,8 @@ module.exports = {
   stageMacosNode,
   stageMacosPostgres,
   pgvectorBuildCommandsMacos,
+  machoArchName,
+  macosPgCflagsForArch,
   buildPgvectorMacos,
   targetFields,
   linuxManifest,

@@ -1622,6 +1622,19 @@ try {
       }
     }
     {
+      // CI 52609208431: macos-x64 thinned with `lipo -thin x64` (unknown arch).
+      const root = makeFixture();
+      const { calls, run } = makePostgresRun(root);
+      tool.stageMacosPostgres('postgresql-19.0-3-osx-binaries.zip', root, run, {
+        target: tool.TARGETS['macos-x64'],
+      });
+      const x64Lipo = calls.filter((call) => call.command === 'lipo');
+      assert.ok(x64Lipo.length > 0, 'macos-x64 staging must thin Mach-O files');
+      for (const call of x64Lipo) {
+        assert.deepStrictEqual(call.args.slice(0, 2), ['-thin', 'x86_64']);
+      }
+    }
+    {
       const root = makeFixture();
       const { run } = makePostgresRun(root, { lipoStatus: 1 });
       assertThrowsMessage(
@@ -1657,6 +1670,14 @@ try {
       const makePgvectorRun = (root, { installOutputs = ['dylib', 'control', 'sql'], makeStatus = 0 } = {}) => {
         const makeCalls = [];
         const run = (command, args) => {
+          // EDB pg_config reports universal CFLAGS; the build pins one slice.
+          if (command.endsWith('pg_config') && args[0] === '--cflags') {
+            return {
+              status: 0,
+              stdout: '-Wall -mmacosx-version-min=14 -arch x86_64 -arch arm64 -O2\n',
+              stderr: '',
+            };
+          }
           if (command === 'tar' && args[0] === '-tzf') {
             return { status: 0, stdout: 'pgvector-0.8.7/Makefile\n', stderr: '' };
           }
@@ -1710,6 +1731,28 @@ try {
       }
       assert.strictEqual(ok.makeCalls.length, 2);
       assert.ok(ok.makeCalls[1].args.includes('install'));
+      // CI 52609208431: the universal EDB CFLAGS must be pinned to the target
+      // arch (the thinned bundle loader only carries that slice).
+      const armCflags = ok.makeCalls[0].args.find((arg) => arg.startsWith('CFLAGS='));
+      assert.strictEqual(
+        armCflags,
+        'CFLAGS=-Wall -mmacosx-version-min=14 -O2 -arch arm64',
+        'macOS arm64 build must pass single-arch CFLAGS to make',
+      );
+      assert.strictEqual(
+        tool.macosPgCflagsForArch('-mmacosx-version-min=14 -arch x86_64 -arch arm64 -O2', 'x64'),
+        '-mmacosx-version-min=14 -O2 -arch x86_64',
+      );
+      assert.strictEqual(tool.machoArchName('x64'), 'x86_64');
+      assert.strictEqual(tool.machoArchName('arm64'), 'arm64');
+      // macos-x64 target: same single-arch pin, x86_64 Mach-O name.
+      const x64Root = makeFixture();
+      const x64Run = makePgvectorRun(x64Root);
+      tool.buildPgvectorMacos(x64Root, 'pgvector-0.8.7.tar.gz', x64Run.run, {
+        target: tool.TARGETS['macos-x64'],
+      });
+      const x64Cflags = x64Run.makeCalls[0].args.find((arg) => arg.startsWith('CFLAGS='));
+      assert.strictEqual(x64Cflags, 'CFLAGS=-Wall -mmacosx-version-min=14 -O2 -arch x86_64');
 
       const missingDylibRoot = makeFixture();
       assertThrowsMessage(
