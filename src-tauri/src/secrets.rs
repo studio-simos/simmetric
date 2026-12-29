@@ -594,9 +594,10 @@ mod tests {
             detail: "DBus session bus is not reachable".to_string(),
         };
         let message = err.to_string();
+        let guidance = keyring_guidance_for(TargetOs::current());
         assert!(
-            message.contains("Secret Service"),
-            "names the Secret Service requirement: {message}"
+            message.contains(guidance),
+            "uses the OS-aware keyring guidance (Secret Service on Linux, login Keychain on macOS): {message}"
         );
         assert!(
             message.contains(KEYRING_SERVICE),

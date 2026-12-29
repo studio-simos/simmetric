@@ -416,8 +416,15 @@ fn percent_encode(value: &str) -> String {
 /// PG tools and by the Prisma schema engine (linked against OpenSSL 3, which
 /// Fedora 45 no longer ships).
 pub fn library_path(layout: &PgLayout) -> OsString {
+    library_path_for(layout, TargetOs::current())
+}
+
+/// `LD_LIBRARY_PATH` for a child targeting `target`: the staged lib directory
+/// of that OS prepended to any inherited value. `pg_command_for(Linux, ...)`
+/// must resolve the LINUX lib dir even when the host is macOS/Windows.
+pub fn library_path_for(layout: &PgLayout, target: TargetOs) -> OsString {
     library_path_from(
-        &layout.lib_dir(),
+        &layout.lib_dir_for(target),
         std::env::var_os("LD_LIBRARY_PATH").as_deref(),
     )
 }
@@ -468,7 +475,7 @@ pub fn pg_command_for(
     cmd.args(args);
     match target {
         TargetOs::Linux => {
-            cmd.env("LD_LIBRARY_PATH", library_path(layout));
+            cmd.env("LD_LIBRARY_PATH", library_path_for(layout, TargetOs::Linux));
         }
         TargetOs::Windows => {
             let inherited = std::env::var_os("PATH");
@@ -1349,7 +1356,10 @@ mod tests {
         assert!(url.contains("sslmode=disable"));
     }
 
-    #[cfg(unix)]
+    // Linux-host behaviour: pg_command() resolves the host OS and only Linux
+    // sets LD_LIBRARY_PATH (macOS relies on the EDB rpath — see
+    // pg_command_for_macos_sets_no_library_env).
+    #[cfg(target_os = "linux")]
     #[test]
     fn pg_command_sets_ld_library_path_for_every_binary() {
         let layout = layout();
