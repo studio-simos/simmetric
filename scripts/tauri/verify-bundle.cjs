@@ -161,7 +161,7 @@ function requiredMacosPaths(resourceRel = '', arch = 'arm64') {
         'arm64',
         'libonnxruntime.1.30.0.dylib',
       ),
-      join('server', 'node_modules', '@lancedb', 'lancedb-darwin-arm64', 'package.json'),
+      join('collector', 'node_modules', '@lancedb', 'lancedb-darwin-arm64', 'package.json'),
     );
   }
   return paths;
@@ -1428,7 +1428,10 @@ function checkMacosLeaks(resourceDir, repoRoot = REPO_ROOT, users = leakUsers())
         }
       }
       if (!hit) {
-        const match = content.match(/\/Users\/[A-Za-z0-9._-]+\//i);
+        // macOS home paths are `/Users/<name>/` with a capital U. Match the
+        // case exactly: lowercase `/users/me/` is a Gmail API route (server
+        // dist), not a build-machine path.
+        const match = content.match(/\/Users\/[A-Za-z0-9._-]+\//);
         if (match) hit = `contains ${match[0]}`;
       }
       if (hit) hits.push({ file: rel, hit });

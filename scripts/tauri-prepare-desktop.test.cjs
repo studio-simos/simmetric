@@ -1832,6 +1832,14 @@ try {
       ]) {
         assert.ok(armIds.includes(expectedId), `macOS arm64 manifest is missing ${expectedId}`);
       }
+      const lancedbArtifact = arm.artifacts.find(
+        (entry) => entry.artifact === 'lancedb-darwin-arm64',
+      );
+      assert.strictEqual(
+        lancedbArtifact.extractedTo,
+        'collector/node_modules/@lancedb/lancedb-darwin-arm64/package.json',
+        'lancedb is deployed with the collector, so its platform package lives under collector/node_modules',
+      );
 
       const x64 = tool.macosManifest(tool.TARGETS['macos-x64'], {
         schemaEngine: 'runtime/server/prisma-engine/schema-engine-darwin',
@@ -1862,6 +1870,7 @@ try {
         'pg/server_license.txt',
         'pg/commandlinetools_3rd_party_licenses.txt',
         'server/native/rrf.node',
+        'server/node_modules/bare-fs/index.js',
       ];
       const sharedDrop = [
         'pg/include/server/postgres.h',
@@ -1871,6 +1880,10 @@ try {
         'pg/lib/postgresql/pgxs/src/makefiles/pgxs.mk',
         'pg/lib/libpgcommon.a',
         'pg/lib/postgresql/btree_gin.dylib',
+        'server/node_modules/fsevents/fsevents.node',
+        'server/node_modules/bare-fs/prebuilds/ios-arm64/bare-fs.bare',
+        'server/node_modules/bare-url/prebuilds/darwin-arm64/bare-url.bare',
+        'collector/node_modules/bare-buffer/prebuilds/darwin-x64/bare-buffer.bare',
       ];
       for (const [arch, keepOnnx, dropOnnx] of [
         ['arm64', 'darwin/arm64/onnxruntime_binding.node', 'darwin/x64/onnxruntime_binding.node'],

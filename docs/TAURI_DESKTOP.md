@@ -300,10 +300,13 @@ PostgreSQL 19 — see [TAURI_SPIKE.md](TAURI_SPIKE.md).
 The runtime is pruned at bundle time to what the boot path reads: dev-only
 trees (`src/`, `coverage/`, `storage/`, test caches), foreign-platform
 `onnxruntime` binaries, the browser (`onnxruntime-web`) provider bundle, source
-maps and type declarations, the build-only `esbuild` binary, and the duplicate
-schema engine inside `@prisma/engines`. The self-contained requirement is not
+maps and type declarations, the build-only `esbuild` binary, the duplicate
+schema engine inside `@prisma/engines`, the optional macOS `fsevents` watcher
+and the foreign-platform `bare-*` prebuilds (only the Bare runtime loads them,
+never Node). The self-contained requirement is not
 weakened: PostgreSQL + pgvector, the Node sidecars, Prisma, `sharp`, `rrf.node`,
-tessdata and both ONNX models stay in the artifact.
+tessdata and both ONNX models stay in the artifact on targets with local RAG
+(macOS x64 ships no model cache).
 
 | Artifact | Measured (gap-closure tree, 2026-12-09) | sha256 | Budget |
 |----------|-----------------------------------------|--------|--------|

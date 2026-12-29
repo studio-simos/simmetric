@@ -955,7 +955,16 @@ try {
     const armPaths = tool.requiredMacosPaths('', 'arm64');
     const x64Paths = tool.requiredMacosPaths('', 'x64');
     assert.ok(armPaths.some((entry) => entry.includes('onnxruntime_binding.node')));
-    assert.ok(armPaths.some((entry) => entry.includes('lancedb-darwin-arm64')));
+    assert.ok(
+      armPaths.includes(
+        path.join('collector', 'node_modules', '@lancedb', 'lancedb-darwin-arm64', 'package.json'),
+      ),
+      'arm64 must require the lancedb platform package under collector/node_modules',
+    );
+    assert.ok(
+      !armPaths.some((entry) => entry.startsWith(path.join('server', 'node_modules', '@lancedb'))),
+      'lancedb is a collector dependency and must not be required under server/node_modules',
+    );
     assert.ok(!x64Paths.some((entry) => entry.includes('onnxruntime-node') || entry.includes('lancedb')));
 
     // discoverMacosApp: zero, one and two apps.
@@ -1158,6 +1167,18 @@ try {
     assert.ok(
       !fails.some((line) => line.includes('postgresql-packaging-foundation')),
       'vendor pg/ paths must not fail the macOS bundle',
+    );
+    const routeHits = tool.checkMacosLeaks(
+      makeMacosApp('macos-lowercase-users', {
+        extraFiles: {
+          [path.join('server', 'dist', 'gmail.js')]:
+            'const url = "https://gmail.googleapis.com/gmail/v1/users/me/messages";',
+        },
+      }).resources,
+    );
+    assert.ok(
+      !routeHits.some((entry) => entry.file === 'server/dist/gmail.js'),
+      `a lowercase /users/me/ API route must not count as a macOS home path, got ${JSON.stringify(routeHits)}`,
     );
     console.log('PASS (ae) a /Users/<user>/ leak in server/dist fails while pg/ vendor paths are ignored');
   }

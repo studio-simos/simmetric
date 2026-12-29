@@ -249,6 +249,14 @@ try {
     const armArtifacts = armManifest.artifacts.map((entry) => entry.artifact);
     assert.ok(armArtifacts.includes('onnxruntime-node-darwin-arm64'));
     assert.ok(armArtifacts.includes('lancedb-darwin-arm64'));
+    const lancedbArtifact = armManifest.artifacts.find(
+      (entry) => entry.artifact === 'lancedb-darwin-arm64',
+    );
+    assert.strictEqual(
+      lancedbArtifact.extractedTo,
+      'collector/node_modules/@lancedb/lancedb-darwin-arm64/package.json',
+      'lancedb is a collector dependency; its platform package stages under collector/node_modules',
+    );
 
     const x64Manifest = tool.macosManifest(x64);
     assert.strictEqual(x64Manifest.arch, 'x64');
@@ -272,6 +280,18 @@ try {
     assert.ok(
       !Object.keys(tool.TARGETS).some((id) => /universal/i.test(id)),
       'TARGETS must not define a universal macOS target',
+    );
+    const wasmBuildRs = fs.readFileSync(
+      path.join(REPO_ROOT, 'packages', 'wasm-core-node', 'build.rs'),
+      'utf8',
+    );
+    assert.ok(
+      wasmBuildRs.includes('cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/rrf.node'),
+      'wasm-core-node build.rs must pin the macOS dylib install name so LC_ID_DYLIB carries no runner path',
+    );
+    assert.ok(
+      wasmBuildRs.includes('CARGO_CFG_TARGET_OS') && wasmBuildRs.includes('"macos"'),
+      'the install_name link arg must be scoped to the macOS target',
     );
     console.log('PASS prepare-desktop exports macOS targets, exact pins and arch-aware manifest');
   }

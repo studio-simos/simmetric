@@ -1701,7 +1701,7 @@ function macosManifest(target = targetDescriptor('macos-arm64'), parts = {}) {
       ...fields,
       version: lancedbVersion,
       sha256: parts.lancedbSha256 || sha256String(`lancedb-darwin-arm64@${lancedbVersion}`),
-      extractedTo: 'server/node_modules/@lancedb/lancedb-darwin-arm64/package.json',
+      extractedTo: 'collector/node_modules/@lancedb/lancedb-darwin-arm64/package.json',
     });
   }
   return {
@@ -1798,7 +1798,7 @@ function payloadMacos(targetId, root = SRC_TAURI, deps = {}) {
         ),
       ),
       lancedbSha256: sha256IfExists(
-        path.join(serverModules, '@lancedb', 'lancedb-darwin-arm64', 'package.json'),
+        path.join(collectorModules, '@lancedb', 'lancedb-darwin-arm64', 'package.json'),
       ),
     }),
   );
@@ -2641,6 +2641,38 @@ function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) esbuild.push(full);
       else if (entry.name === 'esbuild' || entry.name.startsWith('esbuild-')) remove(full);
+    }
+  }
+
+  // Dead native payloads that are optional at runtime or belong to another JS
+  // runtime:
+  //  - `fsevents` (optional chokidar/tsx macOS watcher) ships a universal,
+  //    unsigned binary; chokidar falls back to fs.watch without it.
+  //  - `bare-*` packages (hard deps of tar-stream for the Bare runtime) ship
+  //    `prebuilds/` for every platform (ios, darwin, linux, android); Node
+  //    never loads them (tar-stream's `imports` map picks the Node `fs`
+  //    branch).
+  const optionalNative = [
+    path.join(root, 'runtime', 'server', 'node_modules'),
+    path.join(root, 'runtime', 'collector', 'node_modules'),
+  ];
+  while (optionalNative.length > 0) {
+    const dir = optionalNative.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.name === 'fsevents') {
+        remove(full);
+        continue;
+      }
+      if (entry.name.startsWith('bare-')) remove(path.join(full, 'prebuilds'));
+      optionalNative.push(full);
     }
   }
 
