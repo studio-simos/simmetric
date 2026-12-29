@@ -22,6 +22,9 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Changed
+- **The CI desktop path filter is per platform.** `scripts/ci-changes.cjs` now emits `tauri_linux`, `tauri_windows` and `tauri_macos` instead of a single `tauri` output, and each desktop build/smoke job is gated by its own output. An edit confined to one platform's own configuration or smoke harness (macOS overlay/Info.plist/Entitlements/signer/smoke, Windows overlay/smoke, Linux smoke) now skips the other platforms' builds; shared desktop inputs (`packages/**`, lockfiles/configs, `.github/workflows/**`, and any unrecognised file under `src-tauri/` or `scripts/tauri/`) still widen every platform, and a git failure fails closed to all outputs true.
+
 ### Fixed
 - **The macOS desktop bundle builds on both architectures.** EDB's `pg_config` reports universal CFLAGS (`-arch x86_64 -arch arm64`), so PGXS compiled and linked pgvector for both slices while the staged `postgres` bundle loader is thinned to the target arch; `prepare-desktop` now pins the pgvector CFLAGS to the target arch and thins Mach-O files with their Mach-O name (`lipo -thin x86_64`, not `x64`). `pg_command_for(Linux, …)` resolves the Linux lib directory instead of the host one, the keyring error test follows the OS-aware guidance, and the Rust cache is pointed at the three cargo workspaces (`src-tauri`, `packages/wasm-core`, `packages/wasm-core-node`).
 - **The macOS x64 payload no longer fails at model cache population.** `onnxruntime-node` 1.30.0 publishes no `darwin/x64` binding, so the x64 runner could not load `@huggingface/transformers`; for targets with `localRag: false` `prepare-desktop` now skips the pipeline and stages only an explicit `runtime/models/MANIFEST.json` (`localRag: false`, empty `models`/`files`, the two x64 limitations), keeping the shared `runtime/models` resource mapping and the verify-bundle check valid. Local-RAG targets keep the pinned q8 model cache.

@@ -228,8 +228,8 @@ try {
     for (const [name, block] of [['tauri-build-windows', build], ['tauri-smoke-windows', smoke]]) {
       assert.match(block, /^ {4}runs-on: windows-latest\s*$/m, `${name} must run on windows-latest`);
       assert.ok(
-        block.includes("if: needs.changes.outputs.tauri == 'true'"),
-        `${name} must be path-filtered by changes.tauri`,
+        block.includes("if: needs.changes.outputs.tauri_windows == 'true'"),
+        `${name} must be path-filtered by changes.tauri_windows`,
       );
     }
 

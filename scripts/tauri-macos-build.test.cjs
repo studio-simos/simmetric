@@ -339,8 +339,8 @@ try {
         `${name} must run on the arch matrix runner`,
       );
       assert.ok(
-        block.includes("if: needs.changes.outputs.tauri == 'true'"),
-        `${name} must be path-filtered by changes.tauri`,
+        block.includes("if: needs.changes.outputs.tauri_macos == 'true'"),
+        `${name} must be path-filtered by changes.tauri_macos`,
       );
       assert.match(block, /arch: arm64\n\s+runner: macos-latest/, `${name} must map arm64 to macos-latest`);
       assert.match(

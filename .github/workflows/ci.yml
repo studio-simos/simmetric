@@ -36,19 +36,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Path-scoped jobs: the desktop bundle (tauri-build + its two smoke jobs) and
-  # the browser E2E suite are the costliest jobs and only make sense when the
+  # Path-scoped jobs: the desktop bundles per platform (tauri-build +
+  # tauri-build-windows + tauri-build-macos and their smoke jobs) and the
+  # browser E2E suite are the costliest jobs and only make sense when the
   # push touches their surface. The filter is FAIL-CLOSED: if a git invocation
-  # throws, scripts/ci-changes.cjs still writes tauri=true and e2e=true, so an
-  # infrastructure error runs both suites instead of silently skipping them.
-  # An unknown base or a manual dispatch likewise runs everything, so the
-  # gates are scoped, not weakened. This contract is pinned by
-  # scripts/ci-workflow-check.cjs and scripts/ci-changes-filter.test.cjs.
+  # throws, scripts/ci-changes.cjs still writes tauri_linux=true,
+  # tauri_windows=true, tauri_macos=true and e2e=true, so an infrastructure
+  # error runs the suites instead of silently skipping them. An unknown base
+  # or a manual dispatch likewise runs everything, so the gates are scoped,
+  # not weakened. A shared desktop input widens every platform; only a
+  # platform-only config/smoke file narrows to one platform. This contract is
+  # pinned by scripts/ci-workflow-check.cjs and scripts/ci-changes-filter.test.cjs.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      tauri: ${{ steps.filter.outputs.tauri }}
+      tauri_linux: ${{ steps.filter.outputs.tauri_linux }}
+      tauri_windows: ${{ steps.filter.outputs.tauri_windows }}
+      tauri_macos: ${{ steps.filter.outputs.tauri_macos }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -60,8 +65,8 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
-        # Fail-closed (DEBT-03): a git error inside the helper forces both
-        # outputs true, so the path-scoped jobs run rather than skip.
+        # Fail-closed (DEBT-03): a git error inside the helper forces every
+        # output true, so the path-scoped jobs run rather than skip.
         run: node scripts/ci-changes.cjs >> "$GITHUB_OUTPUT"
 
   lint-and-typecheck:
@@ -1301,7 +1306,7 @@ jobs:
   tauri-build:
     runs-on: ubuntu-22.04
     needs: [lint-and-typecheck, changes]
-    if: needs.changes.outputs.tauri == 'true'
+    if: needs.changes.outputs.tauri_linux == 'true'
     # The gate step is bounded (300s watchdog + recorded-verdict check); this
     # job cap stays as a backstop against the 6-hour default (the 2026-12-11
     # run sat 80 min in the artifact gate).
@@ -1540,7 +1545,7 @@ jobs:
   tauri-build-windows:
     runs-on: windows-latest
     needs: [lint-and-typecheck, changes]
-    if: needs.changes.outputs.tauri == 'true'
+    if: needs.changes.outputs.tauri_windows == 'true'
     timeout-minutes: 120
     env:
       # Rehome Rust source paths: the bundle gate refuses D:/a or D:\a build
@@ -1624,10 +1629,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     # `changes` is listed in needs because a job's `needs` context only holds
-    # its DIRECT dependencies; without it `needs.changes.outputs.tauri` would
-    # be empty and the guard would always skip the job.
+    # its DIRECT dependencies; without it `needs.changes.outputs.tauri_windows`
+    # would be empty and the guard would always skip the job.
     needs: [changes, tauri-build-windows]
-    if: needs.changes.outputs.tauri == 'true'
+    if: needs.changes.outputs.tauri_windows == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
@@ -1659,7 +1664,7 @@ jobs:
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     needs: [lint-and-typecheck, changes]
-    if: needs.changes.outputs.tauri == 'true'
+    if: needs.changes.outputs.tauri_macos == 'true'
     timeout-minutes: 120
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
@@ -1775,10 +1780,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     # `changes` is listed in needs because a job's `needs` context only holds
-    # its DIRECT dependencies; without it `needs.changes.outputs.tauri` would
-    # be empty and the guard would always skip the job.
+    # its DIRECT dependencies; without it `needs.changes.outputs.tauri_macos`
+    # would be empty and the guard would always skip the job.
     needs: [changes, tauri-build-macos]
-    if: needs.changes.outputs.tauri == 'true'
+    if: needs.changes.outputs.tauri_macos == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
