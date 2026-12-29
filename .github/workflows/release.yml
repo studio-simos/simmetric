@@ -341,6 +341,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       - run: pnpm --filter @simmetric-chat/shared build
@@ -497,6 +502,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       - run: pnpm --filter @simmetric-chat/shared build
@@ -638,6 +648,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       - run: pnpm --filter @simmetric-chat/shared build

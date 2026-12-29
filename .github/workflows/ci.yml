@@ -97,6 +97,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       # Phase 243 Task 3: every scripts/*.test.cjs self-test runs in CI, not
@@ -248,6 +253,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       # WASM RRF plan Task 4: the server imports services/rrfNative at module
@@ -629,6 +639,11 @@ jobs:
       - name: Set up Rust toolchain (native RRF addon)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Build native RRF addon
         run: pnpm --filter @simmetric-chat/wasm-core-node build
       - name: Server integration suites (real PostgreSQL)
@@ -751,6 +766,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       - name: Build WASM core (pkg present under NETWORK_EGRESS_BLOCKED=1)
@@ -897,6 +917,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       # Phase 243 D-07 / UI-SPEC C-4: the executable origins sweep. No spec may
@@ -1243,6 +1268,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       # WASM RRF plan Task 4: the same Rust toolchain also builds the native RRF
@@ -1314,6 +1344,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       - run: pnpm --filter @simmetric-chat/shared build
@@ -1528,6 +1563,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       - run: pnpm --filter @simmetric-chat/shared build
@@ -1641,6 +1681,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            packages/wasm-core -> target
+            packages/wasm-core-node -> target
       - name: Install wasm-pack (pinned 0.15.1)
         run: cargo install wasm-pack --version 0.15.1 --locked
       - run: pnpm --filter @simmetric-chat/shared build
