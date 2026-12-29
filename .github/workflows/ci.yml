@@ -1717,7 +1717,10 @@ jobs:
         run: rm -rf src-tauri/target/release/bundle
       - name: Build the macOS app and dmg
         shell: bash
-        run: pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles dmg,app
+        # build-macos-dmg.sh wraps `pnpm tauri build --bundles dmg,app` and
+        # retries the transient create-dmg `hdiutil detach: timeout for
+        # DiskArbitration expired` flake (the .app is already built by then).
+        run: bash scripts/tauri/build-macos-dmg.sh
       - name: Label the unsigned CI build and gate the bundle
         shell: bash
         # CI builds are unsigned (no Apple secrets in ci.yml); the label sits

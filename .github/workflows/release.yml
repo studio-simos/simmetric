@@ -723,11 +723,11 @@ jobs:
               --identity "$APPLE_SIGNING_IDENTITY" \
               --entitlements src-tauri/Entitlements.plist \
               --runtime src-tauri/runtime
-            pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles dmg,app
+            bash scripts/tauri/build-macos-dmg.sh
           else
             echo "signing=unsigned" >> "$GITHUB_OUTPUT"
             echo "MACOS_SIGNING=unsigned"
-            pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles dmg,app
+            bash scripts/tauri/build-macos-dmg.sh
           fi
       - name: Assert the app and dmg carry the release version, then gate the bundle
         shell: bash

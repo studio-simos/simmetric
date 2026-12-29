@@ -376,10 +376,27 @@ try {
       build.includes('cargo test --manifest-path src-tauri/Cargo.toml'),
       'tauri-build-macos must run cargo test natively',
     );
+    const dmgScript = fs.readFileSync(
+      path.join(REPO_ROOT, 'scripts', 'tauri', 'build-macos-dmg.sh'),
+      'utf8',
+    );
+    assert.ok(
+      build.includes('bash scripts/tauri/build-macos-dmg.sh'),
+      'tauri-build-macos must build dmg and app through build-macos-dmg.sh',
+    );
     assert.match(
-      build,
+      dmgScript,
       /pnpm tauri build[\s\S]*?--bundles dmg,app/,
-      'tauri-build-macos must build dmg and app bundles',
+      'build-macos-dmg.sh must run pnpm tauri build --bundles dmg,app',
+    );
+    assert.match(
+      dmgScript,
+      /hdiutil: detach: timeout\|drive not detached/,
+      'build-macos-dmg.sh must retry only the transient hdiutil detach timeout',
+    );
+    assert.ok(
+      dmgScript.includes('PIPESTATUS') && dmgScript.includes('grep -qE'),
+      'build-macos-dmg.sh must keep the pnpm exit status and guard the retry',
     );
     assert.ok(
       build.includes('node scripts/tauri/verify-bundle.cjs --platform macos --arch ${{ matrix.arch }}'),
@@ -445,6 +462,10 @@ try {
       'utf8',
     );
     const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const dmgScript = fs.readFileSync(
+      path.join(REPO_ROOT, 'scripts', 'tauri', 'build-macos-dmg.sh'),
+      'utf8',
+    );
     const mac = jobBlock(release, 'tauri-bundles-macos');
     assert.ok(mac, 'release.yml must define the tauri-bundles-macos job');
     assertFiniteJobTimeout(mac, 'tauri-bundles-macos');
@@ -476,10 +497,14 @@ try {
       mac.includes('node scripts/tauri/prepare-desktop.cjs --target macos-${{ matrix.arch }}'),
       'tauri-bundles-macos must stage the macOS payload per arch',
     );
+    assert.ok(
+      mac.includes('bash scripts/tauri/build-macos-dmg.sh'),
+      'tauri-bundles-macos must build dmg and app through build-macos-dmg.sh',
+    );
     assert.match(
-      mac,
+      dmgScript,
       /pnpm tauri build[\s\S]*?--bundles dmg,app/,
-      'tauri-bundles-macos must build dmg and app bundles',
+      'build-macos-dmg.sh must run pnpm tauri build --bundles dmg,app',
     );
 
     const secretNames = [
@@ -528,9 +553,9 @@ try {
     assert.match(mac, /signing=unsigned/, 'conditional signing state must record unsigned');
 
     const signIdx = mac.indexOf('node scripts/tauri/sign-macos-resources.cjs');
-    const buildIdx = mac.indexOf('pnpm tauri build');
+    const buildIdx = mac.indexOf('scripts/tauri/build-macos-dmg.sh');
     assert.ok(signIdx !== -1, 'tauri-bundles-macos must invoke sign-macos-resources.cjs');
-    assert.ok(signIdx < buildIdx, 'sign-macos-resources.cjs must run BEFORE pnpm tauri build');
+    assert.ok(signIdx < buildIdx, 'sign-macos-resources.cjs must run BEFORE build-macos-dmg.sh');
     assert.match(
       mac,
       /sign-macos-resources\.cjs[\s\S]*?--entitlements src-tauri\/Entitlements\.plist[\s\S]*?--runtime src-tauri\/runtime/,
