@@ -56,11 +56,14 @@ function makeScript(stubBuilder, extraOptions = {}) {
 // `git diff --name-only` command (PR and explicit-range paths), records the
 // command for range assertions, or throws when the fixture is null to simulate
 // a git failure (fail-loud contract, T-173-02).
-function stubFromMap(changelogFixture, diffFixture, capture) {
+function stubFromMap(changelogFixture, diffFixture, capture, pkg = null) {
   return (orig) => ({
     readFileSync: (file, enc) => {
       if (file.endsWith('CHANGELOG.md')) {
         return changelogFixture
+      }
+      if (pkg !== null && file.endsWith('/package.json')) {
+        return JSON.stringify({ version: pkg.headVersion })
       }
       return orig.readFileSync(file, enc)
     },
@@ -73,6 +76,14 @@ function stubFromMap(changelogFixture, diffFixture, capture) {
           throw err
         }
         return diffFixture
+      }
+      if (cmd.startsWith('git merge-base ')) {
+        if (pkg === null || !pkg.mergeBase) throw new Error('merge-base unavailable in fixture')
+        return pkg.mergeBase + '\n'
+      }
+      if (cmd.startsWith('git show ') && cmd.endsWith(':package.json')) {
+        if (pkg === null || pkg.baseVersion === null) throw new Error('base package.json unavailable')
+        return JSON.stringify({ version: pkg.baseVersion })
       }
       return orig.execSync(cmd, opt)
     },
@@ -90,7 +101,8 @@ function scenario(
   expectedExit,
   extraOptions = {},
   env = {},
-  assertCapture = null
+  assertCapture = null,
+  pkg = null
 ) {
   return async () => {
     const tracked = ['GITHUB_BASE_REF', 'CHANGELOG_BASE_SHA', 'CHANGELOG_HEAD_SHA', 'CHANGELOG_LANGUAGE_ONLY']
@@ -111,7 +123,7 @@ function scenario(
     try {
       const capture = { commands: [] }
       const { mainCode, exitCode } = makeScript(
-        stubFromMap(changelogFixture, diffFixture, capture),
+        stubFromMap(changelogFixture, diffFixture, capture, pkg),
         extraOptions
       )
       const code = mainCode !== null ? mainCode : exitCode
@@ -323,6 +335,37 @@ const FIXTURE = {
     '### Added',
     '',
   ].join('\n'),
+  // Release-bump state (version:bump renamed [Unreleased] into [v1.5.0]):
+  // [Unreleased] is empty by KaC convention, the newest released section
+  // carries the bullets for the range.
+  releaseBumpEmptyUnreleased: [
+    '## [Unreleased]',
+    '',
+    '## [v1.5.0] — 2026-12-29',
+    '',
+    '### Added',
+    '- shipped thing',
+    '',
+    '## [v1.4.0] — 2026-08-27',
+    '',
+    '### Added',
+    '- older thing',
+    '',
+  ].join('\n'),
+  // Same shape but the newest released section is empty too → still exit 1.
+  releaseBumpEmptyBoth: [
+    '## [Unreleased]',
+    '',
+    '## [v1.5.0] — 2026-12-29',
+    '',
+    '### Added',
+    '',
+    '## [v1.4.0] — 2026-08-27',
+    '',
+    '### Added',
+    '- older thing',
+    '',
+  ].join('\n'),
 }
 
 const DIFF = {
@@ -337,6 +380,11 @@ const DIFF = {
   prismaMigration: 'packages/server/prisma/migrations/20261213_add_x/migration.sql\n',
   rootPrisma: 'prisma/schema.prisma\n',
   tauriRust: 'src-tauri/src/lib.rs\n',
+  // The files `pnpm version:bump` touches: manifests + Tauri config + template
+  // + CHANGELOG — the release commit itself is a source-touching range under
+  // D-11 (`src-tauri/**`).
+  releaseBump:
+    'CHANGELOG.md\npackage.json\npackages/server/package.json\nsrc-tauri/Cargo.toml\nsrc-tauri/tauri.conf.json\ntemplates/compose/simmetric-chat.yaml\n',
   dockerfile: 'docker/Dockerfile.server\n',
   workflow: '.github/workflows/ci.yml\n',
   // D-11: a multi-commit push where the head commit is docs-only but an
@@ -578,6 +626,62 @@ const tests = [
       1,
       {},
       { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA }
+    ),
+  ],
+  [
+    '35. release-bump range: [Unreleased] empty + newest released vX.Y.Z == package.json bumped in range → exit 0',
+    scenario(
+      'release-bump-explicit-range',
+      FIXTURE.releaseBumpEmptyUnreleased,
+      DIFF.releaseBump,
+      null,
+      0,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA },
+      null,
+      { headVersion: '1.5.0', baseVersion: '1.4.0' }
+    ),
+  ],
+  [
+    '36. release-bump range via origin/main fallback (merge-base version differs) → exit 0',
+    scenario(
+      'release-bump-fallback-range',
+      FIXTURE.releaseBumpEmptyUnreleased,
+      DIFF.releaseBump,
+      null,
+      0,
+      {},
+      {},
+      expectCommand('git diff --name-only origin/main...HEAD'),
+      { headVersion: '1.5.0', baseVersion: '1.4.0', mergeBase: 'abcdef1234567890' }
+    ),
+  ],
+  [
+    '37. not a release-bump range: base and head package.json versions equal → exit 1',
+    scenario(
+      'release-bump-not-bumped',
+      FIXTURE.releaseBumpEmptyUnreleased,
+      DIFF.releaseBump,
+      null,
+      1,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA },
+      null,
+      { headVersion: '1.5.0', baseVersion: '1.5.0' }
+    ),
+  ],
+  [
+    '38. release-bump range with newest released section empty → exit 1 (release completeness still enforced)',
+    scenario(
+      'release-bump-empty-release',
+      FIXTURE.releaseBumpEmptyBoth,
+      DIFF.releaseBump,
+      null,
+      1,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA },
+      null,
+      { headVersion: '1.5.0', baseVersion: '1.4.0' }
     ),
   ],
 ]

@@ -473,12 +473,22 @@ const catalogRule = (renovate.packageRules || []).find(
 assert.ok(catalogRule, 'renovate.json is missing the pnpm.catalog.* rangeStrategy: replace rule');
 pass('h', 'renovate.json lists oxlint, drops ESLint names and keeps the pnpm.catalog replace rule');
 
-// (i) English changelog entry under [Unreleased].
+// (i) English changelog entry under [Unreleased] (or the newest released
+// section after `pnpm version:bump` renames it).
 const changelog = read('CHANGELOG.md');
-const unreleased = changelog.match(/## \[Unreleased\]([\s\S]*?)\n## /);
-assert.ok(unreleased, 'CHANGELOG.md has no terminated [Unreleased] section');
-assert.ok(/oxlint/i.test(unreleased[1]), 'CHANGELOG.md [Unreleased] does not mention oxlint');
-assert.ok(/catalog/i.test(unreleased[1]), 'CHANGELOG.md [Unreleased] does not mention catalog');
-pass('i', 'CHANGELOG.md [Unreleased] records the oxlint and catalog changes');
+const unreleasedStart = changelog.indexOf('## [Unreleased]');
+assert.ok(unreleasedStart !== -1, 'CHANGELOG.md has no [Unreleased] section');
+const afterUnreleased = changelog.slice(unreleasedStart + '## [Unreleased]'.length);
+const firstReleaseIdx = afterUnreleased.search(/^## \[/m);
+assert.ok(firstReleaseIdx !== -1, 'CHANGELOG.md has no released section');
+const unreleasedBody = afterUnreleased.slice(0, firstReleaseIdx);
+const releasedRest = afterUnreleased.slice(firstReleaseIdx);
+const secondHeaderIdx = releasedRest.slice(3).search(/^## \[/m);
+const newestReleasedBody =
+  secondHeaderIdx === -1 ? releasedRest : releasedRest.slice(0, secondHeaderIdx + 3);
+const entryText = unreleasedBody + '\n' + newestReleasedBody;
+assert.ok(/oxlint/i.test(entryText), 'CHANGELOG.md [Unreleased]/newest release does not mention oxlint');
+assert.ok(/catalog/i.test(entryText), 'CHANGELOG.md [Unreleased]/newest release does not mention catalog');
+pass('i', 'CHANGELOG.md [Unreleased]/newest release records the oxlint and catalog changes');
 
 console.log(`\noxlint-migration self-test: ${passed} passed, 0 failed`);

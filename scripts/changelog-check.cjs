@@ -355,6 +355,79 @@ function isSourceFile(file) {
 }
 
 /**
+ * Parse a package.json string and return its `version` field, or null.
+ * @param {string} content
+ * @returns {string|null}
+ */
+function readPackageVersion(content) {
+  try {
+    const parsed = JSON.parse(content)
+    return typeof parsed.version === 'string' ? parsed.version : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Resolve the base commit of the same range getChangedFiles() diffs:
+ * the explicit CHANGELOG_BASE_SHA when set (non-empty, non-zero), otherwise
+ * the merge-base of origin/main and the head ref. Returns null when the base
+ * cannot be resolved (no git, no origin/main, invalid SHA).
+ * @returns {string|null}
+ */
+function getRangeBase() {
+  const baseRaw = (process.env.CHANGELOG_BASE_SHA || '').trim()
+  const headRaw = (process.env.CHANGELOG_HEAD_SHA || '').trim()
+  const head = headRaw.length > 0 ? headRaw : 'HEAD'
+  if (head !== 'HEAD' && !SHA_RE.test(head)) return null
+  if (baseRaw.length > 0 && !ZERO_SHA_RE.test(baseRaw)) {
+    if (!SHA_RE.test(baseRaw)) return null
+    return baseRaw
+  }
+  try {
+    const out = execSync('git merge-base origin/main ' + head, { encoding: 'utf8' }).trim()
+    return SHA_RE.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Release-bump range predicate (#release-bump): `pnpm version:bump` renames
+ * `## [Unreleased]` into `## [vX.Y.Z] — date` and bumps the root package.json
+ * to the same version, leaving `[Unreleased]` empty by Keep-a-Changelog
+ * convention. The bump commit touches the Tauri manifests (covered by the
+ * D-11 source-touch set), so without this exemption the release commit itself
+ * fails the `[Unreleased]` rule on its own push range.
+ *
+ * A range is a release-bump range when the head root package.json version
+ * equals the newest released section's version AND the base commit's
+ * package.json version differs (the bump happened inside this range). After
+ * the release commit is pushed, the next push has base version === head
+ * version, so the normal `[Unreleased]` rule applies again. The newest
+ * released section's non-empty check still runs — the release section is the
+ * changelog entry for this range.
+ * @param {string} headPkgVersion version from the working tree's package.json
+ * @param {{header: string}|null} newestRelease
+ * @returns {boolean}
+ */
+function isReleaseBumpRange(headPkgVersion, newestRelease) {
+  if (!headPkgVersion || newestRelease === null) return false
+  const match = newestRelease.header.match(/^## \[v(\d+\.\d+(?:\.\d+)?)(?:[^\]]*)\]/)
+  if (!match) return false
+  if (match[1] !== headPkgVersion) return false
+  const base = getRangeBase()
+  if (!base || !SHA_RE.test(base)) return false
+  try {
+    const basePkg = execSync('git show ' + base + ':package.json', { encoding: 'utf8' })
+    const baseVersion = readPackageVersion(basePkg)
+    return baseVersion !== null && baseVersion !== headPkgVersion
+  } catch {
+    return false
+  }
+}
+
+/**
  * Validate the CHANGELOG format (CL-02 / D-03):
  *   (1) the literal `## [Unreleased]` header exists;
  *   (2) every other `## [` header matches `RELEASED_HEADER_RE`;
@@ -517,13 +590,6 @@ function main(options = {}) {
   }
 
   const bullets = countUnreleasedBullets(changelog)
-  if (bullets === 0) {
-    console.error(
-      '✗ [Unreleased] has no entries but this range touches source files'
-    )
-    console.error('  Add a bullet under ## [Unreleased] in CHANGELOG.md (e.g. under ### Added)')
-    return 1
-  }
 
   // D-11 release completeness: the NEWEST released section must carry at
   // least one bullet when the range touches sources. Historical empty sections
@@ -537,6 +603,37 @@ function main(options = {}) {
     console.error(
       '  Add at least one bullet to the newest released section in CHANGELOG.md'
     )
+    return 1
+  }
+
+  if (bullets === 0) {
+    // Release-bump exemption: version:bump renames [Unreleased] into the
+    // newest released section and bumps package.json to the same version in
+    // this same range. The release section is the changelog entry for it.
+    let headPkgVersion = null
+    try {
+      headPkgVersion = readPackageVersion(
+        fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')
+      )
+    } catch {
+      headPkgVersion = null
+    }
+    if (isReleaseBumpRange(headPkgVersion, newestRelease)) {
+      console.log(
+        '✓ release-bump range: [Unreleased] is empty by convention — newest released section ' +
+          newestRelease.header +
+          ' carries ' +
+          newestRelease.bullets +
+          ' entries (package.json ' +
+          headPkgVersion +
+          ' bumped in this range) — changelog discipline satisfied'
+      )
+      return 0
+    }
+    console.error(
+      '✗ [Unreleased] has no entries but this range touches source files'
+    )
+    console.error('  Add a bullet under ## [Unreleased] in CHANGELOG.md (e.g. under ### Added)')
     return 1
   }
 
