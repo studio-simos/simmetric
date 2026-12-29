@@ -1955,6 +1955,65 @@ try {
     pass('macOS extraction, EDB staging/thinning, pgvector build, manifest, prune and guards hold');
   }
 
+  // ── Group 22: models staging on a target without local RAG (macos-x64) ──
+  {
+    // macos-x64 has localRag: false and no onnxruntime-node darwin/x64
+    // binding: resolveModels must not run the transformers pipeline and must
+    // stage only the explicit no-local-RAG manifest.
+    const root = makeFixture();
+    const dest = path.join(root, 'runtime', 'models');
+    fs.mkdirSync(path.join(dest, 'Xenova', 'all-MiniLM-L6-v2'), { recursive: true });
+    fs.writeFileSync(path.join(dest, 'Xenova', 'all-MiniLM-L6-v2', 'config.json'), '{}');
+
+    const manifest = tool.resolveModels(dest, tool.TARGETS['macos-x64']);
+    assert.strictEqual(manifest.localRag, false);
+    assert.deepStrictEqual(manifest.models, []);
+    assert.deepStrictEqual(manifest.files, {});
+    assert.ok(
+      manifest.limitations.includes('local-onnx-embeddings-unavailable'),
+      'macos-x64 models manifest must record the local ONNX limitation',
+    );
+    assert.ok(
+      manifest.limitations.includes('local-lancedb-unavailable'),
+      'macos-x64 models manifest must record the LanceDB limitation',
+    );
+    assert.deepStrictEqual(
+      fs.readdirSync(dest),
+      ['MANIFEST.json'],
+      'macos-x64 must replace any stale cache with the no-local-RAG manifest only',
+    );
+    assert.deepStrictEqual(
+      JSON.parse(fs.readFileSync(path.join(dest, 'MANIFEST.json'), 'utf8')),
+      manifest,
+    );
+
+    // Local-RAG targets keep the manifest-verify path unchanged: an existing
+    // manifest is verified offline and returned.
+    const linuxRoot = makeFixture();
+    const linuxDest = path.join(linuxRoot, 'runtime', 'models');
+    fs.mkdirSync(linuxDest, { recursive: true });
+    const existing = { models: [], files: {} };
+    fs.writeFileSync(path.join(linuxDest, 'MANIFEST.json'), JSON.stringify(existing));
+    assert.deepStrictEqual(tool.resolveModels(linuxDest, tool.TARGETS['linux-x64']), existing);
+    pass('resolveModels on macos-x64 stages only the no-local-RAG manifest and skips the pipeline');
+  }
+
+  {
+    // stageRuntime forwards the resolved target to the models hook.
+    const root = makeFixture();
+    const calls = [];
+    tool.stageRuntime(root, {
+      target: tool.TARGETS['macos-x64'],
+      entries: [{ kind: 'models', to: path.join(root, 'runtime', 'models') }],
+      seed: false,
+      postDeploy: false,
+      models: (to, target) => calls.push({ to, target }),
+    });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].target, tool.TARGETS['macos-x64']);
+    pass('stageRuntime passes the target descriptor to the models hook');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {

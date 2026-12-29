@@ -2080,8 +2080,30 @@ function flattenRevisionDirs(modelDir) {
   return moved;
 }
 
-function resolveModels(dest) {
+/**
+ * Populate `runtime/models` with the pinned HuggingFace cache. A target with
+ * `localRag: false` (macos-x64: onnxruntime-node 1.30.0 and
+ * @lancedb/lancedb 0.42.1 publish no darwin/x64 binaries) cannot load local
+ * models, and on the x64 host the transformers pipeline fails closed on the
+ * missing onnxruntime binding. Such a target stages only an explicit
+ * no-local-RAG `MANIFEST.json`, so the shared `runtime/models` resource
+ * mapping and verify-bundle's models/MANIFEST.json requirement stay valid.
+ */
+function resolveModels(dest, target = targetDescriptor('linux-x64')) {
   const manifestPath = path.join(dest, 'MANIFEST.json');
+  if (target.localRag === false) {
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.mkdirSync(dest, { recursive: true });
+    const manifest = {
+      localRag: false,
+      limitations: ['local-onnx-embeddings-unavailable', 'local-lancedb-unavailable'],
+      models: [],
+      files: {},
+    };
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    console.log(`models cache not staged for ${target.id}: local RAG is unavailable on this target`);
+    return manifest;
+  }
   if (fs.existsSync(manifestPath)) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     verifyModelManifest(dest, manifest);
@@ -2721,7 +2743,7 @@ function stageRuntime(root = SRC_TAURI, options = {}) {
       fs.cpSync(entry.from, entry.to, { recursive: true, force: true, dereference: false });
       console.log(`staged ${rel(entry.to)}`);
     } else if (entry.kind === 'models') {
-      models(entry.to);
+      models(entry.to, target);
     } else {
       throw new Error(`unknown staging kind: ${String(entry.kind)}`);
     }

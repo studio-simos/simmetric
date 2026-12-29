@@ -96,7 +96,9 @@ architecture is built natively (D-01).
 - **x64 limitations.** `onnxruntime-node` and `@lancedb/lancedb` publish no
   `darwin/x64` binaries: on Intel the app boots with pgvector and external
   embedding providers, but local ONNX embeddings/reranker and the LanceDB store
-  are unavailable. Use the arm64 build for the full local RAG experience.
+  are unavailable, and the bundle ships no model cache (only an empty
+  `models/MANIFEST.json` with `localRag: false`). Use the arm64 build for the
+  full local RAG experience.
 - **Evidence.** Dated evidence is in [TAURI_SPIKE.md](TAURI_SPIKE.md); native
   GUI/WKWebView UAT is PENDING until a dated manual UAT on a real Mac records
   it.
@@ -276,7 +278,10 @@ The first boot copies it to the data root's `models` directory once
 `~/Library/Application Support/simmetric-chat/models` on macOS); later boots
 are a no-op. The sidecars run with `HF_ALLOW_REMOTE_MODELS=false` and
 `HF_CACHE_DIR` pointing at that writable copy, so document ingest (including
-LanceDB and the local ONNX providers) works with egress blocked.
+LanceDB and the local ONNX providers) works with egress blocked. The macOS x64
+bundle is the exception: its target has `localRag: false`, so the model cache
+is not staged or shipped and `models/MANIFEST.json` only records the
+no-local-RAG limitation (see "Known limits").
 
 Ollama is not bundled: the desktop detects a local daemon on
 `127.0.0.1:11434`. It is optional for the core workspace.
@@ -350,8 +355,9 @@ with the full runtime retained.
   bundled PostgreSQL 19.0-3 and ONNX binaries target minOS 14.0.
 - **macOS x64 local-RAG limitation**: the x64 build has no local ONNX
   embeddings/reranker and no LanceDB (`onnxruntime-node` and
-  `@lancedb/lancedb` publish no `darwin/x64` binaries); use pgvector with an
-  external embedding provider, or the arm64 build for full local RAG.
+  `@lancedb/lancedb` publish no `darwin/x64` binaries), and it ships no model
+  cache; use pgvector with an external embedding provider, or the arm64 build
+  for full local RAG.
 - **No auto-updater on any platform**: Linux, Windows and macOS updates are
   manual (package manager or replacement), per D-10.
 - **Keyring by OS**: secrets live in the session Secret Service on Linux, the
