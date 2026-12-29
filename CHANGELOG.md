@@ -22,6 +22,9 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Fixed
+- **The macOS desktop bundle builds on both architectures.** EDB's `pg_config` reports universal CFLAGS (`-arch x86_64 -arch arm64`), so PGXS compiled and linked pgvector for both slices while the staged `postgres` bundle loader is thinned to the target arch; `prepare-desktop` now pins the pgvector CFLAGS to the target arch and thins Mach-O files with their Mach-O name (`lipo -thin x86_64`, not `x64`). `pg_command_for(Linux, …)` resolves the Linux lib directory instead of the host one, the keyring error test follows the OS-aware guidance, and the Rust cache is pointed at the three cargo workspaces (`src-tauri`, `packages/wasm-core`, `packages/wasm-core-node`).
+
 ## [v0.41.0] — 2026-12-29
 
 ### Added
