@@ -427,6 +427,92 @@ function copyAppToCleanDir(appSource, workDir) {
   return dest;
 }
 
+/**
+ * Verify the clean-machine copy carries the sidecar runtime and the server
+ * tree, and that the bundled Node executable actually runs — both with the
+ * inherited environment and with the shell's restricted child environment
+ * (only PATH/HOME/TMPDIR, cwd = Resources/server). Reports each check and
+ * returns false on the first failure so a broken copy is pinpointed before
+ * the shell launch.
+ */
+function probeCleanPayload(appDir, tempHome, report) {
+  const nodePath = path.join(appDir, 'Contents', 'MacOS', 'simmetric-node');
+  const shellPath = path.join(appDir, 'Contents', 'MacOS', 'simmetric-chat');
+  const serverDir = path.join(appDir, 'Contents', 'Resources', 'server');
+  const missing = [];
+  for (const [label, file] of [
+    ['MacOS/simmetric-chat', shellPath],
+    ['MacOS/simmetric-node', nodePath],
+    ['Resources/server', serverDir],
+  ]) {
+    if (!fs.existsSync(file)) missing.push(label);
+  }
+  if (missing.length > 0) {
+    report.fail('clean-app-payload', `clean copy is missing: ${missing.join(', ')}`);
+    return false;
+  }
+  const nodeStat = fs.statSync(nodePath);
+  if (nodeStat.size <= 0 || (nodeStat.mode & 0o111) === 0) {
+    report.fail(
+      'clean-app-payload',
+      `simmetric-node is not executable (size ${nodeStat.size}, mode ${(nodeStat.mode & 0o777).toString(8)})`,
+    );
+    return false;
+  }
+  report.pass('clean-app-payload', `simmetric-node ${nodeStat.size} bytes, Resources/server present`);
+
+  const runProbe = (label, args, options) => {
+    let result;
+    try {
+      result = spawnSync(nodePath, args, {
+        encoding: 'utf8',
+        timeout: 30_000,
+        ...options,
+      });
+    } catch (error) {
+      report.fail(label, `probe threw: ${error && error.message ? error.message : String(error)}`);
+      return false;
+    }
+    if (result.error) {
+      report.fail(
+        label,
+        `spawn failed: ${result.error.code || ''} ${result.error.message}`.trim(),
+      );
+      return false;
+    }
+    if (result.status !== 0) {
+      report.fail(
+        label,
+        `exit ${String(result.status)}: ${(result.stderr || result.stdout || '').trim().slice(0, 400)}`,
+      );
+      return false;
+    }
+    return true;
+  };
+
+  if (
+    !runProbe('bundled-node-exec', ['-e', 'process.stdout.write("NODE_OK")'], {
+      env: { ...process.env, HOME: tempHome },
+    })
+  ) {
+    return false;
+  }
+  report.pass('bundled-node-exec', 'bundled node runs from the clean copy');
+
+  const shellEnv = {};
+  for (const key of ['PATH', 'HOME', 'TMPDIR']) {
+    const value = key === 'HOME' ? tempHome : process.env[key];
+    if (value !== undefined) shellEnv[key] = value;
+  }
+  const vapidProbe =
+    'const { generateVAPIDKeys } = require(require.resolve("web-push", { paths: [process.cwd()] })); process.stdout.write(typeof generateVAPIDKeys === "function" ? "VAPID_OK" : "VAPID_BAD")';
+  if (!runProbe('bundled-node-vapid-env', ['-e', vapidProbe], { cwd: serverDir, env: shellEnv })) {
+    return false;
+  }
+  report.pass('bundled-node-vapid-env', 'bundled node resolves web-push with the shell env and cwd');
+  return true;
+}
+
 function readPostmasterPid(pgdata) {
   try {
     const pid = Number(fs.readFileSync(path.join(pgdata, 'postmaster.pid'), 'utf8').split(/\r?\n/)[0]);
@@ -1022,6 +1108,9 @@ async function runSmoke(opts) {
       report.fail('temp-keychain', error && error.message ? error.message : String(error));
       return 1;
     }
+    if (!probeCleanPayload(appDir, tempHome, report)) {
+      return 1;
+    }
 
     shell = await runShellArm({
       appDir,
@@ -1302,6 +1391,13 @@ function selfTest() {
     assert(psql[psql.indexOf('-h') + 1] === '/tmp/sm-a', 'psql must target the Unix socket');
     assert(!psql.includes('127.0.0.1'), 'psql must not target loopback TCP');
     assert(!psql.some((arg) => /PGPASSWORD|password/i.test(arg)), 'psql args must never carry a password');
+  });
+
+  check('clean-payload-probe', () => {
+    const source = fs.readFileSync(__filename, 'utf8');
+    assert(source.includes('function probeCleanPayload'), 'clean payload probe missing');
+    assert(source.includes("'bundled-node-exec'"), 'bundled node exec probe missing');
+    assert(source.includes("'bundled-node-vapid-env'"), 'bundled node shell-env probe missing');
   });
 
   check('temp-keychain', () => {
