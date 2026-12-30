@@ -215,12 +215,24 @@ console.log('PASS (e) a throwing runGit fails closed to every output true');
       `${job} must be gated by changes.${output}`,
     );
   }
-  // The desktop-only CI_SCOPE switch: the helper receives the variable and
-  // every non-desktop job is gated off while it is set.
+  // The desktop-only scope switch: workflow_dispatch `ci_scope` overrides the
+  // CI_SCOPE repository variable for one run; the helper receives the
+  // effective value and every non-desktop job is gated off while it narrows.
   assert.ok(
-    changesBlock.includes('CI_SCOPE: ${{ vars.CI_SCOPE }}'),
-    'changes job must forward the CI_SCOPE repository variable to the helper',
+    changesBlock.includes(
+      'CI_SCOPE: ${{ github.event_name == \'workflow_dispatch\' && inputs.ci_scope || vars.CI_SCOPE }}',
+    ),
+    'changes job must forward the effective scope (dispatch input over variable) to the helper',
   );
+  assert.ok(
+    ci.includes('workflow_dispatch:\n    inputs:\n') &&
+      ci.includes('      ci_scope:') &&
+      ci.includes('        type: choice'),
+    'workflow_dispatch must expose the one-shot ci_scope choice input',
+  );
+  const fullCi =
+    "(github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || " +
+    "(github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))";
   for (const job of [
     'test-unit',
     'test-integration-server',
@@ -235,26 +247,26 @@ console.log('PASS (e) a throwing runGit fails closed to every output true');
     'security',
   ]) {
     assert.ok(
-      jobBlock(job).includes("if: vars.CI_SCOPE == ''"),
-      `${job} must be gated off while CI_SCOPE is set`,
+      jobBlock(job).includes(`if: ${fullCi}`),
+      `${job} must be gated off while a narrowing scope is active`,
     );
   }
   assert.ok(
-    jobBlock('test-e2e').includes("if: vars.CI_SCOPE == '' && needs.changes.outputs.e2e == 'true'"),
-    'test-e2e must combine the CI_SCOPE gate with its e2e output',
+    jobBlock('test-e2e').includes(`if: (${fullCi}) && needs.changes.outputs.e2e == 'true'`),
+    'test-e2e must combine the scope gate with its e2e output',
   );
   assert.ok(
-    jobBlock('cla-check').includes("if: vars.CI_SCOPE == '' && github.event_name == 'pull_request'"),
-    'cla-check must combine the CI_SCOPE gate with its PR-only condition',
+    jobBlock('cla-check').includes(`if: (${fullCi}) && github.event_name == 'pull_request'`),
+    'cla-check must combine the scope gate with its PR-only condition',
   );
   for (const job of ['lint-and-typecheck', 'tauri-build', 'tauri-build-windows', 'tauri-build-macos']) {
     assert.ok(
-      !jobBlock(job).includes('vars.CI_SCOPE'),
-      `${job} must stay ungated by CI_SCOPE (prerequisite or changes-output driven)`,
+      !jobBlock(job).includes('vars.CI_SCOPE') && !jobBlock(job).includes('inputs.ci_scope'),
+      `${job} must stay ungated by the scope switch (prerequisite or changes-output driven)`,
     );
   }
 }
-console.log('PASS (f) ci.yml wires each platform job to its own changes output and CI_SCOPE');
+console.log('PASS (f) ci.yml wires each platform job to its own changes output and scope switch');
 
 // (g) CI_SCOPE overrides the diff with a desktop-only targeted run.
 {
@@ -310,7 +322,20 @@ console.log('PASS (f) ci.yml wires each platform job to its own changes output a
     { tauri_linux: false, tauri_windows: false, tauri_macos: true, e2e: false },
     'an empty CI_SCOPE keeps the normal diff filter',
   );
+  // `all` (the dispatch input default) also keeps the normal diff filter.
+  const calls = [];
+  assert.deepStrictEqual(
+    computeFilter({
+      eventName: 'workflow_dispatch',
+      headSha: 'headsha',
+      scope: 'all',
+      runGit: recorder('packages/frontend/src/main.tsx\n', calls),
+    }),
+    { ...ALL_TAURI, e2e: true },
+    'scope all must run the normal diff filter',
+  );
+  assert.deepStrictEqual(calls, [['ls-tree', '-r', '--name-only', 'headsha']]);
 }
-console.log('PASS (g) CI_SCOPE narrows to the chosen desktop subset and fails closed on typos');
+console.log('PASS (g) the scope switch narrows to the chosen desktop subset and fails closed on typos');
 
 console.log('\nci-changes-filter self-test: OK');

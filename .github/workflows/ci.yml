@@ -20,6 +20,22 @@ on:
   # the only way to run the full gate chain on an existing commit without
   # inventing a change.
   workflow_dispatch:
+    inputs:
+      # One-shot desktop-only scope for this dispatch: it overrides the
+      # CI_SCOPE repository variable for THIS run only. `all` runs the normal
+      # full CI (default); a tauri-* value runs only that desktop set. For
+      # push/PR events the repository variable CI_SCOPE applies instead.
+      ci_scope:
+        description: 'Desktop-only scope for this run (all = full CI)'
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - tauri-macos
+          - tauri-windows
+          - tauri-linux
+          - tauri-all
 
 # Least-privilege default (Phase 137 D-03a): no job needs write.
 # Apply to all jobs unless a job explicitly overrides.
@@ -46,10 +62,11 @@ jobs:
   # or a manual dispatch likewise runs everything, so the gates are scoped,
   # not weakened. A shared desktop input widens every platform; only a
   # platform-only config/smoke file narrows to one platform. An explicit
-  # desktop-only scope (repository variable CI_SCOPE = tauri-macos|tauri-windows|
-  # tauri-linux|tauri-all) overrides the diff: only the chosen desktop
-  # build/smoke jobs run (with `changes` and `lint-and-typecheck` as their
-  # prerequisites) and every other job is gated off, so a limited Actions
+  # desktop-only scope (workflow_dispatch input `ci_scope`, or for push/PR the
+  # repository variable CI_SCOPE = tauri-macos|tauri-windows|tauri-linux|
+  # tauri-all; empty or `all` = full CI) overrides the diff: only the chosen
+  # desktop build/smoke jobs run (with `changes` and `lint-and-typecheck` as
+  # their prerequisites) and every other job is gated off, so a limited Actions
   # budget can verify one platform without paying for the rest. This contract
   # is pinned by scripts/ci-workflow-check.cjs and scripts/ci-changes-filter.test.cjs.
   changes:
@@ -70,12 +87,14 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
-          # Optional desktop-only scope (repository variable CI_SCOPE):
-          # tauri-macos | tauri-windows | tauri-linux | tauri-all runs only the
-          # chosen desktop build/smoke set (plus changes + lint-and-typecheck,
-          # their prerequisites) and skips every other job; unset = full CI.
-          # Remember to delete the variable once the targeted run is green.
-          CI_SCOPE: ${{ vars.CI_SCOPE }}
+          # Desktop-only scope: a workflow_dispatch `ci_scope` input overrides
+          # it for THIS run (one-shot), otherwise the repository variable
+          # CI_SCOPE applies. tauri-macos | tauri-windows | tauri-linux |
+          # tauri-all runs only the chosen desktop build/smoke set (plus
+          # changes + lint-and-typecheck, their prerequisites) and skips every
+          # other job; empty or `all` = full CI. Remember to delete the
+          # variable once a targeted push run is green.
+          CI_SCOPE: ${{ github.event_name == 'workflow_dispatch' && inputs.ci_scope || vars.CI_SCOPE }}
         # Fail-closed (DEBT-03): a git error inside the helper forces every
         # output true, so the path-scoped jobs run rather than skip.
         run: node scripts/ci-changes.cjs >> "$GITHUB_OUTPUT"
@@ -173,7 +192,7 @@ jobs:
   cla-check:
     # PR-only: the CLA is accepted in the pull-request description. A push to
     # main is already-merged work and has no PR body to inspect.
-    if: vars.CI_SCOPE == '' && github.event_name == 'pull_request'
+    if: ((github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))) && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -197,7 +216,7 @@ jobs:
   test-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: lint-and-typecheck
     # Phase 184 (SAAS-03, D-09): the StorageProvider conformance suite's S3
     # arm runs ALWAYS in CI against this MinIO service container (D-02
@@ -618,7 +637,7 @@ jobs:
   test-integration-server:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: lint-and-typecheck
     services:
       postgres:
@@ -687,7 +706,7 @@ jobs:
   test-integration-collector:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: lint-and-typecheck
     services:
       pgvector:
@@ -755,7 +774,7 @@ jobs:
     # is the SECONDARY runtime proof.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: lint-and-typecheck
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -849,7 +868,7 @@ jobs:
   migration-safety-check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: [lint-and-typecheck, test-unit]
     env:
       # Per CONTEXT.md D-08: enforcement is CI-only, not in docker/entrypoint-server.sh
@@ -903,7 +922,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     needs: [test-unit, changes]
-    if: vars.CI_SCOPE == '' && needs.changes.outputs.e2e == 'true'
+    if: ((github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))) && needs.changes.outputs.e2e == 'true'
     services:
       postgres:
         image: pgvector/pgvector:pg19
@@ -1049,7 +1068,7 @@ jobs:
   license-policy-check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: [lint-and-typecheck, test-unit]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1153,7 +1172,7 @@ jobs:
       npm_config_registry: https://registry.npmjs.org
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         # No fetch-depth: the audit reads the lockfile, never git history.
@@ -1178,7 +1197,7 @@ jobs:
   repo-boundary-check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: [lint-and-typecheck]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1227,7 +1246,7 @@ jobs:
   compose-config:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: [lint-and-typecheck]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1266,7 +1285,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     # Both real-database gates are blocking: `test-integration-collector` and
     # `test-integration-server` are green on a pristine database (the latter
     # re-measured 2026-12-05 on PostgreSQL 19: 28/28 reported suites pass,
@@ -1840,7 +1859,7 @@ jobs:
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: vars.CI_SCOPE == ''
+    if: (github.event_name == 'workflow_dispatch' && (inputs.ci_scope == 'all' || inputs.ci_scope == '')) || (github.event_name != 'workflow_dispatch' && (vars.CI_SCOPE == '' || vars.CI_SCOPE == 'all'))
     needs: lint-and-typecheck
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

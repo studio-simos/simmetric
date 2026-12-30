@@ -28,12 +28,14 @@
  * Only an edit confined to one platform's own configuration or smoke harness
  * narrows the filter to that platform.
  *
- * An optional `scope` (CI_SCOPE repository variable) overrides the diff with
+ * An optional `scope` (the workflow_dispatch `ci_scope` input or, for
+ * push/PR events, the CI_SCOPE repository variable) overrides the diff with
  * a desktop-only targeted run: `tauri-macos`, `tauri-windows`, `tauri-linux`
  * or `tauri-all` switch on only that subset and e2e stays off; the workflow
- * skips every non-desktop job while CI_SCOPE is non-empty. Any other
- * non-empty value is a typo and fails closed to all three desktop platforms
- * (never zero) — the same widen-never-narrow rule as the git failure path.
+ * skips every non-desktop job while a narrowing scope is active. Empty or
+ * `all` keeps the normal diff filter. Any other non-empty value is a typo and
+ * fails closed to all three desktop platforms (never zero) — the same
+ * widen-never-narrow rule as the git failure path.
  *
  * The decision is a pure function (`computeFilter`) so the fail-closed
  * behavior is pinned by `scripts/ci-changes-filter.test.cjs` with a throwing
@@ -114,7 +116,7 @@ function scopedFilter(scope) {
  */
 function computeFilter({ eventName, beforeSha, prBaseSha, headSha, runGit, scope = '' }) {
   const trimmedScope = String(scope || '').trim();
-  if (trimmedScope) {
+  if (trimmedScope && trimmedScope !== 'all') {
     // Explicit desktop-only scope: the chosen subset is the whole run; the
     // diff (and git) is not consulted.
     return scopedFilter(trimmedScope);
