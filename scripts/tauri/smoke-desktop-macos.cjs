@@ -872,18 +872,30 @@ async function runShellArm({
 
 /* ───────────────────────────── arm (b): runtime ─────────────────────── */
 
-/** A short socket directory: macOS `sun_path` is 104 bytes (103 max path). */
+/**
+ * Tauri's macOS `resource_dir()` rejects any executable path that contains a
+ * symlink (the starting-binary hardening), so the clean copy must live under
+ * the canonical temp path. On macOS `os.tmpdir()` is `/var/folders/...` and
+ * `/var` is a symlink to `private/var`: the shell would then fail to resolve
+ * `Contents/Resources` and fall back to `Contents/MacOS`. Resolve the real
+ * path before creating the directory.
+ */
+function realTempDir() {
+  return fs.realpathSync(os.tmpdir());
+}
+
+/** A short canonical socket directory: macOS `sun_path` is 104 bytes (103 max). */
 function makeShortSocketDir() {
-  return fs.mkdtempSync(path.join('/tmp', 'sm-'));
+  return fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'sm-'));
 }
 
 /**
- * A short temp HOME under `/tmp`: on macOS `os.tmpdir()` is
- * `/var/folders/<2>/<32>/T/`, and the app's `pgdata/sock/.s.PGSQL.<port>` would
- * exceed the 104-byte `sun_path` limit.
+ * A short temp HOME under the canonical `/tmp` (`/private/tmp`, no symlink):
+ * on macOS `os.tmpdir()` is `/var/folders/<2>/<32>/T/`, and the app's
+ * `pgdata/sock/.s.PGSQL.<port>` would exceed the 104-byte `sun_path` limit.
  */
 function makeShortTempHome() {
-  return fs.mkdtempSync(path.join('/tmp', 'sm-home-'));
+  return fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'sm-home-'));
 }
 
 async function runRuntimeArm({ resourceRoot, workDir, report }) {
@@ -1051,7 +1063,7 @@ async function runRuntimeArm({ resourceRoot, workDir, report }) {
 
 async function runSmoke(opts) {
   const report = createReporter();
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-smoke-mac-'));
+  const workDir = fs.mkdtempSync(path.join(realTempDir(), 'simmetric-smoke-mac-'));
   const appLogPath = path.join(workDir, 'app.log');
   let tempHome = null;
   let shell = null;
@@ -1100,6 +1112,13 @@ async function runSmoke(opts) {
     }
 
     const appDir = copyAppToCleanDir(appSource, workDir);
+    if (fs.realpathSync(workDir) !== workDir) {
+      report.fail(
+        'clean-app-copy',
+        `${workDir} resolves through a symlink to ${fs.realpathSync(workDir)}; Tauri's macOS resource_dir rejects symlinked paths`,
+      );
+      return 1;
+    }
     report.pass('clean-app-copy', appDir);
 
     tempHome = makeShortTempHome();
@@ -1401,6 +1420,7 @@ function selfTest() {
     assert(source.includes('function probeCleanPayload'), 'clean payload probe missing');
     assert(source.includes("'bundled-node-exec'"), 'bundled node exec probe missing');
     assert(source.includes("'bundled-node-vapid-env'"), 'bundled node shell-env probe missing');
+    assert(source.includes('function realTempDir'), 'canonical temp dir helper missing');
   });
 
   check('temp-keychain', () => {
