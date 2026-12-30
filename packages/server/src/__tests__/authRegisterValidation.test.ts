@@ -37,6 +37,9 @@ jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
   getSetting: jest.fn(async () => ({ value: "false" })),
+  // Phase 288 (REG-01, D-01): this suite exercises an open policy; the seam
+  // is the resolver, so it resolves true regardless of the env tier.
+  resolveSelfRegistrationOpen: jest.fn(async () => true),
   isSelfRegistrationEnabled: jest.fn(async () => false),
   getOrgUserCeiling: jest.fn(async () => null),
   isResetViaEmailEnabled: jest.fn(async () => false),
@@ -87,8 +90,9 @@ describe("POST /api/auth/register — validation contract (SEC-06 / S-251-15)", 
 
   beforeEach(() => {
     jest.clearAllMocks();
-    // The route treats the raw env tier as authoritative when present; pin the
-    // open policy so a malformed body reaches register() and its validation.
+    // Phase 288 (REG-01, D-01): the policy comes from the mocked resolver
+    // (resolves true). The env value stays pinned for isolation and keeps
+    // the save/restore hygiene meaningful.
     process.env.ALLOW_REGISTRATION = "true";
   });
 

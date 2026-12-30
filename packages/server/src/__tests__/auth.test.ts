@@ -55,6 +55,10 @@ jest.mock("../services/systemConfigService", () => ({
   // (getSetting("ALLOW_REGISTRATION")) for env-absent installs — the tests set
   // the desired policy per-test (see the closed-registration describe).
   getSetting: jest.fn(async () => ({ value: "false" })),
+  // Phase 288 (REG-01, D-01): the routes consume the single resolver — default
+  // closed here so the closed-registration describes no longer toggle getEnv;
+  // the seat self-arm overrides this per-test.
+  resolveSelfRegistrationOpen: jest.fn(async () => false),
   isSelfRegistrationEnabled: jest.fn(async () => false),
   // Phase 206 D-14 / 208 D-11: the ORG_USER_CEILING policy read at registration
   // (admin creation bypasses the ceiling per 206 D-12 — null here = unset).
@@ -841,15 +845,12 @@ describe("POST /api/auth/logout — honest revocation report (I61)", () => {
 // ─── TEC-03b: register-with-admin revocation (OQ2, Task 3) ──────
 
 describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b)", () => {
-  const closedEnv = { ...jest.requireMock("../config/env").getEnv(), ALLOW_REGISTRATION: false };
-
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetRedis.mockReturnValue(null);
   });
 
   it("returns 401 'Token revoked' for a revoked admin token before any user lookup", async () => {
-    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
     mockGetRedis.mockReturnValue({ get: jest.fn().mockResolvedValue("1"), set: jest.fn() });
     const token = jwt.sign({ userId: "admin-001", jti: "revoked-admin-jti" }, "test-jwt-secret-for-unit-tests-32ch");
 
@@ -864,7 +865,6 @@ describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b
   });
 
   it("refuses to mint users while the admin still owes a password rotation (403)", async () => {
-    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
     mockGetRedis.mockReturnValue(null);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue({
       ...adminUser,
@@ -883,7 +883,6 @@ describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b
   });
 
   it("refuses to mint users from a DISABLED admin token (401, fail closed)", async () => {
-    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
     mockGetRedis.mockReturnValue(null);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue({
       ...adminUser,
@@ -902,7 +901,6 @@ describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b
   });
 
   it("lets a no-jti admin token pass the revocation gate and complete registration (201)", async () => {
-    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
     mockGetRedis.mockReturnValue(null);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
     (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
@@ -955,15 +953,16 @@ describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b
 // quick 261001-wgv — register()'s LICENSE seat arm (checkUserSeatLimit):
 // the denial must surface as 402 with the frozen requireFeatureLimit body
 // vocabulary, on the registration routes, and must prevent user creation.
-// The registration POLICY in this file resolves via isSelfRegistrationEnabled
-// (mocked false in the factory): the self arm is reached by a per-test Once
-// override; the trusted (admin) arm via the no-jti test's closedEnv recipe.
+// Phase 288 (D-01): the registration POLICY in this file resolves via
+// resolveSelfRegistrationOpen (mocked false in the factory): the self arm is
+// reached by a per-test Once override; the trusted (admin) arm keeps the
+// factory's closed default.
 describe("quick 261001-wgv — max_users license seat limit (register arms)", () => {
   const licenseMock = jest.requireMock("../services/licenseService") as {
     checkUserSeatLimit: jest.Mock;
   };
   const sysConfigMock = jest.requireMock("../services/systemConfigService") as {
-    isSelfRegistrationEnabled: jest.Mock;
+    resolveSelfRegistrationOpen: jest.Mock;
   };
 
   const denySeat = () =>
@@ -985,7 +984,7 @@ describe("quick 261001-wgv — max_users license seat limit (register arms)", ()
 
   it("POST /auth/register (self arm) → 402 seat body, no user created", async () => {
     licenseMock.checkUserSeatLimit.mockResolvedValueOnce(denySeat());
-    sysConfigMock.isSelfRegistrationEnabled.mockResolvedValueOnce(true);
+    sysConfigMock.resolveSelfRegistrationOpen.mockResolvedValueOnce(true);
     (prisma.$transaction as jest.Mock).mockImplementationOnce(
       async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
     );
@@ -1008,8 +1007,6 @@ describe("quick 261001-wgv — max_users license seat limit (register arms)", ()
 
   it("POST /auth/register (trusted admin arm) → 402 via the AgencyError mapping, no user created", async () => {
     licenseMock.checkUserSeatLimit.mockResolvedValueOnce(denySeat());
-    const closedEnv = { ...jest.requireMock("../config/env").getEnv(), ALLOW_REGISTRATION: false };
-    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
     (prisma.$transaction as jest.Mock).mockImplementationOnce(
       async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
@@ -1034,7 +1031,6 @@ describe("quick 261001-wgv — max_users license seat limit (register arms)", ()
 // User.tokensValidAfter, so an admin token minted under a rotated password
 // could still create users.
 describe("POST /api/auth/register (closed registration) — credential epoch", () => {
-  const closedEnv = { ...jest.requireMock("../config/env").getEnv(), ALLOW_REGISTRATION: false };
   const epoch = new Date("2026-11-16T12:00:00.000Z");
   const epochSeconds = Math.floor(epoch.getTime() / 1000);
   const JWT_SECRET = "test-jwt-secret-for-unit-tests-32ch";
@@ -1054,7 +1050,6 @@ describe("POST /api/auth/register (closed registration) — credential epoch", (
   });
 
   it("returns 401 for an admin token minted before the password rotation", async () => {
-    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...adminUser, tokensValidAfter: epoch });
     const token = jwt.sign({ userId: "admin-001", iat: epochSeconds - 1 }, JWT_SECRET);
 
@@ -1069,7 +1064,6 @@ describe("POST /api/auth/register (closed registration) — credential epoch", (
   });
 
   it("accepts an admin token minted in the SAME second as the rotation (201)", async () => {
-    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...adminUser, tokensValidAfter: epoch });
     (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.user.create as jest.Mock).mockResolvedValue({

@@ -70,8 +70,12 @@ jest.mock("../services/licenseService", () => ({
 jest.mock("../services/systemConfigService", () => ({
   getSetting: (...args: unknown[]) => mockGetSetting(...args),
   upsertSystemConfigRow: jest.fn(async () => undefined),
+  // Phase 288 (T-288-06): the wizard's post-commit step drops the
+  // config:ALLOW_REGISTRATION cache entry through the shared invalidation.
+  invalidateGlobalConfigCache: jest.fn(async () => undefined),
   getOrgUserCeiling: jest.fn(async () => null),
   isResetViaEmailEnabled: jest.fn(async () => false),
+  resolveSelfRegistrationOpen: (...args: unknown[]) => mockSelfRegistrationEnabled(...args),
   isSelfRegistrationEnabled: (...args: unknown[]) => mockSelfRegistrationEnabled(...args),
   seedConfigDefaults: jest.fn(),
   registerConfigKeyValidator: jest.fn(),
