@@ -553,6 +553,44 @@ function cleanupShellProcesses(child, manifest, fallbackPgdata = null) {
   }
 }
 
+/**
+ * Create an empty, unlocked login keychain inside the temp HOME and select it
+ * as the user's default keychain so the shell's OS-keyring boot (persistent
+ * VAPID pair, session JWT) succeeds on a fresh runner. Without it
+ * `SecKeychainCopyDomainDefault` fails with "A default keychain could not be
+ * found" and the shell fails closed at boot. Mirrors the temporary signing
+ * keychain used by release.yml.
+ */
+function prepareTempKeychain(tempHome) {
+  const keychainsDir = path.join(tempHome, 'Library', 'Keychains');
+  fs.mkdirSync(keychainsDir, { recursive: true });
+  const keychain = path.join(keychainsDir, 'login.keychain-db');
+  const runSecurity = (args, env) => {
+    const result = spawnSync('security', args, { env, encoding: 'utf8' });
+    if (result.error) {
+      throw new Error(`security ${args[0]} could not start: ${result.error.message}`);
+    }
+    if (result.status !== 0) {
+      throw new Error(
+        `security ${args[0]} failed (${String(result.status)}): ${(result.stderr || result.stdout || '').trim()}`,
+      );
+    }
+  };
+  const tempEnv = { ...process.env, HOME: tempHome };
+  runSecurity(['create-keychain', '-p', '', keychain], tempEnv);
+  runSecurity(['set-keychain-settings', '-lut', '21600', keychain], tempEnv);
+  runSecurity(['unlock-keychain', '-p', '', keychain], tempEnv);
+  // Select it as the default/search keychain both inside the temp HOME (the
+  // app is launched with HOME=tempHome) and for the runner user (securityd
+  // resolves the per-UID default), so the app finds it either way. The
+  // runner is ephemeral; the temp keychain is removed with tempHome.
+  for (const env of [tempEnv, process.env]) {
+    runSecurity(['default-keychain', '-s', keychain], env);
+    runSecurity(['list-keychains', '-d', 'user', '-s', keychain], env);
+  }
+  return keychain;
+}
+
 async function runShellArm({
   appDir,
   tempHome,
@@ -974,6 +1012,13 @@ async function runSmoke(opts) {
 
     tempHome = makeShortTempHome();
     report.pass('temp-home', tempHome);
+    try {
+      const keychain = prepareTempKeychain(tempHome);
+      report.pass('temp-keychain', keychain);
+    } catch (error) {
+      report.fail('temp-keychain', error && error.message ? error.message : String(error));
+      return 1;
+    }
 
     shell = await runShellArm({
       appDir,
@@ -1256,6 +1301,14 @@ function selfTest() {
     assert(!psql.some((arg) => /PGPASSWORD|password/i.test(arg)), 'psql args must never carry a password');
   });
 
+  check('temp-keychain', () => {
+    const source = fs.readFileSync(__filename, 'utf8');
+    assert(source.includes('function prepareTempKeychain'), 'temp keychain helper missing');
+    assert(source.includes("'create-keychain'"), 'temp keychain must be created');
+    assert(source.includes("'unlock-keychain'"), 'temp keychain must be unlocked');
+    assert(source.includes("'default-keychain'"), 'temp keychain must become the default keychain');
+  });
+
   check('gui-honesty', () => {
     const source = fs.readFileSync(__filename, 'utf8');
     assert(source.includes('GUI_VERIFICATION=manual-uat'), 'GUI_VERIFICATION=manual-uat missing');
@@ -1310,6 +1363,7 @@ module.exports = {
   apiJson,
   waitFor,
   createReporter,
+  prepareTempKeychain,
   selfTest,
 };
 

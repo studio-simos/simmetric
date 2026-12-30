@@ -127,6 +127,7 @@ function requiredMacosPaths(resourceRel = '', arch = 'arm64') {
     join('pg', 'bin', 'psql'),
     join('pg', 'bin', 'pg_isready'),
     join('pg', 'lib', 'postgresql', 'vector.dylib'),
+    join('pg', 'lib', 'postgresql', 'dict_snowball.dylib'),
     join('pg', 'share', 'postgresql', 'extension', 'vector.control'),
     join('pg', 'share', 'postgresql', 'extension', 'vector--0.8.7.sql'),
     join('pg', 'lib', 'libpq.5.dylib'),

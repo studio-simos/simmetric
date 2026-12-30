@@ -1866,6 +1866,7 @@ try {
       const sharedKeep = [
         'pg/lib/postgresql/vector.dylib',
         'pg/lib/postgresql/plpgsql.dylib',
+        'pg/lib/postgresql/dict_snowball.dylib',
         'pg/lib/libpq.5.dylib',
         'pg/server_license.txt',
         'pg/commandlinetools_3rd_party_licenses.txt',

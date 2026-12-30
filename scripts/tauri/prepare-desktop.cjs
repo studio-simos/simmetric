@@ -2529,12 +2529,20 @@ function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
         else if (entry.isFile() && entry.name.endsWith('.a')) remove(full);
       }
     }
-    // Keep pgvector and plpgsql; drop every other extension dylib.
+    // Keep pgvector, plpgsql and the snowball text-search dictionary (initdb's
+    // snowball_create.sql and every english/... tsvector load dict_snowball);
+    // drop every other extension dylib.
     const pgLibDir = path.join(libDir, 'postgresql');
     if (fs.existsSync(pgLibDir)) {
       for (const entry of fs.readdirSync(pgLibDir, { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith('.dylib')) continue;
-        if (entry.name === 'vector.dylib' || entry.name.startsWith('plpgsql')) continue;
+        if (
+          entry.name === 'vector.dylib' ||
+          entry.name === 'dict_snowball.dylib' ||
+          entry.name.startsWith('plpgsql')
+        ) {
+          continue;
+        }
         remove(path.join(pgLibDir, entry.name));
       }
     }
