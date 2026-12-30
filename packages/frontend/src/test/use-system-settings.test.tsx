@@ -150,6 +150,23 @@ describe("useUpdateSystemSettings", () => {
 
     expect(client.getQueryState(queryKeys.systemSettings.all)?.isInvalidated).toBe(true);
   });
+
+  it("invalida sia le impostazioni sia auth-config dopo il salvataggio", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData(queryKeys.systemSettings.all, []);
+    client.setQueryData(queryKeys.authLifecycle.authConfig, {});
+    fetchMock.mockResolvedValueOnce(ok({ updated: ["ALLOW_REGISTRATION"], rejected: [] }));
+    const { result } = renderHook(() => useUpdateSystemSettings(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        configs: [{ key: "ALLOW_REGISTRATION", value: "true" }],
+      });
+    });
+
+    expect(client.getQueryState(queryKeys.systemSettings.all)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.authLifecycle.authConfig)?.isInvalidated).toBe(true);
+  });
 });
 
 describe("useUpdateAvatarCap", () => {

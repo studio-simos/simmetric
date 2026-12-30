@@ -100,7 +100,12 @@ export function useUpdateSystemSettings() {
     mutationFn: async (input) =>
       normalizeSettingsUpdateResult(await apiPut<unknown>("/system/settings", input)),
     onSuccess: () => {
-      void client.invalidateQueries({ queryKey: queryKeys.systemSettings.all });
+      // A toggle such as ALLOW_REGISTRATION changes the public login/register
+      // policy, so auth-config must refetch too (Phase 288, D-03).
+      return Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.systemSettings.all }),
+        client.invalidateQueries({ queryKey: queryKeys.authLifecycle.authConfig }),
+      ]);
     },
   });
 }
