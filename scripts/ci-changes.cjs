@@ -28,6 +28,13 @@
  * Only an edit confined to one platform's own configuration or smoke harness
  * narrows the filter to that platform.
  *
+ * An optional `scope` (CI_SCOPE repository variable) overrides the diff with
+ * a desktop-only targeted run: `tauri-macos`, `tauri-windows`, `tauri-linux`
+ * or `tauri-all` switch on only that subset and e2e stays off; the workflow
+ * skips every non-desktop job while CI_SCOPE is non-empty. Any other
+ * non-empty value is a typo and fails closed to all three desktop platforms
+ * (never zero) — the same widen-never-narrow rule as the git failure path.
+ *
  * The decision is a pure function (`computeFilter`) so the fail-closed
  * behavior is pinned by `scripts/ci-changes-filter.test.cjs` with a throwing
  * `runGit`. Zero dependencies.
@@ -66,10 +73,31 @@ const EMPTY_FILTER = {
   e2e: false,
 };
 
+// Recognised CI_SCOPE values: each selects one desktop subset for a targeted
+// run. Anything else non-empty is unknown and widens to all three platforms.
+const SCOPES = {
+  'tauri-linux': ['tauri_linux'],
+  'tauri-windows': ['tauri_windows'],
+  'tauri-macos': ['tauri_macos'],
+  'tauri-all': ['tauri_linux', 'tauri_windows', 'tauri_macos'],
+};
+
 function widenAllTauri(result) {
   result.tauri_linux = true;
   result.tauri_windows = true;
   result.tauri_macos = true;
+}
+
+function scopedFilter(scope) {
+  const result = { ...EMPTY_FILTER };
+  const platforms = SCOPES[scope];
+  if (!platforms) {
+    console.error(`ci-changes: unknown CI_SCOPE "${scope}"; widening to all desktop platforms`);
+    widenAllTauri(result);
+    return result;
+  }
+  for (const key of platforms) result[key] = true;
+  return result;
 }
 
 /**
@@ -81,9 +109,16 @@ function widenAllTauri(result) {
  * @param {string} [input.prBaseSha]  github.event.pull_request.base.sha (PR)
  * @param {string} [input.headSha]    github.sha
  * @param {(args: string[]) => string} input.runGit  executes git, returns stdout
+ * @param {string} [input.scope]  CI_SCOPE repository variable (targeted run)
  * @returns {{ tauri_linux: boolean, tauri_windows: boolean, tauri_macos: boolean, e2e: boolean, failClosed?: boolean }}
  */
-function computeFilter({ eventName, beforeSha, prBaseSha, headSha, runGit }) {
+function computeFilter({ eventName, beforeSha, prBaseSha, headSha, runGit, scope = '' }) {
+  const trimmedScope = String(scope || '').trim();
+  if (trimmedScope) {
+    // Explicit desktop-only scope: the chosen subset is the whole run; the
+    // diff (and git) is not consulted.
+    return scopedFilter(trimmedScope);
+  }
   try {
     const base = eventName === 'pull_request' ? prBaseSha : beforeSha;
     let files;
@@ -126,6 +161,7 @@ function main(env = process.env) {
     beforeSha: env.BEFORE_SHA,
     prBaseSha: env.PR_BASE_SHA,
     headSha: env.HEAD_SHA,
+    scope: env.CI_SCOPE,
     runGit: (args) => execFileSync('git', args, { encoding: 'utf8' }),
   });
   // Only these four lines go to stdout: the step appends them to $GITHUB_OUTPUT.

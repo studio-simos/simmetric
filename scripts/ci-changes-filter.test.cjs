@@ -201,20 +201,116 @@ console.log('PASS (e) a throwing runGit fails closed to every output true');
     ['tauri-smoke-windows', 'tauri_windows'],
     ['tauri-build-macos', 'tauri_macos'],
     ['tauri-smoke-macos', 'tauri_macos'],
-    ['test-e2e', 'e2e'],
   ];
-  for (const [job, output] of expectations) {
-    const start = ci.indexOf(`\n  ${job}:\n`);
-    assert.ok(start !== -1, `ci.yml must define the ${job} job`);
+  const jobBlock = (name) => {
+    const start = ci.indexOf(`\n  ${name}:\n`);
+    assert.ok(start !== -1, `ci.yml must define the ${name} job`);
     const rest = ci.slice(start + 1);
     const next = rest.search(/\n  [A-Za-z0-9_-]+:\n/);
-    const block = next === -1 ? rest : rest.slice(0, next);
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+  for (const [job, output] of expectations) {
     assert.ok(
-      block.includes(`if: needs.changes.outputs.${output} == 'true'`),
+      jobBlock(job).includes(`if: needs.changes.outputs.${output} == 'true'`),
       `${job} must be gated by changes.${output}`,
     );
   }
+  // The desktop-only CI_SCOPE switch: the helper receives the variable and
+  // every non-desktop job is gated off while it is set.
+  assert.ok(
+    changesBlock.includes('CI_SCOPE: ${{ vars.CI_SCOPE }}'),
+    'changes job must forward the CI_SCOPE repository variable to the helper',
+  );
+  for (const job of [
+    'test-unit',
+    'test-integration-server',
+    'test-integration-collector',
+    'test-airgap',
+    'migration-safety-check',
+    'license-policy-check',
+    'audit-prod',
+    'repo-boundary-check',
+    'compose-config',
+    'build',
+    'security',
+  ]) {
+    assert.ok(
+      jobBlock(job).includes("if: vars.CI_SCOPE == ''"),
+      `${job} must be gated off while CI_SCOPE is set`,
+    );
+  }
+  assert.ok(
+    jobBlock('test-e2e').includes("if: vars.CI_SCOPE == '' && needs.changes.outputs.e2e == 'true'"),
+    'test-e2e must combine the CI_SCOPE gate with its e2e output',
+  );
+  assert.ok(
+    jobBlock('cla-check').includes("if: vars.CI_SCOPE == '' && github.event_name == 'pull_request'"),
+    'cla-check must combine the CI_SCOPE gate with its PR-only condition',
+  );
+  for (const job of ['lint-and-typecheck', 'tauri-build', 'tauri-build-windows', 'tauri-build-macos']) {
+    assert.ok(
+      !jobBlock(job).includes('vars.CI_SCOPE'),
+      `${job} must stay ungated by CI_SCOPE (prerequisite or changes-output driven)`,
+    );
+  }
 }
-console.log('PASS (f) ci.yml wires each platform job to its own changes output');
+console.log('PASS (f) ci.yml wires each platform job to its own changes output and CI_SCOPE');
+
+// (g) CI_SCOPE overrides the diff with a desktop-only targeted run.
+{
+  const gitThatThrows = () => {
+    throw new Error('git must not be consulted when CI_SCOPE is set');
+  };
+  for (const [scope, expected] of [
+    ['tauri-macos', { tauri_linux: false, tauri_windows: false, tauri_macos: true, e2e: false }],
+    ['tauri-windows', { tauri_linux: false, tauri_windows: true, tauri_macos: false, e2e: false }],
+    ['tauri-linux', { tauri_linux: true, tauri_windows: false, tauri_macos: false, e2e: false }],
+    ['tauri-all', { ...ALL_TAURI, e2e: false }],
+    [' tauri-macos ', { tauri_linux: false, tauri_windows: false, tauri_macos: true, e2e: false }],
+  ]) {
+    assert.deepStrictEqual(
+      computeFilter({
+        eventName: 'push',
+        beforeSha: 'aaaa',
+        headSha: 'bbbb',
+        scope,
+        runGit: gitThatThrows,
+      }),
+      expected,
+      `scope ${scope} must select only its desktop subset without consulting git`,
+    );
+  }
+  const originalError = console.error;
+  console.error = () => {};
+  let unknown;
+  try {
+    unknown = computeFilter({
+      eventName: 'push',
+      beforeSha: 'aaaa',
+      headSha: 'bbbb',
+      scope: 'macos',
+      runGit: gitThatThrows,
+    });
+  } finally {
+    console.error = originalError;
+  }
+  assert.deepStrictEqual(
+    unknown,
+    { ...ALL_TAURI, e2e: false },
+    'an unknown CI_SCOPE must fail closed to all three desktop platforms',
+  );
+  assert.deepStrictEqual(
+    computeFilter({
+      eventName: 'push',
+      beforeSha: 'aaaa',
+      headSha: 'bbbb',
+      scope: '',
+      runGit: () => 'src-tauri/tauri.macos.conf.json\n',
+    }),
+    { tauri_linux: false, tauri_windows: false, tauri_macos: true, e2e: false },
+    'an empty CI_SCOPE keeps the normal diff filter',
+  );
+}
+console.log('PASS (g) CI_SCOPE narrows to the chosen desktop subset and fails closed on typos');
 
 console.log('\nci-changes-filter self-test: OK');
