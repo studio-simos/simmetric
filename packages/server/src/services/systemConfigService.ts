@@ -28,6 +28,7 @@ import { getLicenseInfo } from "./licenseService";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getRedis } from "./redisService";
+import { parseEnvBoolean } from "../utils/envBoolean";
 import type { SettingsEntry, ConfigKeyValidator, LicenseInfo } from "@simmetric-chat/shared";
 
 const OCR_MODE_SET = new Set<string>(OCR_MODE_VALUES);
@@ -1076,7 +1077,47 @@ export async function isResetViaEmailEnabled(): Promise<boolean> {
   return entry.value === "true";
 }
 
-/** CLOUD-05/D-13: self-registration is open only when ALLOW_REGISTRATION resolves "true". */
+/**
+ * Phase 288 (D-01): the single ALLOW_REGISTRATION policy resolver. Precedence:
+ * a PRESENT process.env.ALLOW_REGISTRATION (including the empty string) wins
+ * via parseEnvBoolean, otherwise the global SystemConfig row via getSetting,
+ * otherwise the shared default (CONFIG_DEFAULTS.ALLOW_REGISTRATION, "false").
+ */
+export interface SelfRegistrationPolicy {
+  open: boolean;
+  envPresent: boolean;
+}
+
+/**
+ * Pure precedence helper (D-01): the ONE implementation of the env-presence
+ * > DB > shared-default chain. resolveSelfRegistrationPolicy() and plan 288-02's
+ * getAllSettings both consume it instead of re-deriving the order.
+ */
+export function resolveSelfRegistrationPolicyFrom(
+  envRaw: string | undefined,
+  dbValue: string | undefined,
+): SelfRegistrationPolicy {
+  if (envRaw !== undefined) {
+    return { open: parseEnvBoolean(envRaw), envPresent: true };
+  }
+  const effective = dbValue ?? CONFIG_DEFAULTS.ALLOW_REGISTRATION ?? "false";
+  return { open: effective === "true", envPresent: false };
+}
+
+/** Phase 288 (D-01): per-request resolution — env presence wins, else DB. */
+export async function resolveSelfRegistrationPolicy(): Promise<SelfRegistrationPolicy> {
+  const raw = process.env.ALLOW_REGISTRATION;
+  if (raw !== undefined) return resolveSelfRegistrationPolicyFrom(raw, undefined);
+  const entry = await getSetting("ALLOW_REGISTRATION");
+  return resolveSelfRegistrationPolicyFrom(undefined, entry.value);
+}
+
+/** Phase 288 (D-01): the single boolean consumed by POST /register and auth-config. */
+export async function resolveSelfRegistrationOpen(): Promise<boolean> {
+  return (await resolveSelfRegistrationPolicy()).open;
+}
+
+/** CLOUD-05/D-13: DB-only helper retained for test compatibility (not the policy resolver). */
 export async function isSelfRegistrationEnabled(): Promise<boolean> {
   const entry = await getSetting("ALLOW_REGISTRATION");
   return entry.value === "true";

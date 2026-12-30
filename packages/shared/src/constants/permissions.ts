@@ -709,7 +709,11 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   SERVER_PORT: "3000",
   COLLECTOR_PORT: "3210",
   SESSION_EXPIRY: "86400000", // 24h in ms
-  ALLOW_REGISTRATION: "true",
+  // Phase 288 (REG-01, D-01/D-02): default closed. The authoritative policy is
+  // the shared server resolver (env presence incl. "" wins via parseEnvBoolean,
+  // else the global SystemConfig row, else this default). Existing DB rows are
+  // intentionally NOT backfilled (D-02).
+  ALLOW_REGISTRATION: "false",
   DISABLE_TELEMETRY: "true",
   DLP_ENABLED: "true",
   // 260829-n95 — DLP_FEATURES_SPEC §2.2: JSON array of role NAMES whose
@@ -862,8 +866,10 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // endpoint answers 404 and the login-page link is hidden — D-15; feature
   // dark-launches OFF per AUTH-02). The empty-chain sentinel is what lets the
   // ENV tier fill (repo doctrine: ENV only wins an empty chain) — the DB tier
-  // (admin toggle) overrides it without reboot. ALLOW_REGISTRATION keeps
-  // its current default — the DB tier closes it without reboot. ORG_USER_CEILING:
+  // (admin toggle) overrides it without reboot. ALLOW_REGISTRATION (Phase 288,
+  // D-01/D-02) is the exception: it defaults to "false", env presence wins via
+  // the shared server resolver, the DB row is second, and existing DB rows are
+  // not backfilled. ORG_USER_CEILING:
   // "" = unlimited (D-14 fail-open for registration); a positive integer caps
   // the member count of the org a self-registered user joins (consumed by the
   // register() ceiling check, Plan 208-03). All three audited via logEvent.
