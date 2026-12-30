@@ -230,9 +230,12 @@ describe("PUT /api/system/settings", () => {
 //
 // Key choice: ALLOW_REGISTRATION is a UI-editable config key (NOT
 // ALWAYS_READONLY — the D-11 reject would block tenant writes), and the
-// seeded global default is "true". Dynamic-import doctrine honored: the
-// getAllSettings read-back imports systemConfigService INSIDE the test
-// (after the worker DATABASE_URL is set by jest.setup.integration.ts).
+// seeded global default is now "false" (Phase 288, D-02). The tenant override
+// value must therefore be "true" to keep the value-contrast proof (a tenant
+// row leaking into the global map would flip the global view to "true").
+// Dynamic-import doctrine honored: the getAllSettings read-back imports
+// systemConfigService INSIDE the test (after the worker DATABASE_URL is set
+// by jest.setup.integration.ts).
 //
 // Cleanup restores the global-only pre-test state: deleteMany the two tenant
 // rows (non-unique filter — stays legal post-M5 composite swap). The orgs
@@ -241,10 +244,16 @@ describe("PUT /api/system/settings", () => {
 
 describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", () => {
   const createdOrgId: string[] = [];
+  // Phase 288 (D-01): the shared resolver checks process.env.ALLOW_REGISTRATION
+  // presence before the DB row, so a developer/host env var would mask the
+  // seeded global row. Save the original at describe scope, delete it for this
+  // suite, and restore it (never assign undefined) in afterAll.
+  const originalAllowRegistration = process.env.ALLOW_REGISTRATION;
   let orgAId = "";
   let orgBId = "";
 
   beforeAll(async () => {
+    delete process.env.ALLOW_REGISTRATION;
     // Create BOTH probe orgs in the worker DB (the template DB carries only
     // the migration-seeded Default org; the "Org B (E2E)" row exists only in
     // the main dev DB, seeded by e2e/globalSetup). Prisma's cuid() ids fail
@@ -277,6 +286,11 @@ describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", 
   });
 
   afterAll(async () => {
+    if (originalAllowRegistration === undefined) {
+      delete process.env.ALLOW_REGISTRATION;
+    } else {
+      process.env.ALLOW_REGISTRATION = originalAllowRegistration;
+    }
     // Restore the global-only pre-test state: drop the tenant rows FIRST
     // (systemConfig.organizationId FK is onDelete: Restrict), then the orgs.
     // Fix Round 1 (WR-03): DISABLE_TELEMETRY joined the probe keys (the
@@ -301,27 +315,28 @@ describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", 
   it("two orgs, same key, different values — no bleed via the real route + real DB", async () => {
     const token = generateToken(adminUserId);
 
-    // (1) org-a override → "false"; (2) org-b override → "false" (same key,
-    // both overridden — the tenant-wins arm).
+    // (1) org-a override → "true"; (2) org-b override → "true" (same key,
+    // both overridden — the tenant-wins arm; "true" contrasts the seeded
+    // global "false").
     const putA = await request(app)
       .put("/api/system/settings")
       .set("Authorization", `Bearer ${token}`)
-      .send({ configs: [{ key: "ALLOW_REGISTRATION", value: "false", organizationId: orgAId }] });
+      .send({ configs: [{ key: "ALLOW_REGISTRATION", value: "true", organizationId: orgAId }] });
     expect(putA.status).toBe(200);
     expect(putA.body.updated).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ key: "ALLOW_REGISTRATION", value: "false" }),
+        expect.objectContaining({ key: "ALLOW_REGISTRATION", value: "true" }),
       ]),
     );
 
     const putB = await request(app)
       .put("/api/system/settings")
       .set("Authorization", `Bearer ${token}`)
-      .send({ configs: [{ key: "ALLOW_REGISTRATION", value: "false", organizationId: orgBId }] });
+      .send({ configs: [{ key: "ALLOW_REGISTRATION", value: "true", organizationId: orgBId }] });
     expect(putB.status).toBe(200);
     expect(putB.body.updated).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ key: "ALLOW_REGISTRATION", value: "false" }),
+        expect.objectContaining({ key: "ALLOW_REGISTRATION", value: "true" }),
       ]),
     );
 
@@ -330,11 +345,11 @@ describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", 
     // pre-existing seeded value WITHOUT a source field.
     //
     // Fix Round 1 (WR-03): the org-B override value is deliberately the
-    // STRING "false" (≠ the seeded global "true") so the global assertion
-    // below pins the VALUE, not a coincidence — pre-fix, org-B wrote "true"
-    // which happened to equal the seeded global default, so the no-bleed
-    // assertion passed even if a tenant row polluted the global dbMap.
-    // Note: org-A keeps its "false" override (written above); the
+    // STRING "true" (≠ the seeded global "false") so the global assertion
+    // below pins the VALUE, not a coincidence — the Phase 288 default flip
+    // (D-02) made the old "false" override equal the seeded global default,
+    // so the no-bleed contrast now runs against "true".
+    // Note: org-A keeps its "true" override (written above); the
     // fallback-arm probes in the next test cover the no-override direction.
     const { getAllSettings } = await import("../services/systemConfigService");
     const viewA = await getAllSettings(orgAId);
@@ -345,15 +360,16 @@ describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", 
     const entryB = viewB.find((s) => s.key === "ALLOW_REGISTRATION");
     const entryGlobal = globalView.find((s) => s.key === "ALLOW_REGISTRATION");
 
-    expect(entryA).toMatchObject({ value: "false", source: "tenant" });
-    expect(entryB).toMatchObject({ value: "false", source: "tenant" });
+    expect(entryA).toMatchObject({ value: "true", source: "tenant" });
+    expect(entryB).toMatchObject({ value: "true", source: "tenant" });
     // SC-3 global-view no-bleed, now by VALUE CONTRAST (WR-03 strengthening):
-    // org-B's override is "false" — the global view must still show the
-    // seeded "true". A tenant row in the global map would flip this to
-    // "false" (Map last-wins) and fail the probe.
-    expect(entryGlobal?.value).toBe("true");
-    expect(entryGlobal?.value).not.toBe("false"); // ≠ either override — no tenant row leaked
+    // org-B's override is "true" — the global view must still show the
+    // seeded "false". A tenant row in the global map would flip this to
+    // "true" (Map last-wins) and fail the probe.
+    expect(entryGlobal?.value).toBe("false");
+    expect(entryGlobal?.value).not.toBe("true"); // ≠ either override — no tenant row leaked
     expect(entryGlobal).not.toHaveProperty("source"); // P2: global view source-free
+    expect(entryGlobal?.envOverridden).toBeUndefined(); // env deleted for this suite
 
     // (4) Route-level no-bleed: GET ?organizationId=orgA returns org-a's
     // value; org-b's value and the global row never shadow it.
@@ -362,14 +378,14 @@ describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", 
       .set("Authorization", `Bearer ${token}`);
     expect(getA.status).toBe(200);
     const routeA = getA.body.find((s: { key: string }) => s.key === "ALLOW_REGISTRATION");
-    expect(routeA).toMatchObject({ value: "false", source: "tenant" });
+    expect(routeA).toMatchObject({ value: "true", source: "tenant" });
 
     const getB = await request(app)
       .get(`/api/system/settings?organizationId=${orgBId}`)
       .set("Authorization", `Bearer ${token}`);
     expect(getB.status).toBe(200);
     const routeB = getB.body.find((s: { key: string }) => s.key === "ALLOW_REGISTRATION");
-    expect(routeB).toMatchObject({ value: "false", source: "tenant" });
+    expect(routeB).toMatchObject({ value: "true", source: "tenant" });
   });
 
   // WR-03 (Fix Round 1, 183-REVIEW): the FALLBACK arm — org-A has NO
@@ -381,8 +397,7 @@ describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", 
   // appears, and the global view stays tenant-free.
   it("WR-03 fallback arm: org-A (no override) views a key only org-B overrode → global value, never org-B's", async () => {
     const token = generateToken(adminUserId);
-    // org-B writes a DISTINGUISHABLE override value (≠ global default "true"
-    // and ≠ org-A's "false" from the previous test).
+    // org-B writes a DISTINGUISHABLE override value (≠ global default "true").
     const putB2 = await request(app)
       .put("/api/system/settings")
       .set("Authorization", `Bearer ${token}`)
