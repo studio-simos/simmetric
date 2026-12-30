@@ -605,7 +605,7 @@ jobs:
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────
-  # 6. macOS desktop bundle (arm64 + x64) → GitHub Release asset
+  # 6. macOS desktop bundle (arm64; the macos-x64 target is parked) → GitHub Release asset
   # ─────────────────────────────────────────────────────────────
   # Tag-only release workflow: this job never runs on pull_request or fork
   # runs. Apple Developer ID signing and notarization credentials live in the
@@ -620,8 +620,6 @@ jobs:
         include:
           - arch: arm64
             runner: macos-latest
-          - arch: x64
-            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -808,17 +806,13 @@ jobs:
         with:
           name: tauri-macos-bundles-arm64
           path: dist-macos-arm64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        with:
-          name: tauri-macos-bundles-x64
-          path: dist-macos-x64
       - name: Stage all platforms, merge unsigned labels and combine the checksums
         run: |
           set -euo pipefail
           mkdir -p dist
           cp dist-linux/*.deb dist-linux/*.AppImage dist/
           cp dist-windows/*.exe dist/
-          cp dist-macos-arm64/*.dmg dist-macos-x64/*.dmg dist/
+          cp dist-macos-arm64/*.dmg dist/
           # Merge every platform's unsigned label into one deterministic file
           # with platform-headed sections so no label overwrites another.
           : > dist/UNSIGNED.txt
@@ -829,7 +823,7 @@ jobs:
               printf '\n'
             } >> dist/UNSIGNED.txt
           fi
-          for arch in arm64 x64; do
+          for arch in arm64; do
             if [ -f "dist-macos-${arch}/UNSIGNED-macos-${arch}.txt" ]; then
               {
                 printf '# macOS %s\n' "$arch"

@@ -19,12 +19,13 @@ is in [TAURI_SPIKE.md](TAURI_SPIKE.md).
 | Fedora 45 | AppImage (Linux x64) | Baseline WebKitGTK 4.1; OpenSSL 4 is covered by the bundled `libssl3`, full local RAG |
 | Windows 10 1803+ / 11 | NSIS installer (Windows x64) | Offline WebView2 embedded, full local RAG |
 | macOS 14+ | `.dmg` containing `.app` (macOS arm64) | System WKWebView, full local RAG |
-| macOS 14+ | `.dmg` containing `.app` (macOS x64) | System WKWebView, no local ONNX embeddings/reranker and no LanceDB — use pgvector with an external embedding provider, or the arm64 build |
 
 Ubuntu 24.04 does **not** replace the Ubuntu 22.04 baseline: the artifacts are
 built against glibc 2.35 and WebKitGTK 4.1, and both baselines are exercised by
 the phase matrix. All three platforms ship: Linux x64 (`.deb`/AppImage),
-Windows x64 (NSIS installer) and macOS arm64/x64 (`.dmg` with `.app`).
+Windows x64 (NSIS installer) and macOS arm64 (`.dmg` with `.app`). The macOS
+x64 target is parked for now: CI and release build and publish arm64 only, and
+the `macos-x64` code in `scripts/tauri/` stays dormant (see "Known limits").
 
 ## Install
 
@@ -69,10 +70,10 @@ to `127.0.0.1` loopback TCP only (no Unix sockets).
 
 ## macOS
 
-Download the architecture-specific disk image — `Simmetric Chat_<version>_aarch64.dmg`
-for Apple Silicon (arm64) or `Simmetric Chat_<version>_x64.dmg` for Intel (x64) —
-mount it and drag the app to Applications. No Universal binary ships: each
-architecture is built natively (D-01).
+Download `Simmetric Chat_<version>_aarch64.dmg` for Apple Silicon (arm64), mount
+it and drag the app to Applications. No Universal binary ships and no Intel
+(x64) build is published: the arm64 bundle is built natively (D-01) and the
+macOS x64 target is parked for now (see "Known limits").
 
 - **Minimum macOS 14+.** The bundled EDB PostgreSQL 19.0-3 and ONNX binaries
   are built for minOS 14.0, so macOS 13 and earlier are not supported.
@@ -93,12 +94,14 @@ architecture is built natively (D-01).
   loopback TCP.
 - **Updates are manual.** Replace the app in Applications; the data root is
   untouched (see "Updating").
-- **x64 limitations.** `onnxruntime-node` and `@lancedb/lancedb` publish no
-  `darwin/x64` binaries: on Intel the app boots with pgvector and external
-  embedding providers, but local ONNX embeddings/reranker and the LanceDB store
-  are unavailable, and the bundle ships no model cache (only an empty
-  `models/MANIFEST.json` with `localRag: false`). Use the arm64 build for the
-  full local RAG experience.
+- **macOS x64 is parked.** The `macos-x64` target stays in
+  `scripts/tauri/prepare-desktop.cjs` but `.github/workflows/ci.yml` and
+  `release.yml` build, smoke and publish arm64 only: the dedicated Intel runner
+  path was too slow and its smoke still failed. The dormant target is
+  explicitly limited anyway: `onnxruntime-node` and `@lancedb/lancedb` publish
+  no `darwin/x64` binaries, so it would boot with pgvector and external
+  embedding providers, without local ONNX embeddings/reranker or LanceDB, and
+  ship no model cache (only `models/MANIFEST.json` with `localRag: false`).
 - **Evidence.** Dated evidence is in [TAURI_SPIKE.md](TAURI_SPIKE.md); native
   GUI/WKWebView UAT is PENDING until a dated manual UAT on a real Mac records
   it.
@@ -278,10 +281,10 @@ The first boot copies it to the data root's `models` directory once
 `~/Library/Application Support/simmetric-chat/models` on macOS); later boots
 are a no-op. The sidecars run with `HF_ALLOW_REMOTE_MODELS=false` and
 `HF_CACHE_DIR` pointing at that writable copy, so document ingest (including
-LanceDB and the local ONNX providers) works with egress blocked. The macOS x64
-bundle is the exception: its target has `localRag: false`, so the model cache
-is not staged or shipped and `models/MANIFEST.json` only records the
-no-local-RAG limitation (see "Known limits").
+LanceDB and the local ONNX providers) works with egress blocked. The parked
+macOS x64 target has `localRag: false`, so it would not stage or ship the
+model cache and its `models/MANIFEST.json` records only the no-local-RAG
+limitation (see "Known limits"); CI and release do not build it.
 
 Ollama is not bundled: the desktop detects a local daemon on
 `127.0.0.1:11434`. It is optional for the core workspace.
@@ -306,18 +309,19 @@ and the foreign-platform `bare-*` prebuilds (only the Bare runtime loads them,
 never Node). The self-contained requirement is not
 weakened: PostgreSQL + pgvector, the Node sidecars, Prisma, `sharp`, `rrf.node`,
 tessdata and both ONNX models stay in the artifact on targets with local RAG
-(macOS x64 ships no model cache).
+(the parked macOS x64 target would ship no model cache).
 
 | Artifact | Measured (gap-closure tree, 2026-12-09) | sha256 | Budget |
 |----------|-----------------------------------------|--------|--------|
 | `.deb` (xz level 6) | 595,932,416 B (568.3 MiB) | `5a4a03189fd054c09e78890fe4a7558db7b3166c6fcf82d35cb08c5537f8ea98` | ≤ 600 MiB |
 | AppImage | 678,058,488 B (646.6 MiB) | `04eebcf659fb5bd76d6a4908baeac02410a6ec863baac300fa399a4c21f0a411` | ≤ 1.0 GiB (target ≤ 900 MiB) |
 | macOS arm64 `.dmg` | PENDING (first macOS CI run) | PENDING (first macOS CI run) | ≤ 1.5 GiB (`MACOS_DMG_MAX_BYTES`) |
-| macOS x64 `.dmg` | PENDING (first macOS CI run) | PENDING (first macOS CI run) | ≤ 1.5 GiB (`MACOS_DMG_MAX_BYTES`) |
 
-The macOS dmg measurements and checksums stay PENDING until the first macOS CI
-run records them; the budget is the 1.5 GiB `MACOS_DMG_MAX_BYTES` enforced by
-`verify-bundle --platform macos`. The Linux measurements above are unchanged.
+The macOS arm64 dmg measurements and checksums stay PENDING until the first
+macOS CI run records them; the budget is the 1.5 GiB `MACOS_DMG_MAX_BYTES`
+enforced by `verify-bundle --platform macos`. The macOS x64 dmg is not built
+or published while the target is parked. The Linux measurements above are
+unchanged.
 
 Both artifacts were rebuilt at the gap-closure tree (`cdf228876`, 2026-12-09),
 which carries the session-restore (G-265-1) and second-launch (G-265-2) fixes,
@@ -356,11 +360,11 @@ with the full runtime retained.
 - **Ubuntu 24.04** is not a supported replacement for the 22.04 baseline.
 - **macOS 14 minimum**: macOS 13 and earlier are unsupported because the
   bundled PostgreSQL 19.0-3 and ONNX binaries target minOS 14.0.
-- **macOS x64 local-RAG limitation**: the x64 build has no local ONNX
-  embeddings/reranker and no LanceDB (`onnxruntime-node` and
-  `@lancedb/lancedb` publish no `darwin/x64` binaries), and it ships no model
-  cache; use pgvector with an external embedding provider, or the arm64 build
-  for full local RAG.
+- **macOS x64 is parked**: CI and release build and publish macOS arm64 only.
+  The dormant `macos-x64` target has no local ONNX embeddings/reranker and no
+  LanceDB (`onnxruntime-node` and `@lancedb/lancedb` publish no `darwin/x64`
+  binaries) and would ship no model cache; re-enabling it in the workflows is
+  a future task.
 - **No auto-updater on any platform**: Linux, Windows and macOS updates are
   manual (package manager or replacement), per D-10.
 - **Keyring by OS**: secrets live in the session Secret Service on Linux, the

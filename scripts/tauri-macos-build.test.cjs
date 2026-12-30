@@ -343,10 +343,9 @@ try {
         `${name} must be path-filtered by changes.tauri_macos`,
       );
       assert.match(block, /arch: arm64\n\s+runner: macos-latest/, `${name} must map arm64 to macos-latest`);
-      assert.match(
-        block,
-        /arch: x64\n\s+runner: macos-15-intel/,
-        `${name} must map x64 to macos-15-intel`,
+      assert.ok(
+        !/arch: x64/.test(block),
+        `${name} must not build macos-x64 (parked: CI is macOS arm64 only)`,
       );
     }
 
@@ -490,7 +489,10 @@ try {
       'tauri-bundles-macos must run on the arch matrix runner',
     );
     assert.match(mac, /arch: arm64\n\s+runner: macos-latest/);
-    assert.match(mac, /arch: x64\n\s+runner: macos-15-intel/);
+    assert.ok(
+      !/arch: x64/.test(mac),
+      'tauri-bundles-macos must not build macos-x64 (parked: release is macOS arm64 only)',
+    );
     assert.ok(mac.includes("MACOSX_DEPLOYMENT_TARGET: '14.0'"));
     assert.ok(mac.includes('--remap-path-prefix=/Users/runner=/build'));
     assert.ok(
@@ -617,8 +619,8 @@ try {
       'tauri-bundles-publish must download the arm64 macOS artifact into dist-macos-arm64',
     );
     assert.ok(
-      publish.includes('name: tauri-macos-bundles-x64') && /path: dist-macos-x64/.test(publish),
-      'tauri-bundles-publish must download the x64 macOS artifact into dist-macos-x64',
+      !publish.includes('tauri-macos-bundles-x64') && !publish.includes('dist-macos-x64'),
+      'tauri-bundles-publish must not expect the parked x64 macOS artifact',
     );
     assert.ok(
       publish.includes('cat dist-windows/UNSIGNED.txt'),
@@ -655,7 +657,7 @@ try {
       'both signed and unsigned upload branches must include dist/*.dmg',
     );
     console.log(
-      'PASS tauri-bundles-publish downloads macOS arch artifacts, merges labels and publishes dmgs',
+      'PASS tauri-bundles-publish downloads the arm64 macOS artifact, merges labels and publishes dmgs',
     );
   }
 

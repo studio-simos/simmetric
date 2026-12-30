@@ -203,9 +203,10 @@ Windows verdict: PASS (runtime arm, 2026-12-26, run `51934704622`) — GUI + off
 
 Dated: 2026-12-26
 
-Targets: `aarch64-apple-darwin` (arm64, full local RAG) and
-`x86_64-apple-darwin` (x64, explicitly limited — no local ONNX
-embeddings/reranker and no LanceDB). This is the dated macOS evidence record
+Targets: `aarch64-apple-darwin` (arm64, full local RAG, the only target CI and
+release build and publish) and `x86_64-apple-darwin` (x64, **parked** — its
+code and pins stay dormant in `scripts/tauri/`, and it is explicitly limited:
+no local ONNX embeddings/reranker and no LanceDB). This is the dated macOS evidence record
 for Phase 285 (DESK-03, DESK-04). No native macOS CI run has been measured yet:
 GitHub macOS runners execute only after the owner pushes and runs the
 workflows (HART: the agent never pushes), so every measured cell below reads
@@ -234,7 +235,8 @@ owner configures the protected `macos-signing` environment, the tag-only
 `tauri-bundles-macos` release job signs every runtime Mach-O inside-out,
 notarizes and staples the app; otherwise an unsigned release bundle is labelled
 with `UNSIGNED-macos-<arch>.txt` next to the dmg. Gatekeeper may warn on an
-unsigned download (see [TAURI_DESKTOP.md](TAURI_DESKTOP.md)). The measured
+unsigned download (see [TAURI_DESKTOP.md](TAURI_DESKTOP.md)). CI and release
+build, smoke and publish arm64 only; the x64 target is parked. The measured
 artifact size, sha256 checksum and CI run id remain **PENDING until the first
 macOS CI run**; the budget is the 1.5 GiB `MACOS_DMG_MAX_BYTES` enforced by
 `verify-bundle --platform macos`.
@@ -249,14 +251,16 @@ claims GUI proof.
 | Distro | Provider | Node | PostgreSQL | pgvector | initdb | migrations | wizard `/setup` | chat | RAG ingest | search | HNSW | shutdown | Result |
 |--------|----------|------|------------|----------|--------|------------|-----------------|------|------------|--------|------|----------|--------|
 | macos-latest (arm64, PENDING first CI run) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING (GUI, manual UAT) | PENDING (GUI, manual UAT) | PENDING (runtime arm) | PENDING (GUI, manual UAT) | PENDING | PENDING | PENDING |
-| macos-15-intel (x64, PENDING first CI run) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING (GUI, manual UAT) | PENDING (GUI, manual UAT) | PENDING (runtime arm) | PENDING (GUI, manual UAT) | PENDING | PENDING | PENDING (localRag: false) |
+| macos-15-intel (x64, parked — not built by CI/release) | pgvector | 26.13.1 | 19.0 | 0.8.7 | — | — | — | — | — | — | — | — | PARKED (localRag: false) |
 | macOS 14+ clean machine (manual UAT, PENDING) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
 
 The arm64 build carries the full local RAG stack (local ONNX embeddings and
-reranker, LanceDB). The x64 build is explicitly limited: `onnxruntime-node`
-1.30.0 and `@lancedb/lancedb` 0.42.1 publish no `darwin/x64` binaries, so
-`localRag: false`; on Intel the app uses pgvector with an external embedding
-provider, or the operator installs the arm64 build.
+reranker, LanceDB) and is the only macOS target built and published. The x64
+target is parked (the dedicated Intel runner path was too slow and its smoke
+still failed): its scripts and pins stay dormant, and it would be explicitly
+limited — `onnxruntime-node` 1.30.0 and `@lancedb/lancedb` 0.42.1 publish no
+`darwin/x64` binaries, so `localRag: false`, pgvector with an external
+embedding provider only.
 
 macOS 14+ is the minimum because the bundled EDB PostgreSQL 19.0-3 binaries and
 the ONNX darwin-arm64 binaries target minOS 14.0; the Mach-O verification in
@@ -289,7 +293,7 @@ rows were not executed here and are not claimed as PASS.
 | 2026-12-28 | `pnpm i18n:check` | PASS — 8 locales in parity | local run |
 | 2026-12-28 | `pnpm knip` | PASS — no unused files or exports | local run |
 | 2026-12-28 | `node scripts/generate-notices.cjs --check` | PASS — notices and license audit up to date (964 packages) | local run |
-| PENDING | Native macOS CI build (`tauri-build-macos`), verify-bundle and smoke (`tauri-smoke-macos`, shell + runtime arm) | PENDING (owner runs the workflows; HART: no push) | `.github/workflows/ci.yml` `tauri-build-macos`/`tauri-smoke-macos` |
+| PENDING | Native macOS CI build (`tauri-build-macos`, arm64), verify-bundle and smoke (`tauri-smoke-macos`, arm64, shell + runtime arm) | PENDING (owner runs the workflows; HART: no push). The x64 target is parked and not built. | `.github/workflows/ci.yml` `tauri-build-macos`/`tauri-smoke-macos` |
 | PENDING | Signed/notarized macOS dmg release (`tauri-bundles-macos` under `macos-signing`) | PENDING (owner-configured Apple credentials; tag-only release) | `.github/workflows/release.yml` `tauri-bundles-macos` |
 | PENDING | macOS 14+ GUI + WKWebView clean-machine UAT | PENDING (dated manual UAT) | owner manual UAT |
 

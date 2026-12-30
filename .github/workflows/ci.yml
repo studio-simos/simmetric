@@ -1685,9 +1685,11 @@ jobs:
       - name: Clean-machine smoke — silent install, launch, health, pgvector and orderly shutdown
         run: node scripts/tauri/smoke-desktop-windows.cjs --bundle-dir dist
 
-  # Phase 285 (DESK-03, D-06, D-07, D-09, D-10): macOS native targets in a
-  # path-filtered matrix — arm64 on macos-latest, x64 on macos-15-intel
-  # (the old Intel label is retired, and macos-latest is arm64). Builds and
+  # Phase 285 (DESK-03, D-06, D-07, D-09, D-10): macOS native target in a
+  # path-filtered matrix — arm64 on macos-latest (macos-latest is arm64).
+  # The macos-x64 target is parked for now (the macos-15-intel build/smoke
+  # path was too slow and still failing); its scripts and pins stay dormant
+  # in scripts/tauri/, but only the arm64 entry builds and ships. Builds and
   # gates the dmg/app on its own runner; the smoke job below runs the clean-machine
   # harness on a FRESH runner that only downloads the artifact.
   # No signing secret is referenced here: Apple Developer ID signing and
@@ -1700,8 +1702,6 @@ jobs:
         include:
           - arch: arm64
             runner: macos-latest
-          - arch: x64
-            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     needs: [lint-and-typecheck, changes]
     if: needs.changes.outputs.tauri_macos == 'true'
@@ -1818,8 +1818,6 @@ jobs:
         include:
           - arch: arm64
             runner: macos-latest
-          - arch: x64
-            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     # `changes` is listed in needs because a job's `needs` context only holds
