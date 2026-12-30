@@ -79,6 +79,8 @@ function main() {
   check('pre-push resolves repo root via git (works from .git/hooks copy)',
     pushHook.includes('git rev-parse --show-toplevel'));
   check('pre-push never sets hooksPath itself', extractHooksPathTargets(pushHook.replace(/^#.*$/gm, '')).length === 0);
+  check('pre-push skips remote ref deletions instead of failing on ls-tree 0000',
+    /case "\$local_sha" in\s*\n\s*0{40}\) continue/.test(pushHook));
 
   const pkg = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8'));
   const install = pkg.scripts && pkg.scripts['hooks:install'];

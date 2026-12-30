@@ -28,6 +28,11 @@ cd "$REPO_ROOT"
 changed=''
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_ref:-}" ] && continue
+  # Deleting a remote ref (branch or tag) pushes no objects: skip it instead
+  # of letting `git ls-tree` abort the hook with "bad object 0000…".
+  case "$local_sha" in
+    0000000000000000000000000000000000000000) continue ;;
+  esac
   case "$remote_sha" in
     0000000000000000000000000000000000000000)
       changed+="$(git ls-tree -r --name-only "$local_sha")"$'\n' ;;
@@ -45,7 +50,13 @@ if printf '%s' "$changed" | grep -q '^\.github/workflows/'; then
     # GitHub honours `command:` on service containers (ci.yml's MinIO service
     # uses it) while actionlint's schema does not document it; ignore that one
     # diagnostic so a legitimate workflow does not block every push.
-    actionlint -ignore 'unexpected key "command"' .github/workflows/*.yml
+    # `macos-15-intel` is a GitHub-hosted x64 macOS runner label newer than
+    # actionlint 1.7.7's built-in runner list; ignore only that stale-label
+    # diagnostic so the macOS matrix does not block pushes on old binaries.
+    actionlint \
+      -ignore 'unexpected key "command"' \
+      -ignore 'label "macos-15-intel" is unknown' \
+      .github/workflows/*.yml
   else
     echo "[pre-push] actionlint not installed — workflow lint skipped (CI still runs it)"
   fi
