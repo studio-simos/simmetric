@@ -9,7 +9,7 @@ import crypto from "crypto";
 import axios from "axios";
 import { Prisma } from "@prisma/client";
 import { PrismaClientKnownRequestError } from "@prisma/client-runtime-utils";
-import { DEFAULT_ORG_ID, initializeSchema } from "@simmetric-chat/shared";
+import { CONFIG_DEFAULTS, DEFAULT_ORG_ID, initializeSchema } from "@simmetric-chat/shared";
 import { buildSetupProviderSeed } from "../services/setupProviderSeed";
 import type { SetConfigInput, ConfigKey } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
@@ -19,7 +19,11 @@ import prisma from "../utils/prisma";
 // pure, no org column). Not in TENANT_READ_MODELS — exempt from the
 // org-assertion gate by design.
 import { logger } from "../utils/logger";
-import { getSetting, upsertSystemConfigRow } from "../services/systemConfigService";
+import {
+  getSetting,
+  invalidateGlobalConfigCache,
+  upsertSystemConfigRow,
+} from "../services/systemConfigService";
 import { ensureDefaultOrgMembership } from "../services/organizationService";
 import { getEnv } from "../config/env";
 import { authMiddleware } from "../middleware/auth";
@@ -280,10 +284,11 @@ router.post("/initialize", async (req: Request, res: Response) => {
         }
 
         // (8) D-04: close self-service registration for this deployment
-        //     (same helper-on-tx shape as step 7).
+        //     (same helper-on-tx shape as step 7). Phase 288 (D-01): write the
+        //     shared default so the wizard cannot drift from the resolver.
         await upsertSystemConfigRow(tx, {
           key: "ALLOW_REGISTRATION",
-          value: "false",
+          value: CONFIG_DEFAULTS.ALLOW_REGISTRATION,
         });
 
         // (9) MODE-FLIP-FIRST: setup_wizard_mode → "completed" INSIDE the
@@ -342,6 +347,10 @@ router.post("/initialize", async (req: Request, res: Response) => {
         });
       }
     }
+    // Phase 288 (T-288-06): step 8 wrote ALLOW_REGISTRATION on tx — drop any
+    // stale config:ALLOW_REGISTRATION cache value (env-present installs
+    // short-circuit the cache; TTL is the backstop).
+    await invalidateGlobalConfigCache("ALLOW_REGISTRATION");
 
     // (10b) Create the Provider row for the wizard's LLM choice so it is
     //      visible in Settings → Providers right away (the systemConfig keys

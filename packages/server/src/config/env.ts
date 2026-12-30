@@ -17,6 +17,7 @@ import {
   allowsPlaceholderSecrets,
 } from "@simmetric-chat/shared";
 import { logger } from "../utils/logger";
+import { parseEnvBoolean } from "../utils/envBoolean";
 
 // OPS-05 (D-12) lineage: env paths resolve __dirname-relative, not
 // process.cwd(). The per-package .env files were REMOVED (Phase 177
@@ -63,9 +64,7 @@ const optionalSecurityKey = z
  */
 const envBoolean = z
   .union([z.boolean(), z.string()])
-  .transform((v) =>
-    typeof v === "boolean" ? v : !["false", "0", "no", "off", ""].includes(v.trim().toLowerCase()),
-  );
+  .transform(parseEnvBoolean);
 
 export const envSchema = z.object({
   NODE_ENV: z

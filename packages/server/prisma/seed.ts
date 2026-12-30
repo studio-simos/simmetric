@@ -749,7 +749,8 @@ async function seedSystemConfig() {
     SERVER_PORT: "3000",
     COLLECTOR_PORT: "3210",
     SESSION_EXPIRY: "86400000",
-    ALLOW_REGISTRATION: "true",
+    // Phase 288 (D-02): matches CONFIG_DEFAULTS.ALLOW_REGISTRATION ("false").
+    ALLOW_REGISTRATION: "false",
     DISABLE_TELEMETRY: "true",
     BRANDING_APP_NAME: "Simmetric Chat",
     BRANDING_PRIMARY_COLOR: "#973C00",
