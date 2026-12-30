@@ -424,6 +424,18 @@ try {
       source.includes('the app exited before runtime.json appeared'),
       'the manifest wait must abort when the launched app exits',
     );
+    assert.ok(
+      source.includes("path.join(tempHome, 'Library', 'Preferences')"),
+      'the temp HOME must create Library/Preferences so default-keychain -s persists',
+    );
+    assert.ok(
+      source.includes("['default-keychain', '-d', 'user', '-s', keychain]"),
+      'the temp keychain must be selected as the user default inside the temp HOME',
+    );
+    assert.ok(
+      source.includes('default-keychain did not stick'),
+      'temp keychain setup must verify the default persisted with a fresh getter',
+    );
     for (const exported of [
       'parseArgs',
       'isAlive',

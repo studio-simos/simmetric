@@ -640,16 +640,27 @@ function cleanupShellProcesses(child, manifest, fallbackPgdata = null) {
 }
 
 /**
- * Create an empty, unlocked login keychain inside the temp HOME and select it
- * as the user's default keychain so the shell's OS-keyring boot (persistent
- * VAPID pair, session JWT) succeeds on a fresh runner. Without it
+ * Create an empty, unlocked keychain inside the temp HOME and select it as the
+ * user's default keychain so the shell's OS-keyring boot (persistent VAPID
+ * pair, session JWT) succeeds on a fresh runner. Without it
  * `SecKeychainCopyDomainDefault` fails with "A default keychain could not be
- * found" and the shell fails closed at boot. Mirrors the temporary signing
- * keychain used by release.yml.
+ * found" and the shell fails closed at boot. The temp HOME must carry both
+ * `Library/Keychains` and `Library/Preferences`: the user default lives in
+ * `~/Library/Preferences/com.apple.security.plist` and the setter silently
+ * does nothing without that directory. Mirrors the temporary signing keychain
+ * used by release.yml.
  */
 function prepareTempKeychain(tempHome) {
   const keychainsDir = path.join(tempHome, 'Library', 'Keychains');
+  // SecKeychainCopyDefault resolves the user default from
+  // $HOME/Library/Preferences/com.apple.security.plist (falling back to
+  // $HOME/Library/Keychains/login.keychain-db). Without the Preferences
+  // directory, `security default-keychain -s` exits 0 but never persists and
+  // the shell launched with HOME=tempHome still fails with "A default keychain
+  // could not be found" (-25307).
+  const prefsDir = path.join(tempHome, 'Library', 'Preferences');
   fs.mkdirSync(keychainsDir, { recursive: true });
+  fs.mkdirSync(prefsDir, { recursive: true });
   // Never name it login.keychain-db: on macOS 15 arm64 runners
   // `security unlock-keychain` on a temp keychain with the login name fails
   // with error 51 even with the right password; any other name works.
@@ -664,6 +675,7 @@ function prepareTempKeychain(tempHome) {
         `security ${args[0]} failed (${String(result.status)}): ${(result.stderr || result.stdout || '').trim()}`,
       );
     }
+    return result;
   };
   const tempEnv = { ...process.env, HOME: tempHome };
   // Random per-run password kept in memory only: an empty `-p ""` password
@@ -672,13 +684,19 @@ function prepareTempKeychain(tempHome) {
   runSecurity(['create-keychain', '-p', password, keychain], tempEnv);
   runSecurity(['set-keychain-settings', '-lut', '21600', keychain], tempEnv);
   runSecurity(['unlock-keychain', '-p', password, keychain], tempEnv);
-  // Select it as the default/search keychain both inside the temp HOME (the
-  // app is launched with HOME=tempHome) and for the runner user (securityd
-  // resolves the per-UID default), so the app finds it either way. The
-  // runner is ephemeral; the temp keychain is removed with tempHome.
-  for (const env of [tempEnv, process.env]) {
-    runSecurity(['default-keychain', '-s', keychain], env);
-    runSecurity(['list-keychains', '-d', 'user', '-s', keychain], env);
+  // Select it as the default/search keychain in the app's own environment
+  // (the shell is launched with HOME=tempHome). The real runner HOME is left
+  // untouched: the temp keychain disappears with tempHome.
+  runSecurity(['default-keychain', '-d', 'user', '-s', keychain], tempEnv);
+  runSecurity(['list-keychains', '-d', 'user', '-s', keychain], tempEnv);
+  // Prove the setting persisted with a fresh process before launching the
+  // shell: a no-op setter surfaces here as errSecNoDefaultKeychain (-25307).
+  const verify = runSecurity(['default-keychain', '-d', 'user'], tempEnv);
+  const shown = (verify.stdout || '').trim();
+  if (!shown.includes(path.basename(keychain))) {
+    throw new Error(
+      `default-keychain did not stick for HOME=${tempHome}: expected ${keychain}, got ${shown || '(empty)'}`,
+    );
   }
   return keychain;
 }
@@ -1429,6 +1447,14 @@ function selfTest() {
     assert(source.includes("'create-keychain'"), 'temp keychain must be created');
     assert(source.includes("'unlock-keychain'"), 'temp keychain must be unlocked');
     assert(source.includes("'default-keychain'"), 'temp keychain must become the default keychain');
+    assert(
+      source.includes("'Preferences'"),
+      'temp HOME needs Library/Preferences: default-keychain -s is a silent no-op without it',
+    );
+    assert(
+      source.includes('default-keychain did not stick'),
+      'temp keychain setup must verify the default persisted with a fresh getter',
+    );
     assert(
       source.includes("'simmetric-smoke.keychain-db'"),
       'the temp keychain must not use the login.keychain-db name (unlock fails with error 51)',
