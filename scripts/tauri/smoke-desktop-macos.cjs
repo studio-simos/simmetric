@@ -650,7 +650,10 @@ function cleanupShellProcesses(child, manifest, fallbackPgdata = null) {
 function prepareTempKeychain(tempHome) {
   const keychainsDir = path.join(tempHome, 'Library', 'Keychains');
   fs.mkdirSync(keychainsDir, { recursive: true });
-  const keychain = path.join(keychainsDir, 'login.keychain-db');
+  // Never name it login.keychain-db: on macOS 15 arm64 runners
+  // `security unlock-keychain` on a temp keychain with the login name fails
+  // with error 51 even with the right password; any other name works.
+  const keychain = path.join(keychainsDir, 'simmetric-smoke.keychain-db');
   const runSecurity = (args, env) => {
     const result = spawnSync('security', args, { env, encoding: 'utf8' });
     if (result.error) {
@@ -1406,6 +1409,10 @@ function selfTest() {
     assert(source.includes("'create-keychain'"), 'temp keychain must be created');
     assert(source.includes("'unlock-keychain'"), 'temp keychain must be unlocked');
     assert(source.includes("'default-keychain'"), 'temp keychain must become the default keychain');
+    assert(
+      source.includes("'simmetric-smoke.keychain-db'"),
+      'the temp keychain must not use the login.keychain-db name (unlock fails with error 51)',
+    );
     // Built at runtime so this assertion does not match its own literal.
     const emptyPasswordArg = "'-p'" + ", ''";
     assert(
