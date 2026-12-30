@@ -288,7 +288,7 @@ router.post("/initialize", async (req: Request, res: Response) => {
         //     shared default so the wizard cannot drift from the resolver.
         await upsertSystemConfigRow(tx, {
           key: "ALLOW_REGISTRATION",
-          value: CONFIG_DEFAULTS.ALLOW_REGISTRATION,
+          value: CONFIG_DEFAULTS.ALLOW_REGISTRATION ?? "false",
         });
 
         // (9) MODE-FLIP-FIRST: setup_wizard_mode → "completed" INSIDE the
