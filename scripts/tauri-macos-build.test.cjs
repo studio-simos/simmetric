@@ -553,6 +553,14 @@ try {
     }
     assert.match(mac, /signing=signed/, 'conditional signing state must record signed');
     assert.match(mac, /signing=unsigned/, 'conditional signing state must record unsigned');
+    const unsetPattern = new RegExp(
+      `for var in ${appleSecret('CERTIFICATE')} ${appleSecret('CERTIFICATE', 'PASSWORD')} ${appleSecret('SIGNING', 'IDENTITY')}[\\s\\S]*?unset "\\$var"`,
+    );
+    assert.match(
+      mac,
+      unsetPattern,
+      'tauri-bundles-macos must unset empty APPLE_* vars so tauri-cli never attempts a PKCS#12 import on the unsigned path',
+    );
 
     const signIdx = mac.indexOf('node scripts/tauri/sign-macos-resources.cjs');
     const buildIdx = mac.indexOf('scripts/tauri/build-macos-dmg.sh');

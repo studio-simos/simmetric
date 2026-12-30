@@ -695,6 +695,18 @@ jobs:
               SIGNED=1
             fi
           fi
+          # GitHub injects unset secrets as empty strings, and tauri-cli treats
+          # a present APPLE_CERTIFICATE as a signing request: it runs
+          # `security import -f pkcs12` on the empty value and fails with
+          # "Unable to decode the provided data" even on the unsigned path.
+          # Drop the empty APPLE_* variables before invoking Tauri.
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH \
+            APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              unset "$var"
+            fi
+          done
           KEYCHAIN="$RUNNER_TEMP/simmetric-signing.keychain-db"
           CERT_P12="$RUNNER_TEMP/simmetric-signing.p12"
           cleanup() {
