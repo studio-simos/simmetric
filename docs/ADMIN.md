@@ -43,7 +43,7 @@ Role assignment is performed via `POST /api/roles/assign` with a user ID and rol
 
 ## User Administration
 
-Admins can list all users and create new accounts manually. The user list shows account creation dates and assigned roles. The `ALLOW_REGISTRATION` environment variable gates registration: `true` allows open signup, `false` restricts creation to admins only.
+Admins can list all users and create new accounts manually. The user list shows account creation dates and assigned roles. `ALLOW_REGISTRATION` is resolved by one shared resolver across `POST /api/auth/register`, `GET /api/auth/auth-config` and the **Settings → Mail e registrazione** panel: environment presence (`true` / `false` / empty, parsed by `envBoolean`) wins over the global `SystemConfig` toggle, which wins over the shared default `false`. When the env var is present the panel shows the env gate (no switch); removing it from the deployment exposes the switch. Existing installations keep their stored row — no backfill or migration is performed (D-02). `docker/Dockerfile`, `.env.example` and `templates/compose/simmetric-chat.yaml` pin the literal `ALLOW_REGISTRATION=false`, while `docker/docker-compose.yml` and `docker/docker-compose.coolify.yml` default through `${ALLOW_REGISTRATION:-false}` (remove that line to use the UI switch).
 
 After creating a user, assign roles via the role assignment interface. A user can hold multiple roles; their effective permissions and menu sections are the union across all assigned roles. Role assignment uses an upsert pattern to prevent duplicate role bindings.
 
