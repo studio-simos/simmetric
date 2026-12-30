@@ -360,22 +360,39 @@ export async function getAllSettings(organizationId?: string): Promise<SettingsE
         readOnly: true,
       });
     } else {
+      // Phase 288 (D-01/D-03): ALLOW_REGISTRATION is the ENV-first exception.
+      // The entry must agree with the single resolver behind POST /register
+      // and GET /auth/auth-config, so it is derived through the shared pure
+      // helper instead of the generic DB > ENV chain below: a PRESENT env var
+      // (including "") wins, the DB row is never reported as shadowing ENV
+      // (`envShadowedByDb`), and the value is the resolved "true"/"false".
+      const allowPolicy =
+        key === "ALLOW_REGISTRATION" ? resolveSelfRegistrationPolicyFrom(envValue, dbValue) : null;
       // All other keys: DB > ENV > Default, always editable from UI
       settings.push({
         key,
-        value,
+        value: allowPolicy ? (allowPolicy.open ? "true" : "false") : value,
         readOnly: false,
         // D-08 (Phase 176): presence-only hint — a non-empty env var exists
         // for this non-readonly key. Boolean-only, never carries the value
         // (T-176-01). Consumers such as the ALLOW_REGISTRATION env gate and
         // the "defined by environment too" notes rely on this presence
         // meaning, so it is NOT narrowed to the DB-wins case (WR-02).
-        ...(hasEnvOverride ? { envOverridden: true } : {}),
+        // Phase 288 (D-03): for ALLOW_REGISTRATION alone, presence includes
+        // the empty string (envPresent), matching its env-first resolver.
+        ...(allowPolicy
+          ? allowPolicy.envPresent
+            ? { envOverridden: true }
+            : {}
+          : hasEnvOverride
+            ? { envOverridden: true }
+            : {}),
         // WR-02/WR-03: the narrower "ENV present but shadowed by a non-empty
         // DB row" signal for the runtime-params note ("stored value takes
         // precedence"). The seeded empty sentinel leaves ENV in effect
-        // (value = dbValue || env) and must not set this flag.
-        ...(hasEnvOverride && dbValue !== undefined && dbValue !== ""
+        // (value = dbValue || env) and must not set this flag. Phase 288:
+        // ALLOW_REGISTRATION is ENV-first and never emits it.
+        ...(!allowPolicy && hasEnvOverride && dbValue !== undefined && dbValue !== ""
           ? { envShadowedByDb: true }
           : {}),
       });

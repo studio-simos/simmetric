@@ -236,6 +236,9 @@ export interface SettingsEntry {
   // row exists; consumers that need "ENV is currently ineffective" must read
   // `envShadowedByDb` instead (WR-02). Never carries a value (T-176-01:
   // display-only presence hint; the env VALUE is never exposed).
+  // Phase 288 (D-01/D-03): ALLOW_REGISTRATION is the exception — ENV presence
+  // wins (including the empty string), `value` is the resolved "true"/"false",
+  // and `envShadowedByDb` is never emitted for that key.
   envOverridden?: boolean;
   // Phase 282 (WR-02): set only when a non-empty env var exists AND a
   // non-empty DB row actually shadows it (value = DB; env ignored). The
