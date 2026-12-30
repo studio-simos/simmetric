@@ -710,11 +710,14 @@ jobs:
             # Import the base64 p12 into a temporary keychain (mode 0600 cert,
             # keychain removed in the EXIT trap). Never echo secret material.
             ( umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12" )
-            security create-keychain -p "" "$KEYCHAIN"
+            # Random per-run keychain password kept in memory: an empty `-p ""`
+            # made `security unlock-keychain` fail with error 51 on macOS 15.
+            KEYCHAIN_PW="$(openssl rand -hex 24)"
+            security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
             security set-keychain-settings -lut 21600 "$KEYCHAIN"
-            security unlock-keychain -p "" "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
             security import "$CERT_P12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN" >/dev/null
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
             security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
             security find-identity -v -p codesigning "$KEYCHAIN"
             # Inside-out: dylibs/.node bundles first, executables after with

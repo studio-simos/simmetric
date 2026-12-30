@@ -577,9 +577,12 @@ function prepareTempKeychain(tempHome) {
     }
   };
   const tempEnv = { ...process.env, HOME: tempHome };
-  runSecurity(['create-keychain', '-p', '', keychain], tempEnv);
+  // Random per-run password kept in memory only: an empty `-p ""` password
+  // made `security unlock-keychain` fail with error 51 on macOS 15 runners.
+  const password = crypto.randomBytes(24).toString('hex');
+  runSecurity(['create-keychain', '-p', password, keychain], tempEnv);
   runSecurity(['set-keychain-settings', '-lut', '21600', keychain], tempEnv);
-  runSecurity(['unlock-keychain', '-p', '', keychain], tempEnv);
+  runSecurity(['unlock-keychain', '-p', password, keychain], tempEnv);
   // Select it as the default/search keychain both inside the temp HOME (the
   // app is launched with HOME=tempHome) and for the runner user (securityd
   // resolves the per-UID default), so the app finds it either way. The
@@ -1307,6 +1310,12 @@ function selfTest() {
     assert(source.includes("'create-keychain'"), 'temp keychain must be created');
     assert(source.includes("'unlock-keychain'"), 'temp keychain must be unlocked');
     assert(source.includes("'default-keychain'"), 'temp keychain must become the default keychain');
+    // Built at runtime so this assertion does not match its own literal.
+    const emptyPasswordArg = "'-p'" + ", ''";
+    assert(
+      !source.includes(emptyPasswordArg),
+      'the temp keychain must use a random password: empty -p "" fails unlock with error 51',
+    );
   });
 
   check('gui-honesty', () => {
