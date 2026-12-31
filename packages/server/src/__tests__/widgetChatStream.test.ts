@@ -121,6 +121,9 @@ jest.mock("../services/systemConfigService", () => ({
   getSetting: jest.fn(async (key: string) => ({
     value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
   })),
+  // Phase 290 (DIAG-01): widget requests never consult SHOW_SERVER_ERRORS;
+  // tests flip this to `true` to pin the generic widget boundary.
+  isShowServerErrorsEnabled: jest.fn(async () => false),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -182,7 +185,7 @@ import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { runAgentStreaming } from "../agent/orchestrator";
 import { recordWidgetEvent } from "../services/widgetAnalyticsService";
-import { getSetting } from "../services/systemConfigService";
+import { getSetting, isShowServerErrorsEnabled } from "../services/systemConfigService";
 import { logEvent } from "../services/eventLogService";
 
 const app = createApp();
@@ -1374,4 +1377,80 @@ describe("POST /api/internal/widget/chat/stream — ADMIN_PRIVACY_MODE matrix (D
       });
     },
   );
+});
+
+// Phase 290 (DIAG-01, D-03): the widget is a public surface — even when an
+// admin turns SHOW_SERVER_ERRORS on, the widget SSE frame and pre-SSE HTTP
+// error bodies stay generic and never carry code/detail. The server never
+// reads the setting for a widget request.
+describe("POST /api/internal/widget/chat/stream — SHOW_SERVER_ERRORS on keeps widget generic (DIAG-01)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    seedPrismaForStream();
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      organizationId: "org-widget-default",
+    });
+    (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
+      value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+    }));
+    (isShowServerErrorsEnabled as jest.Mock).mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    (isShowServerErrorsEnabled as jest.Mock).mockResolvedValue(false);
+  });
+
+  it("relayed SSE error frame carries no code/detail", async () => {
+    (runAgentStreaming as jest.Mock).mockRejectedValue(
+      new Error("Bearer s3cr3t-token postgresql://user:pass@db <html>body</html>"),
+    );
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "hi" });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("event: error");
+    expect(res.text).toContain('"error":"Agent execution failed"');
+    expect(res.text).not.toContain('"code":');
+    expect(res.text).not.toContain('"detail":');
+    expect(res.text).not.toContain("s3cr3t");
+    expect(res.text).not.toContain("postgresql://");
+    expect(res.text).not.toContain("<html>");
+    expect(isShowServerErrorsEnabled).not.toHaveBeenCalled();
+  });
+
+  it("pre-SSE 400 invalid-body proxy error stays generic", async () => {
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({});
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid request body");
+    expect(res.body.code).toBeUndefined();
+    expect(res.body.detail).toBeUndefined();
+    expect(isShowServerErrorsEnabled).not.toHaveBeenCalled();
+  });
+
+  it("pre-SSE 404 chat_not_found stays canonical with no additive fields", async () => {
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "hi", chatId: CHAT_ID });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({
+      error: {
+        code: "chat_not_found",
+        message: "Chat not found",
+        requestId: expect.any(String),
+      },
+    });
+    expect(res.body.code).toBeUndefined();
+    expect(res.body.detail).toBeUndefined();
+    expect(isShowServerErrorsEnabled).not.toHaveBeenCalled();
+  });
 });

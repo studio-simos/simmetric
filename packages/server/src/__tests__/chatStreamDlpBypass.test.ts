@@ -60,6 +60,9 @@ jest.mock("../services/systemConfigService", () => ({
   getSetting: jest.fn(async (key: string) => ({
     value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
   })),
+  // Phase 290 (DIAG-01): default-off — the legacy error payload stays
+  // byte-identical.
+  isShowServerErrorsEnabled: jest.fn(async () => false),
 }));
 // Mock the dlp plugin module: keep the REAL scan/bypass logic
 // (scanContent/progressiveDLPFlush come from dlpFilter and run unmocked via
@@ -315,6 +318,38 @@ describe("chat/stream — DLP role bypass (260829-n95)", () => {
     });
 
     expect((logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.rag_context_match")).toBe(false);
+  });
+
+  // Phase 290 (DIAG-01, D-03/D-05): with SHOW_SERVER_ERRORS off (default) the
+  // catch-all SSE payload must stay byte-identical to the legacy frame and no
+  // error detail may enter persisted content/metadata.
+  it("default-off error frame stays byte-identical and metadata carries no detail", async () => {
+    setConfig("true", "[]");
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken("partial answer");
+        throw new Error("Bearer s3cr3t-token postgresql://user:pass@db <html>body</html>");
+      },
+    );
+
+    const text = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, { message: "hello" });
+
+    expect(text).toContain('event: error\ndata: {"error":"Agent execution failed"}\n\n');
+    expect(text).not.toContain('"code":');
+    expect(text).not.toContain('"detail":');
+    expect(text).not.toContain("s3cr3t");
+
+    const createCalls = (prisma.chatMessage.create as jest.Mock).mock.calls as Array<
+      Array<{ data: { metadata?: string } }>
+    >;
+    for (const call of createCalls) {
+      const metadata = call[0]?.data?.metadata;
+      if (!metadata) continue;
+      const parsed = JSON.parse(metadata) as Record<string, unknown>;
+      expect(parsed).not.toHaveProperty("code");
+      expect(parsed).not.toHaveProperty("detail");
+      expect(metadata).not.toContain("s3cr3t");
+    }
   });
 
   // Widget path: the internal widget route funnels into the SAME
