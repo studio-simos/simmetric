@@ -12,14 +12,14 @@ import { ChatMessageItem } from "@/components/chat/chat-message";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatMessage } from "@/lib/chat-types";
 
-function renderMessage(message: ChatMessage) {
+function renderMessage(message: ChatMessage, onRetry?: () => void) {
   // ChatMessageItem renders SimmetricLogo, which reads the branding query: the real
   // component path stays exercised through a provider rather than a mock.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <ChatMessageItem message={message} />
+        <ChatMessageItem message={message} {...(onRetry ? { onRetry } : {})} />
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -82,5 +82,23 @@ describe("ChatMessageItem surfaces", () => {
     expect(screen.getByText("Online")).toBeTruthy();
     expect(screen.getByText("Domanda")).toBeTruthy();
     expect(screen.queryByText(/Fonti/)).toBeNull();
+  });
+
+  // jsdom non calcola il layout: il contratto di classi fissa la riga dei
+  // metadati/controlli che va a capo su mobile invece di creare uno scroll
+  // orizzontale nel contenitore dei messaggi (verifica browser in 289-UAT).
+  it("wraps the metadata and controls row and keeps the actions grouped", () => {
+    renderMessage(
+      { ...assistant, metadata: { ...assistant.metadata, modelUsed: "deepseek-v4.1-flash:1017-cloud" } },
+      () => {},
+    );
+    const copyButton = screen.getByRole("button", { name: "Copia" });
+    const row = copyButton.closest("div.mt-2");
+    expect(row).not.toBeNull();
+    expect(row).toHaveClass("flex", "flex-wrap", "items-center", "gap-x-2", "gap-y-1");
+    expect(row).not.toHaveClass("gap-2");
+    const actions = copyButton.parentElement as HTMLElement;
+    expect(actions).toHaveClass("flex", "shrink-0", "items-center", "gap-1");
+    expect(actions).toContainElement(screen.getByRole("button", { name: "Rigenera" }));
   });
 });

@@ -243,7 +243,7 @@ export function ChatMessageItem({
         {!streaming && message.status !== "error" ? (
           <div
             className={cn(
-              "mt-2 flex items-center gap-2 text-xs text-muted-foreground transition-opacity",
+              "mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground transition-opacity",
               "opacity-100 group-hover:opacity-100",
             )}
           >
@@ -251,14 +251,16 @@ export function ChatMessageItem({
             <ChatCostBadge cost={message.metadata?.cost} />
             {message.metadata?.modelUsed ? <span>{message.metadata.modelUsed}</span> : null}
             {time ? <time dateTime={message.createdAt}>{time}</time> : null}
-            <ActionButton label={copied ? t("chat.copied") : t("chat.copy")} onClick={copy}>
-              {copied ? <Check className="h-4 w-4 text-brand" /> : <Copy className="h-4 w-4" />}
-            </ActionButton>
-            {onRetry ? (
-              <ActionButton label={t("chat.regenerate")} onClick={onRetry}>
-                <RefreshCw className="h-4 w-4" />
+            <span className="flex shrink-0 items-center gap-1">
+              <ActionButton label={copied ? t("chat.copied") : t("chat.copy")} onClick={copy}>
+                {copied ? <Check className="h-4 w-4 text-brand" /> : <Copy className="h-4 w-4" />}
               </ActionButton>
-            ) : null}
+              {onRetry ? (
+                <ActionButton label={t("chat.regenerate")} onClick={onRetry}>
+                  <RefreshCw className="h-4 w-4" />
+                </ActionButton>
+              ) : null}
+            </span>
           </div>
         ) : null}
       </div>
