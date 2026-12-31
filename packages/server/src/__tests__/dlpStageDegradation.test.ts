@@ -205,7 +205,7 @@ import { isChatDestinationLocal } from "../services/chatDestinationService";
 import { logger } from "../utils/logger";
 import { generateTestToken } from "./helpers/mockAuth";
 import { registerFilter } from "../filters/filterRegistry";
-import { dlpPlugin } from "../filters/plugins/dlp";
+import { dlpPlugin, getAndClearDlpMatches } from "../filters/plugins/dlp";
 import {
   CHAT_DLP_STAGES,
   tagDlpStage,
@@ -649,6 +649,8 @@ describe("chat DLP stage diagnostics and dlp_blocked classification (291-03)", (
     const meta = errorCalls[0]![1] as { stage?: unknown; boundary?: unknown };
     expect(meta.stage).toBe("agent");
     expect(String(meta.boundary)).toMatch(/^code=internal_error class=Error$/);
+    // WR-06: a failed streaming turn clears the per-chat DLP match buffer.
+    expect(getAndClearDlpMatches).toHaveBeenCalledWith(CHAT_ID);
     assertStageHygiene(SENTINEL);
   });
 });
@@ -717,6 +719,8 @@ describe("chat DLP safe degradation — vault, scanner and RAG failures (291-03)
     expect(metadata).not.toHaveProperty("secretDestination");
     expect(prisma.chatSecret.create).not.toHaveBeenCalled();
     expect(vaultWarns().length).toBeGreaterThan(0);
+    // WR-06: the non-streaming route clears the plugin match buffer at turn end.
+    expect(getAndClearDlpMatches).toHaveBeenCalledWith(CHAT_ID);
     assertStageHygiene(SECRET_VALUE);
   });
 

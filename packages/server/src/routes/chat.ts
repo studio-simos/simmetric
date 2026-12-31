@@ -459,6 +459,10 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
   // single field remains accepted for older clients.
   const requestedDocumentIds =
     attachedDocumentIds ?? (attachedDocumentId ? [attachedDocumentId as string] : []);
+  // Phase 291 (code-review WR-06): the non-streaming route runs the DLP plugin
+  // inlet/outlet but never consumes the per-chat match buffer — clear it when
+  // the turn ends so stale counts never bleed into the next streaming turn.
+  let dlpCleanupChatId: string | null = null;
 
   try {
     // Phase 274 (D-07): privacy-aware workspace write gate — JWT entry point
@@ -519,6 +523,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       });
       chatCreatedInThisRequest = true;
     }
+    dlpCleanupChatId = chat.id;
 
     // Phase 232 (COST-02, D-01): the widget-session attach — the NON-STREAMING twin
     // of the streaming arm above (the header carries the session ID; absent on the
@@ -975,6 +980,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       stage,
     });
     chatInternalErrorResponse(res, classified, gate);
+  } finally {
+    // WR-06: always drop any per-chat DLP match buffer left by the plugin.
+    if (dlpCleanupChatId) getAndClearDlpMatches(dlpCleanupChatId);
   }
 });
 
@@ -2252,6 +2260,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       }
     }
   } catch (err: unknown) {
+    // Phase 291 (code-review WR-06): a failed/aborted streaming turn never
+    // reaches the normal getAndClearDlpMatches below — clear the per-chat
+    // match buffer here so stale counts never leak into the next turn.
+    if (chat) getAndClearDlpMatches(chat.id);
     const stage = stageOfError(err);
     const classified = classifyChatError(
       err,
