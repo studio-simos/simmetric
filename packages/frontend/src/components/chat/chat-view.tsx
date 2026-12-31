@@ -1008,6 +1008,7 @@ export function ChatView({
             }}
             onAttachFiles={chatAttachment.attachFiles}
             onRemoveAttachment={chatAttachment.remove}
+            onRetryAttachment={chatAttachment.retry}
             invocableSkills={invocableSkills}
             hiddenConnectorProviders={hiddenConnectorProviders}
             archiveIds={archiveIds}

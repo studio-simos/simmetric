@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import type { TFunction } from "i18next";
-import { Paperclip, X } from "lucide-react";
+import { Paperclip, RotateCcw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
@@ -16,6 +16,7 @@ export interface AttachmentChipProps {
   progress: number;
   error: string | null;
   onRemove: () => void;
+  onRetry?: () => void;
 }
 
 function statusText(status: ChatAttachmentStatus, progress: number, t: TFunction): string | null {
@@ -25,7 +26,14 @@ function statusText(status: ChatAttachmentStatus, progress: number, t: TFunction
   return null;
 }
 
-export function AttachmentChip({ name, status, progress, error, onRemove }: AttachmentChipProps) {
+export function AttachmentChip({
+  name,
+  status,
+  progress,
+  error,
+  onRemove,
+  onRetry,
+}: AttachmentChipProps) {
   const { t } = useTranslation();
   const label = statusText(status, progress, t);
 
@@ -39,6 +47,18 @@ export function AttachmentChip({ name, status, progress, error, onRemove }: Atta
           <span className="truncate text-destructive">{error}</span>
         ) : null}
       </span>
+      {status === "error" && onRetry ? (
+        <button
+          type="button"
+          aria-label={t("chat.attachment.retry")}
+          onClick={onRetry}
+          className={cn(
+            "flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+          )}
+        >
+          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+        </button>
+      ) : null}
       <button
         type="button"
         aria-label={t("chat.attachment.remove")}

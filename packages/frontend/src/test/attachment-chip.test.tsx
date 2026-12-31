@@ -62,4 +62,22 @@ describe("AttachmentChip", () => {
     expect(screen.getByText(i18n.t("chat.attachment.cancelled"))).toBeTruthy();
     expect(screen.queryByText("Ingestion non riuscita")).toBeNull();
   });
+
+  it("renders the localized retry button on error and fires onRetry", () => {
+    const onRetry = vi.fn();
+    render(
+      <AttachmentChip
+        name={name}
+        status="error"
+        progress={0}
+        error="upload boom"
+        onRemove={vi.fn()}
+        onRetry={onRetry}
+      />,
+    );
+    const retryButton = screen.getByRole("button", { name: i18n.t("chat.attachment.retry") });
+    fireEvent.click(retryButton);
+    expect(onRetry).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: i18n.t("chat.attachment.remove") })).toBeTruthy();
+  });
 });

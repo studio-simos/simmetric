@@ -322,12 +322,55 @@ describe("Composer", () => {
       },
     });
     expect(screen.getByText("Manuale.pdf")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      i18n.t("chat.attachment.uploading", { progress: 30 }),
-    );
+    expect(
+      screen.getByText(i18n.t("chat.attachment.uploading", { progress: 30 })),
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: i18n.t("chat.attachment.remove") }),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["uploading", "chat.attachment.blockedProcessing", null],
+    ["processing", "chat.attachment.blockedProcessing", null],
+    ["error", "chat.attachment.blockedError", "upload boom"],
+  ] as const)(
+    "explains why a %s attachment blocks the send and still disables send",
+    (status, key, error) => {
+      const onSend = vi.fn();
+      renderComposer({
+        onSend,
+        attachment: {
+          documents: [attachedDocument({ id: null, status, progress: 0, error })],
+          canAttach: true,
+        },
+      });
+      expect(screen.getByText(i18n.t(key, { name: "Manuale.pdf" }))).toBeInTheDocument();
+      const box = textarea();
+      fireEvent.change(box, { target: { value: "Ciao" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onSend).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: i18n.t("chat.send") })).toBeDisabled();
+    },
+  );
+
+  it("routes the chip retry button to onRetryAttachment with the document key", () => {
+    const onRetryAttachment = vi.fn();
+    renderComposer({
+      attachment: {
+        documents: [
+          attachedDocument({ key: "k9", id: null, status: "error", error: "upload boom" }),
+        ],
+        canAttach: true,
+      },
+      onRetryAttachment,
+    });
+    expect(screen.getByText(i18n.t("chat.attachment.blockedError", { name: "Manuale.pdf" })))
+      .toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: i18n.t("chat.attachment.retry") }),
+    );
+    expect(onRetryAttachment).toHaveBeenCalledWith("k9");
   });
 
   it("renders one removable chip per attached document and removes by key", () => {

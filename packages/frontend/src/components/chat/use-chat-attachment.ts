@@ -40,6 +40,8 @@ export interface UseChatAttachmentReturn {
   /** True while a new document can still be added (D-01 cap). */
   canAttach: boolean;
   attachFiles: (files: File[]) => void;
+  /** Retry an errored entry: re-upload the retained File or re-poll when an id exists. */
+  retry: (key: string) => void;
   remove: (key: string) => void;
 }
 
@@ -51,6 +53,7 @@ interface AttachmentKey {
 interface PollToken {
   cancelled: boolean;
   timer: ReturnType<typeof setTimeout> | null;
+  attempts: number;
 }
 
 /**
@@ -79,16 +82,19 @@ function activeDocumentCount(documents: readonly AttachedDocument[]): number {
 export function useChatAttachment(
   workspaceId: string | null,
   chatId: string | null,
-  options?: { pollIntervalMs?: number },
+  options?: { pollIntervalMs?: number; maxPollAttempts?: number },
 ): UseChatAttachmentReturn {
   const { t } = useTranslation();
   const [documents, setDocuments] = useState<AttachedDocument[]>([]);
 
   const pollIntervalMs = options?.pollIntervalMs ?? 1500;
+  const maxPollAttempts = options?.maxPollAttempts ?? 40;
   /** Latest list, readable synchronously from async callbacks. */
   const documentsRef = useRef<AttachedDocument[]>([]);
   /** One upload controller per entry key. */
   const uploadsRef = useRef<Map<string, AbortController>>(new Map());
+  /** Original File per entry key, retained so a failed upload can be retried. */
+  const filesRef = useRef<Map<string, File>>(new Map());
   /** One poll token per document id. */
   const pollsRef = useRef<Map<string, PollToken>>(new Map());
   /** Bumped on every scope switch/unmount: a stale callback does nothing. */
@@ -143,11 +149,20 @@ export function useChatAttachment(
   const poll = useCallback(
     (documentId: string, entryKey: string, attachmentKey: AttachmentKey): void => {
       stopPoll(documentId);
-      const token: PollToken = { cancelled: false, timer: null };
+      const token: PollToken = { cancelled: false, timer: null, attempts: 0 };
       pollsRef.current.set(documentId, token);
+
+      const giveUp = (): void => {
+        updateEntry(entryKey, {
+          status: "error",
+          error: tRef.current("chat.attachment.processingTimeout"),
+        });
+        stopPoll(documentId);
+      };
 
       const tick = async () => {
         if (token.cancelled) return;
+        token.attempts += 1;
         try {
           const response = await fetchDocumentStatus(documentId);
           if (token.cancelled) return;
@@ -172,6 +187,11 @@ export function useChatAttachment(
               status: "error",
               error: tRef.current("chat.attachment.failed"),
             });
+            stopPoll(documentId);
+            return;
+          }
+          if (token.attempts >= maxPollAttempts) {
+            giveUp();
             return;
           }
           updateEntry(entryKey, { status: "processing", progress: response.progress });
@@ -191,14 +211,19 @@ export function useChatAttachment(
             }
             return;
           }
-          // A transient hiccup must not kill a healthy ingestion.
+          // A transient hiccup must not kill a healthy ingestion, but the
+          // attempt cap still bounds it so a stuck document cannot spin forever.
+          if (token.attempts >= maxPollAttempts) {
+            giveUp();
+            return;
+          }
           token.timer = setTimeout(tick, pollIntervalMs);
         }
       };
 
       void tick();
     },
-    [pollIntervalMs, setDocumentsSynced, stopPoll, updateEntry],
+    [maxPollAttempts, pollIntervalMs, setDocumentsSynced, stopPoll, updateEntry],
   );
 
   // Switching chat or workspace switches the draft too: the new list is read
@@ -238,6 +263,61 @@ export function useChatAttachment(
     };
   }, [workspaceId, chatId, poll, stopAllPolls, abortAllUploads]);
 
+  const startUpload = useCallback(
+    (entryKey: string, file: File, attachmentKey: AttachmentKey): void => {
+      const generation = generationRef.current;
+      const controller = new AbortController();
+      uploadsRef.current.set(entryKey, controller);
+      updateEntry(entryKey, { status: "uploading", progress: 0, error: null });
+
+      void (async () => {
+        try {
+          const uploaded = await uploadDocument({
+            file,
+            workspaceId: attachmentKey.workspaceId as string,
+            signal: controller.signal,
+            onProgress: (percent) => {
+              if (!controller.signal.aborted && generation === generationRef.current) {
+                updateEntry(entryKey, { progress: percent });
+              }
+            },
+          });
+          if (controller.signal.aborted || generation !== generationRef.current) return;
+          if (uploadsRef.current.get(entryKey) === controller) {
+            uploadsRef.current.delete(entryKey);
+          }
+
+          updateEntry(entryKey, {
+            id: uploaded.id,
+            name: uploaded.name,
+            status: "processing",
+            progress: uploaded.progress,
+          });
+          if (attachmentKey.workspaceId) {
+            writeAttachments(
+              attachmentKey.workspaceId,
+              attachmentKey.chatId,
+              storedFrom(documentsRef.current),
+            );
+          }
+          poll(uploaded.id, entryKey, attachmentKey);
+        } catch (failure) {
+          if (uploadsRef.current.get(entryKey) === controller) {
+            uploadsRef.current.delete(entryKey);
+          }
+          if (controller.signal.aborted || generation !== generationRef.current) return;
+          if (failure instanceof DOMException && failure.name === "AbortError") return;
+          updateEntry(entryKey, {
+            status: "error",
+            error:
+              failure instanceof Error ? failure.message : tRef.current("chat.attachment.failed"),
+          });
+        }
+      })();
+    },
+    [poll, updateEntry],
+  );
+
   const attachFiles = useCallback(
     (files: File[]): void => {
       if (!workspaceId) return;
@@ -246,14 +326,11 @@ export function useChatAttachment(
       const accepted = files.slice(0, remaining);
       if (accepted.length === 0) return;
 
-      const generation = generationRef.current;
       const attachmentKey: AttachmentKey = { workspaceId, chatId };
 
       for (const file of accepted) {
         const entryKey = nextKey();
-        const controller = new AbortController();
-        uploadsRef.current.set(entryKey, controller);
-
+        filesRef.current.set(entryKey, file);
         setDocumentsSynced((previous) => [
           ...previous,
           {
@@ -265,54 +342,41 @@ export function useChatAttachment(
             error: null,
           },
         ]);
-
-        void (async () => {
-          try {
-            const uploaded = await uploadDocument({
-              file,
-              workspaceId,
-              signal: controller.signal,
-              onProgress: (percent) => {
-                if (!controller.signal.aborted && generation === generationRef.current) {
-                  updateEntry(entryKey, { progress: percent });
-                }
-              },
-            });
-            if (controller.signal.aborted || generation !== generationRef.current) return;
-            uploadsRef.current.delete(entryKey);
-
-            updateEntry(entryKey, {
-              id: uploaded.id,
-              name: uploaded.name,
-              status: "processing",
-              progress: uploaded.progress,
-            });
-            writeAttachments(
-              attachmentKey.workspaceId ?? "",
-              attachmentKey.chatId,
-              storedFrom(documentsRef.current),
-            );
-            poll(uploaded.id, entryKey, attachmentKey);
-          } catch (failure) {
-            uploadsRef.current.delete(entryKey);
-            if (controller.signal.aborted || generation !== generationRef.current) return;
-            if (failure instanceof DOMException && failure.name === "AbortError") return;
-            updateEntry(entryKey, {
-              status: "error",
-              error:
-                failure instanceof Error ? failure.message : tRef.current("chat.attachment.failed"),
-            });
-          }
-        })();
+        startUpload(entryKey, file, attachmentKey);
       }
     },
-    [workspaceId, chatId, nextKey, poll, setDocumentsSynced, updateEntry],
+    [workspaceId, chatId, nextKey, setDocumentsSynced, startUpload],
+  );
+
+  const retry = useCallback(
+    (key: string): void => {
+      const entry = documentsRef.current.find((doc) => doc.key === key);
+      if (!entry) return;
+      // Settled entries have nothing to retry.
+      if (entry.status === "ready" || entry.status === "cancelled") return;
+
+      const attachmentKey: AttachmentKey = { workspaceId, chatId };
+      const retained = filesRef.current.get(key);
+      if (retained && (entry.status === "error" || (entry.status === "uploading" && !entry.id))) {
+        // Re-upload the retained File under the same entry key (no duplicate).
+        uploadsRef.current.get(key)?.abort();
+        uploadsRef.current.delete(key);
+        startUpload(key, retained, attachmentKey);
+        return;
+      }
+      if (entry.id) {
+        updateEntry(key, { status: "processing", error: null });
+        poll(entry.id, entry.key, attachmentKey);
+      }
+    },
+    [workspaceId, chatId, startUpload, updateEntry, poll],
   );
 
   const remove = useCallback(
     (key: string): void => {
       const entry = documentsRef.current.find((doc) => doc.key === key);
       if (!entry) return;
+      filesRef.current.delete(key);
 
       const abortLocal = (): void => {
         uploadsRef.current.get(key)?.abort();
@@ -415,6 +479,7 @@ export function useChatAttachment(
     documents,
     canAttach: activeDocumentCount(documents) < MAX_ATTACHED_DOCUMENTS,
     attachFiles,
+    retry,
     remove,
   };
 }
