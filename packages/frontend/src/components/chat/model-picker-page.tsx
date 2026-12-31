@@ -71,7 +71,7 @@ export function ModelPickerPage() {
         <PageBreadcrumbs items={[{ label: t("model.picker.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pt-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("model.picker.subtitle")}</p>
 
         {modelsQuery.isLoading ? (

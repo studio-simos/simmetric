@@ -35,7 +35,7 @@ function ViewerShell({ children }: { children: ReactNode }) {
           </Link>
         </Button>
       </PageHeader>
-      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">{children}</div>
+      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pt-4 pb-12">{children}</div>
     </div>
   );
 }

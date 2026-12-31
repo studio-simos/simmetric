@@ -257,7 +257,7 @@ export function UploadsPage() {
         <PageBreadcrumbs items={[{ label: t("knowledge.uploads.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pt-4 pb-12">
         {showDocumentsLink || showWikiLink ? (
           <div className="flex flex-wrap items-center gap-2">
             {showDocumentsLink ? (

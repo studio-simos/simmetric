@@ -66,7 +66,7 @@ export function ArchivesPage() {
         />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-4 pb-12">
         {archivesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="grid gap-4 sm:grid-cols-2">
             <Skeleton className="h-32 w-full" />

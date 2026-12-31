@@ -114,7 +114,7 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
         <div
           role="status"
           aria-label={t("common.loading")}
-          className="mx-auto w-full max-w-4xl space-y-4 px-4"
+          className="mx-auto w-full max-w-4xl space-y-4 px-4 pt-4"
         >
           <Skeleton className="h-8 w-64" />
           <Skeleton className="h-24 w-full" />
@@ -206,7 +206,7 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
         />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pt-4 pb-12">
         <div className="flex flex-wrap items-start gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-sm text-muted-foreground">

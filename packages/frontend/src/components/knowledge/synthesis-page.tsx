@@ -54,7 +54,7 @@ export function SynthesisPage() {
         />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("knowledge.synthesis.subtitle")}</p>
 
         <div className="flex flex-wrap items-end gap-3">

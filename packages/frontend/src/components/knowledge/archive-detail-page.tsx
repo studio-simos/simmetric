@@ -65,7 +65,7 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
         <PageHeader actions={<PageActions />}>
           <Skeleton className="h-5 w-40" />
         </PageHeader>
-        <div className="mx-auto w-full max-w-4xl space-y-4 px-4">
+        <div className="mx-auto w-full max-w-4xl space-y-4 px-4 pt-4">
           <Skeleton className="h-20 w-full" />
           <Skeleton className="h-48 w-full" />
         </div>
@@ -130,7 +130,7 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
         />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pt-4 pb-12">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             {archive.description ? (

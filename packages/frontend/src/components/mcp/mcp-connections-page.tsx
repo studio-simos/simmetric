@@ -272,7 +272,7 @@ export function McpConnectionsPage({
         <PageBreadcrumbs items={[{ label: t("routeMeta.mcpConnections.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pt-4 pb-12">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <p className="max-w-2xl text-sm text-muted-foreground">
             {t("routeMeta.mcpConnections.description")}

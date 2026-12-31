@@ -91,7 +91,7 @@ export function ChatsOverviewPage() {
         <PageBreadcrumbs items={[{ label: t("chat.overview.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pt-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("chat.overview.subtitle")}</p>
 
         {loading ? (

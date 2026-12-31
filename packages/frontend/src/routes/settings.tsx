@@ -71,7 +71,7 @@ export function SettingsLayout() {
       </PageHeader>
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* Mobile: slide-out menu from the left */}
-        <div className="shrink-0 border-b px-3 pb-3 md:hidden">
+        <div className="shrink-0 border-b px-3 pt-3 pb-3 md:hidden">
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
               <Button

@@ -141,7 +141,7 @@ export function ArchivePageView({ archiveId, slug }: { archiveId: string; slug: 
         )}
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pt-4 pb-12">
         {pageQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="space-y-3">
             <Skeleton className="h-8 w-64" />

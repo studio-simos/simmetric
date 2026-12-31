@@ -71,7 +71,7 @@ function ToolsPage() {
       <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[]} />
       </PageHeader>
-      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pt-4 pb-12">
         {withPlugins.map((section) => (
           <section key={section.labelKey}>
             <h2 className="mb-3 text-xs font-medium tracking-wide text-muted-foreground uppercase">

@@ -106,7 +106,7 @@ export function ModelComparePage() {
         <PageBreadcrumbs items={[{ label: t("modelCompare.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 px-3 pb-3">
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 px-3 pt-3 pb-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
           <p className="text-sm text-muted-foreground">{t("modelCompare.subtitle")}</p>
           {workspaceName !== null ? (

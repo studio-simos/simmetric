@@ -137,7 +137,7 @@ export function MarketplaceDetailPage() {
         />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl space-y-5 px-4 pb-14">
+      <div className="mx-auto w-full max-w-3xl space-y-5 px-4 pt-4 pb-14">
         <Button asChild variant="ghost" size="sm" className="gap-1">
           <Link to="/mcp-marketplace">
             <ArrowLeft className="h-4 w-4" /> {t("marketplace.backToCatalog")}

@@ -97,7 +97,7 @@ function CatchAll() {
       <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={trail} />
       </PageHeader>
-      <div className="mx-auto w-full max-w-6xl px-4 pb-12">
+      <div className="mx-auto w-full max-w-6xl px-4 pt-4 pb-12">
         <PluginFrontendEntry entry={entry} onFail={markPluginEntryFailed} />
       </div>
     </div>

@@ -27,7 +27,7 @@ export function AnalyticsPage() {
         <PageBreadcrumbs items={[{ label: t("analytics.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-6xl space-y-3 px-4 pb-12">
+      <div className="mx-auto w-full max-w-6xl space-y-3 px-4 pt-4 pb-12">
         <Tabs defaultValue="system" className="space-y-3">
           <TabsList className="w-full justify-start overflow-x-auto">
             <TabsTrigger value="system">{t("analytics.tabs.system")}</TabsTrigger>

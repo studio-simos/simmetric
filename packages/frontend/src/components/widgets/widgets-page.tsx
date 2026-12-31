@@ -85,7 +85,7 @@ export function WidgetsPage() {
         <PageBreadcrumbs items={[{ label: t("widgets.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-14">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pt-4 pb-14">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <p className="max-w-2xl text-sm text-muted-foreground">{t("widgets.subtitle")}</p>
           {canManage ? (

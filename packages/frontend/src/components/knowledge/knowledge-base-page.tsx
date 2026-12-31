@@ -32,7 +32,7 @@ export function KnowledgeBasePage() {
         <PageBreadcrumbs items={[{ label: t("knowledge.wiki.title") }]} />
       </PageHeader>
 
-      <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pt-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("knowledge.wiki.subtitle")}</p>
 
         <Link
