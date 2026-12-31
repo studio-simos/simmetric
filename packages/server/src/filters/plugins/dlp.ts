@@ -68,7 +68,7 @@ function addDlpMatches(chatId: string, matches: DlpMatchCount[]): void {
  * (spec §4.6: the log is for traceability, not content reconstruction).
  */
 async function resolveDlpBypassRoles(
-  ctx: Pick<FilterContext, "userRoles" | "chatId" | "userId" | "source">,
+  ctx: Pick<FilterContext, "userRoles" | "chatId" | "userId" | "source" | "metadata">,
 ): Promise<string[]> {
   if (!ctx.userRoles || ctx.userRoles.length === 0) return [];
 
@@ -86,16 +86,23 @@ async function resolveDlpBypassRoles(
 
   const intersected = ctx.userRoles.filter(r => bypassRoles.includes(r));
   if (intersected.length > 0) {
-    // Fire-and-forget: an audit-log failure must never block the chat (D-03
-    // non-blocking convention shared with publishSSEEvent/recordWidgetEvent).
-    // Promise.resolve(...) guards mock/void logEvent impls (no .catch on
-    // undefined).
-    void Promise.resolve(
-      logEvent("dlp", ctx.chatId, "dlp.bypassed", ctx.userId, {
-        roles: intersected,
-        ...(ctx.source ? { source: ctx.source } : {}),
-      }),
-    ).catch(() => {});
+    // Phase 291 (DLP-01, D-01): a non-streaming turn runs both the inlet and
+    // the outlet plugin on the SAME request; the route marks the outlet ctx
+    // once the inlet already emitted the single per-turn bypass audit, so the
+    // event fires exactly once (never a duplicate dlp.bypassed row).
+    const alreadyLogged = ctx.metadata?.dlpBypassAlreadyLogged === true;
+    if (!alreadyLogged) {
+      // Fire-and-forget: an audit-log failure must never block the chat (D-03
+      // non-blocking convention shared with publishSSEEvent/recordWidgetEvent).
+      // Promise.resolve(...) guards mock/void logEvent impls (no .catch on
+      // undefined).
+      void Promise.resolve(
+        logEvent("dlp", ctx.chatId, "dlp.bypassed", ctx.userId, {
+          roles: intersected,
+          ...(ctx.source ? { source: ctx.source } : {}),
+        }),
+      ).catch(() => {});
+    }
   }
   return intersected;
 }

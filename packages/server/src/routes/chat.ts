@@ -768,7 +768,11 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       workspaceId,
       userId: req.userId!,
       role: "assistant",
-      metadata: {},
+      // Phase 291 (DLP-01, D-01): the inlet already emitted the single
+      // dlp.bypassed audit for this non-streaming turn when the acting user's
+      // roles intersect DLP_BYPASS_ROLES — mark the outlet so the plugin does
+      // not log it a second time (still honoured for non-bypass turns).
+      metadata: dlpEnabled && !dlpScanEnabled ? { dlpBypassAlreadyLogged: true } : {},
       streaming: false,
       // 260829-ms8: JWT route — always "chat" (widget never enters here).
       source: "chat",
