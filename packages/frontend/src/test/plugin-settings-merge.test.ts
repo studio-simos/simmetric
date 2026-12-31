@@ -68,6 +68,14 @@ vi.mock("@/queries/use-auth", () => ({
     isSuccess: true,
     refetch: () => {},
   }),
+  // The settings layout reads breadcrumb reachability (D-04/D-07): unknown
+  // menu sections fail open, so the mapped crumbs render as links.
+  useMenuSections: () => ({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+    isSuccess: false,
+  }),
 }));
 
 vi.mock("@/queries/use-license-feature", () => ({
