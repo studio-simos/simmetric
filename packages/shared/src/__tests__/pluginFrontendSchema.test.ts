@@ -124,6 +124,35 @@ describe("TB-05 — frontend module entry schema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("accepts a breadcrumbParent with a root-relative routePath and labels or labelKey", () => {
+    expect(
+      frontendModuleEntrySchema.safeParse({
+        ...VALID_ENTRY,
+        breadcrumbParent: {
+          routePath: "/saas-admin",
+          labels: { en: "Admin dashboard", it: "Dashboard amministratore" },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      frontendModuleEntrySchema.safeParse({
+        ...VALID_ENTRY,
+        breadcrumbParent: { routePath: "/saas-admin", labelKey: "settings.title" },
+      }).success,
+    ).toBe(true);
+    // The field is optional: the existing no-parent entry keeps validating.
+    expect(frontendModuleEntrySchema.safeParse(VALID_ENTRY).success).toBe(true);
+  });
+
+  it("rejects a breadcrumbParent whose routePath is missing, empty or relative", () => {
+    for (const routePath of [undefined, "", "saas-admin"]) {
+      const parent = routePath === undefined ? {} : { routePath };
+      expect(
+        frontendModuleEntrySchema.safeParse({ ...VALID_ENTRY, breadcrumbParent: parent }).success,
+      ).toBe(false);
+    }
+  });
+
   it("rejects an unknown slot", () => {
     expect(frontendModuleEntrySchema.safeParse({ ...VALID_ENTRY, slot: "app.widget" }).success).toBe(false);
   });

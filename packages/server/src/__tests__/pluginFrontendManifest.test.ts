@@ -208,6 +208,35 @@ describe("TB-05 — modules response decorator", () => {
     expect(assetCookie).toMatch(/HttpOnly/i);
   });
 
+  it("round-trips an optional breadcrumbParent through buildFrontendManifest", async () => {
+    const breadcrumbParent = {
+      routePath: "/saas-admin",
+      labels: { en: "Admin dashboard" },
+    };
+    const app = await buildApp(
+      [
+        {
+          id: "saas-members",
+          pluginId: "stub-plugin",
+          slot: "app.route",
+          moduleUrl: "/api/plugin-assets/stub/entry.js",
+          routePath: "/saas-members",
+          breadcrumbParent,
+        },
+      ],
+      tempDir,
+    );
+    (getCachedUserWithRoles as jest.Mock).mockResolvedValue(ADMIN_USER);
+
+    const res = await request(app)
+      .get("/api/plugin-manifest-probe")
+      .set("Authorization", "Bearer token");
+
+    expect(res.status).toBe(200);
+    expect(res.body.frontend.modules).toHaveLength(1);
+    expect(res.body.frontend.modules[0].breadcrumbParent).toEqual(breadcrumbParent);
+  });
+
   it("sets Cookie Secure only when the request itself arrived over TLS", async () => {
     const app = await buildApp(
       [{ id: "pricing", pluginId: "stub-plugin", slot: "settings.section", moduleUrl: "/api/plugin-assets/stub/entry.js" }],
