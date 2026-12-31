@@ -47,8 +47,10 @@ export function ArchivesPage() {
           <>
             {canWrite ? (
               <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="mr-2 h-4 w-4" />
-                {t("knowledge.wiki.newArchive")}
+                <Plus className="sm:hidden" aria-hidden="true" />
+                <span className="sr-only sm:not-sr-only">
+                  {t("knowledge.wiki.newArchive")}
+                </span>
               </Button>
             ) : null}
             {/* Same reason as documents: the create button owns the free space. */}

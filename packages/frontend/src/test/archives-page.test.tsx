@@ -12,10 +12,11 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
+import { i18n } from "@/i18n";
 import { ArchivesPage } from "@/components/knowledge/archives-page";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
@@ -178,5 +179,50 @@ describe("ArchivesPage", () => {
     await screen.findByText("Manuale");
     expect(screen.queryByRole("button", { name: /rinomina/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /elimina/i })).toBeNull();
+  });
+});
+
+// jsdom non calcola il layout Tailwind: questo blocco fissa il contratto di
+// classi dell'header compatto. Il controllo a 320px in un browser reale su
+// /archives (nessuno scroll orizzontale, breadcrumb leggibile, PageActions
+// visibile) resta la verifica manuale della fase (vedi 289-VALIDATION.md,
+// Manual-Only Verifications).
+describe("ArchivesPage header a 320px (contratto classi)", () => {
+  it("compatta il bottone Nuovo archivio mantenendo PageActions visibili", async () => {
+    mockApi();
+    renderPage();
+
+    await screen.findByText("Manuale");
+    const header = document.querySelector("header");
+    if (header === null) throw new Error("PageHeader did not render a <header>");
+    const actions = header.children[header.children.length - 1] as HTMLElement;
+    expect(actions).toHaveClass("shrink-0", "ml-auto");
+
+    const createButton = within(header).getByRole("button", { name: "Nuovo archivio" });
+    const createIcon = createButton.querySelector("svg");
+    expect(createIcon).toHaveClass("sm:hidden");
+    expect(createIcon).not.toHaveClass("mr-2");
+    const createLabel = createButton.querySelector("span");
+    expect(createLabel).toHaveClass("sr-only", "sm:not-sr-only");
+    expect(createLabel).toHaveTextContent("Nuovo archivio");
+
+    const languagePrefix = `${i18n.t("common.language")}: `;
+    const themePrefix = i18n.t("common.themeCurrent").split("{{name}}")[0] ?? "";
+    expect(
+      within(actions).getByRole("button", {
+        name: (accessibleName) => accessibleName.startsWith(languagePrefix),
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(actions).getByRole("button", {
+        name: (accessibleName) => accessibleName.startsWith(themePrefix),
+      }),
+    ).toBeInTheDocument();
+
+    const breadcrumbNav = within(header).getByRole("navigation");
+    expect(breadcrumbNav).toHaveClass("min-w-0");
+    expect(
+      within(breadcrumbNav).getByRole("heading", { name: "Archivi" }),
+    ).toHaveClass("min-w-0", "truncate");
   });
 });
