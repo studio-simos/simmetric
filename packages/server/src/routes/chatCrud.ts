@@ -425,7 +425,12 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
 
     let updated: Awaited<ReturnType<typeof persistEdit>>;
     try {
-      updated = await withDlpStage("dlp.vault", persistEdit);
+      // WR-02: only a transaction that writes vault rows is a dlp.vault
+      // stage; a plain edit transaction failure stays an untagged internal
+      // error (stage "agent", code internal_error).
+      updated = entries.length > 0
+        ? await withDlpStage("dlp.vault", persistEdit)
+        : await persistEdit();
     } catch (err: unknown) {
       if (entries.length === 0) throw err;
       // Phase 291 (DLP-01, D-05): a vault write failure must never persist an

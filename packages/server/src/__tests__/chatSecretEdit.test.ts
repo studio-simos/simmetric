@@ -923,4 +923,26 @@ describe("PUT edits — SHOW_SERVER_ERRORS pre-SSE error matrix (291, D-09)", ()
     expect(typeof warnMeta.requestId).toBe("string");
     expect(warnMeta.boundary).toMatch(/^code=dlp\.vault class=Error$/);
   });
+
+  it("no-vault edit transaction failure → 500 internal_error and stage agent (WR-02)", async () => {
+    seedEdit();
+    mockIsShowServerErrorsEnabled.mockResolvedValue(true);
+    (prisma.$transaction as jest.Mock).mockRejectedValueOnce(
+      new Error(`db down ${SENTINEL}`),
+    );
+
+    const res = await editMessage("nuovo contenuto pulito");
+
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe("internal_error");
+    expect(res.body.code).toBe("internal_error");
+    expect(res.body.detail).toBe("Internal error");
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL);
+
+    const meta = mockLogger.error.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(meta.stage).toBe("agent");
+    expect(meta.boundary).toMatch(/^code=internal_error class=Error$/);
+    expect(typeof meta.requestId).toBe("string");
+    assertLogHygiene(SENTINEL);
+  });
 });
