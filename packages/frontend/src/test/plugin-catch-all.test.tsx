@@ -20,7 +20,7 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -66,6 +66,31 @@ const SSO_ENTRY = {
   routePath: "/sso",
   order: 10,
   labels: LABELS,
+};
+
+// D-06/D-07 fixtures: the parent dashboard and a child page that names it.
+const PARENT_LABELS = { it: "Dash amministrazione", en: "Admin Dashboard" };
+const CHILD_LABELS = { it: "Organizzazioni", en: "Organizations" };
+
+const SAAS_PARENT_ENTRY = {
+  id: "saas-admin-dashboard",
+  pluginId: "saas",
+  slot: "app.route",
+  moduleUrl: `${ASSETS_BASE}/saas-admin-dashboard.js`,
+  routePath: "/saas-admin",
+  order: 10,
+  labels: PARENT_LABELS,
+};
+
+const SAAS_CHILD_ENTRY = {
+  id: "saas-organizations",
+  pluginId: "saas",
+  slot: "app.route",
+  moduleUrl: `${ASSETS_BASE}/saas-organizations.js`,
+  routePath: "/saas-organizations",
+  order: 20,
+  labels: CHILD_LABELS,
+  breadcrumbParent: { routePath: "/saas-admin", labels: PARENT_LABELS },
 };
 
 async function seedReady(modules: unknown[]): Promise<void> {
@@ -153,6 +178,13 @@ describe("catch-all route /$", () => {
       "aria-current",
       "page",
     );
+    // No-field SSO entry: the trail stays Strumenti / page (direct child).
+    const nav = screen.getByRole("navigation", { name: i18n.t("common.breadcrumb") });
+    expect(within(nav).getByRole("link", { name: i18n.t("strumenti.breadcrumb.root") })).toHaveAttribute(
+      "href",
+      "/strumenti",
+    );
+    expect(within(nav).queryByRole("link", { name: LABEL })).toBeNull();
   });
 
   it("renders the shared 404 when no entry matches the pathname", async () => {
@@ -195,5 +227,51 @@ describe("catch-all route /$", () => {
       "data-entry-id",
       "sso-settings-panel",
     );
+  });
+
+  it("links the plugin breadcrumb parent when the filtered manifest keeps it", async () => {
+    await i18n.changeLanguage("it");
+    await seedReady([SAAS_PARENT_ENTRY, SAAS_CHILD_ENTRY]);
+
+    await renderCatchAll("/saas-organizations");
+
+    expect(await screen.findByTestId("plugin-entry")).toHaveAttribute(
+      "data-entry-id",
+      "saas-organizations",
+    );
+    expect(screen.getByRole("link", { name: "Dash amministrazione" })).toHaveAttribute(
+      "href",
+      "/saas-admin",
+    );
+    expect(screen.getByRole("heading", { name: "Organizzazioni" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("renders the parent label as plain text when the parent entry is filtered out", async () => {
+    await i18n.changeLanguage("it");
+    await seedReady([SAAS_CHILD_ENTRY]);
+
+    await renderCatchAll("/saas-organizations");
+
+    expect(await screen.findByTestId("plugin-entry")).toBeInTheDocument();
+    expect(screen.getByText("Dash amministrazione")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Dash amministrazione" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Organizzazioni" })).toBeInTheDocument();
+  });
+
+  it("omits the parent crumb when no parent entry exists and no label resolves", async () => {
+    await i18n.changeLanguage("it");
+    await seedReady([{ ...SAAS_CHILD_ENTRY, breadcrumbParent: { routePath: "/saas-admin" } }]);
+
+    await renderCatchAll("/saas-organizations");
+
+    expect(await screen.findByTestId("plugin-entry")).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Percorso di navigazione" });
+    expect(nav).toHaveTextContent("Organizzazioni");
+    expect(nav).not.toHaveTextContent("/saas-admin");
+    expect(within(nav).getByRole("link", { name: "Strumenti" })).toBeInTheDocument();
+    expect(within(nav).queryByRole("link", { name: "Organizzazioni" })).toBeNull();
   });
 });
