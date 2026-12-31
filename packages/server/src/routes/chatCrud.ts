@@ -23,7 +23,7 @@ import { sendInternalServerError } from "../utils/httpError";
 // mask the edited content with the same active-pattern masking core before
 // persistence and keep ChatSecret vault rows consistent transactionally.
 import * as encryptionService from "../services/encryptionService";
-import { getSetting } from "../services/systemConfigService";
+import { isDlpEnabled } from "../services/dlpEnabledService";
 import { getDlpBypassRoles } from "../filters/plugins/dlp";
 import { resolveActiveScanPatterns } from "../services/dlpFilter";
 import {
@@ -283,7 +283,9 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
     // otherwise the masked/[REDACTED] or unscanned content persists and any
     // stale vault rows for this message are deleted.
     const roleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    // Phase 291 (DLP-02, D-07): the edit gate resolves through the single
+    // fail-safe isDlpEnabled() wrapper (truth table + read-failure → enabled).
+    const dlpEnabled = await isDlpEnabled();
     const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(roleNames)).length === 0;
     // WR-18: the edit has no request override — the selection it evaluates and
     // records is the chat's saved provider/model.

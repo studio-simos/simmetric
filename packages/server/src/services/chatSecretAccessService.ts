@@ -16,11 +16,12 @@
  *     + the dlp:unmask effective permission from the same req.user payload).
  *   - `isChatSecretOwner`: explicit `chat.createdBy === userId`; NULL fails
  *     closed and there is no admin/workspace-role bypass.
- *   - `isDlpEnabledForChatSecrets`: the global DLP_ENABLED setting must be
- *     exactly "true".
+ *   - `isDlpEnabledForChatSecrets`: thin alias of the single fail-safe
+ *     isDlpEnabled() resolver (Phase 291, D-07) — kept exported for existing
+ *     callers/tests.
  *   - `isChatSecretRevealAllowed`: all four gates; any thrown error is false.
  */
-import { getSetting } from "./systemConfigService";
+import { isDlpEnabled } from "./dlpEnabledService";
 import { isChatDestinationLocal } from "./chatDestinationService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
@@ -70,9 +71,13 @@ export function isChatSecretOwner(
   return Boolean(chat?.createdBy && chat.createdBy === userId);
 }
 
-/** DLP must be enabled globally for chat-secret reveal to be allowed. */
+/**
+ * DLP must be enabled globally for chat-secret reveal to be allowed.
+ * Phase 291 (D-07): thin alias of the single shared resolver — no inline
+ * DLP_ENABLED comparison here.
+ */
 export async function isDlpEnabledForChatSecrets(): Promise<boolean> {
-  return (await getSetting("DLP_ENABLED")).value === "true";
+  return isDlpEnabled();
 }
 
 /**
