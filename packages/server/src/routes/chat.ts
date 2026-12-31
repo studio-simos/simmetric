@@ -59,6 +59,7 @@ import { getAndClearDlpMatches, getDlpBypassRoles, countByType, type DlpMatchCou
 // each provider-call row (client-wrapper/dispatch) already fed the Map.
 import { getAndClearPrivacyRunSummary, mergePrivacyIntoLatestUserMessage } from "../services/privacyLedgerService";
 import { getSetting, isShowServerErrorsEnabled } from "../services/systemConfigService";
+import { isDlpEnabled } from "../services/dlpEnabledService";
 import {
   classifyChatError,
   withChatErrorDetail,
@@ -543,7 +544,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // a non-widget JWT turn, the explicit chat owner and a local non-:cloud
     // destination resolved through the turn chain.
     const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpEnabled = await isDlpEnabled();
     const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
     // WR-12: the effective selection for THIS turn (request override wins over
     // the chat's saved values) — used for vault eligibility AND recorded on
@@ -1285,7 +1286,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const firstEffectiveDocumentId = effectiveDocumentIds[0];
 
     // Check DLP setting (used for ragContext logging + final output log below)
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpEnabled = await isDlpEnabled();
 
     // DLP source tag (quick 260829-ms8, DLP_FEATURES_SPEC §2.1): this shared
     // core serves BOTH the JWT chat route and the internal widget route, so

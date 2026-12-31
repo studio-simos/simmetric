@@ -463,6 +463,20 @@ export function resolveShowServerErrors(
   return !["false", "0", "no", "off", ""].includes(normalized);
 }
 
+/**
+ * Phase 291 (DLP-02, D-07) — the ONE boolean truth table for DLP_ENABLED,
+ * mirroring resolveShowServerErrors / parseEnvBoolean: false only for
+ * "false", "0", "no", "off", "" after trim+lowercase (absent/null is also
+ * false); every other value is true. Fail-safe toward masking: an unknown or
+ * garbage non-empty spelling resolves enabled, never silently disabled.
+ */
+export function resolveDlpEnabledValue(
+  raw: string | null | undefined,
+): boolean {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return !["false", "0", "no", "off", ""].includes(normalized);
+}
+
 export const setConfigSchema = z.object({
   key: configKeySchema,
   value: z.string(),

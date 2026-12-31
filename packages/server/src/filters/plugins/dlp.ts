@@ -8,6 +8,7 @@ import { scanContentAsync, resolveActiveScanPatterns } from "../../services/dlpF
 import { createSecretAllocator, maskChatSecrets } from "../../services/chatMaskingService";
 import type { ChatSecretEntry } from "../../services/chatSecretService";
 import { getSetting } from "../../services/systemConfigService";
+import { isDlpEnabled } from "../../services/dlpEnabledService";
 import { logEvent } from "../../services/eventLogService";
 
 /**
@@ -126,7 +127,7 @@ export const dlpPlugin: FilterPlugin = {
   outletStreaming: true,
 
   inlet: async (ctx: FilterContext): Promise<FilterContext | void> => {
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpEnabled = await isDlpEnabled();
     if (!dlpEnabled) return;
 
     // 260829-n95: role bypass — skip ALL scanning for this request.
@@ -187,7 +188,7 @@ export const dlpPlugin: FilterPlugin = {
   },
 
   outlet: async (ctx: FilterContext): Promise<FilterContext | void> => {
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpEnabled = await isDlpEnabled();
     if (!dlpEnabled) return;
 
     if (ctx.streaming) return;

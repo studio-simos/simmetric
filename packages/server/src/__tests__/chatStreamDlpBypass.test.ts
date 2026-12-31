@@ -422,3 +422,71 @@ describe("chat/stream — DLP role bypass (260829-n95)", () => {
     });
   });
 });
+
+// Phase 291 (DLP-02, D-07): the raw DLP_ENABLED spelling matrix — truthy
+// spellings mask on the wire and in the persisted canonical, false spellings
+// let the raw message reach the model with no DLP audit event.
+describe("chat/stream — DLP_ENABLED truth table spelling matrix (291-01)", () => {
+  const token = generateTestToken("admin-001");
+  const USER_PII = "Reach me at user.pii@example.com please";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    seedPrismaForStream();
+    jwtUser = {
+      id: "admin-001",
+      roles: [{ role: { name: "member", permissions: [] } }],
+    };
+  });
+
+  it.each([
+    ["1", true],
+    ["TRUE", true],
+    ["yes", true],
+    ["0", false],
+    ["no", false],
+    ["off", false],
+    ["", false],
+  ] as const)(
+    "DLP_ENABLED=%j → masking %s on the stream and in persisted content",
+    async (dlpEnabledRaw, masked) => {
+      setConfig(dlpEnabledRaw, "[]");
+      mockStream();
+
+      const text = await postSSE(
+        `/api/workspaces/${WORKSPACE_ID}/chat/stream`,
+        token,
+        { message: USER_PII },
+      );
+
+      const createCalls = (prisma.chatMessage.create as jest.Mock).mock.calls as Array<
+        Array<{ data: { role: string; content: string } }>
+      >;
+      const userCall = createCalls.find((c) => c[0]?.data?.role === "user")?.[0];
+      const assistantCall = createCalls.find((c) => c[0]?.data?.role === "assistant")?.[0];
+      expect(userCall).toBeDefined();
+      expect(assistantCall).toBeDefined();
+
+      if (masked) {
+        expect(text).not.toContain("ops@example.com");
+        expect(text).toContain("[REDACTED]");
+        expect(userCall!.data.content).not.toContain("user.pii@example.com");
+        expect(userCall!.data.content).toContain("[REDACTED]");
+        expect(assistantCall!.data.content).not.toContain("ops@example.com");
+        expect(
+          (logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.output_match"),
+        ).toBe(true);
+      } else {
+        expect(text).toContain("ops@example.com");
+        expect(userCall!.data.content).toContain("user.pii@example.com");
+        expect(assistantCall!.data.content).toContain("ops@example.com");
+        expect(
+          (logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.output_match"),
+        ).toBe(false);
+        expect(
+          (logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.input_match"),
+        ).toBe(false);
+      }
+    },
+  );
+});
