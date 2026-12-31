@@ -28,10 +28,14 @@ import { scanContentAsync, resolveActiveScanPatterns } from "../services/dlpFilt
 // Phase 281 (DLP-02): pattern-aware streaming scanner, encrypted vault and
 // local-destination eligibility for chat secrets.
 import {
-  createStreamingSecretScanner,
+  type StreamingSecretScanner,
   type ChatSecretEntry,
 } from "../services/chatMaskingService";
-import { writeChatSecretsInTx } from "../services/chatSecretService";
+import {
+  writeChatSecretsInTx,
+  redactChatSecretPlaceholders,
+} from "../services/chatSecretService";
+import { createSafeStreamingScanner } from "../services/dlpSafeScanner";
 import type { Prisma } from "@prisma/client";
 import {
   CHAT_SECRET_DESTINATION_METADATA_KEY,
@@ -593,50 +597,79 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         chatSecretVault: { allowVault: vaultEligible, reservedText: message },
       }),
     );
-    const processedMessage = inletCtx.message;
-    const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
+    let processedMessage = inletCtx.message;
+    let userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
       ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
       : [];
 
     // Save user message — Phase 281 (D-05): persist the MASKED canonical form
     // produced by the vault-aware inlet (placeholder or [REDACTED]).
-    const userMessageMetadata: Record<string, unknown> = {
-      ...(effectiveDocumentIds.length > 0
-        ? { attachedDocumentIds: effectiveDocumentIds }
-        : {}),
-      ...(userSecretEntries.length > 0
-        ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
-        : {}),
-    };
-    const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
-      chatId: chat.id,
-      role: "user",
-      content: processedMessage,
-      // Legacy read-through: the column keeps the first effective id.
-      ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-      // D-05: the array is the canonical per-message record; WR-12 adds the
-      // effective turn selection alongside vault rows.
-      ...(Object.keys(userMessageMetadata).length > 0
-        ? { metadata: JSON.stringify(userMessageMetadata) }
-        : {}),
-      // CR-03 (185-05, D-04): explicit org stamp.
-      organizationId: req.organizationId!,
+    const buildUserMessageData = (
+      content: string,
+      includeSecretDestination: boolean,
+    ): Prisma.ChatMessageUncheckedCreateInput => {
+      const metadata: Record<string, unknown> = {
+        ...(effectiveDocumentIds.length > 0
+          ? { attachedDocumentIds: effectiveDocumentIds }
+          : {}),
+        ...(includeSecretDestination
+          ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+          : {}),
+      };
+      return {
+        chatId: chat.id,
+        role: "user",
+        content,
+        // Legacy read-through: the column keeps the first effective id.
+        ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+        // D-05: the array is the canonical per-message record; WR-12 adds the
+        // effective turn selection alongside vault rows.
+        ...(Object.keys(metadata).length > 0
+          ? { metadata: JSON.stringify(metadata) }
+          : {}),
+        // CR-03 (185-05, D-04): explicit org stamp.
+        organizationId: req.organizationId!,
+      };
     };
     const userSecretScope = {
       organizationId: chat.organizationId || req.organizationId!,
       workspaceId,
       chatId: chat.id,
     };
-    // WR-05: the user row and its vault rows commit atomically.
-    const userMessage = userSecretEntries.length > 0
-      ? await withDlpStage("dlp.vault", () =>
-          prisma.$transaction(async (tx) => {
-            const created = await tx.chatMessage.create({ data: userMessageData });
-            await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
-            return created;
-          }),
-        )
-      : await prisma.chatMessage.create({ data: userMessageData });
+    // WR-05: the user row and its vault rows commit atomically. Phase 291
+    // (DLP-01, D-05): a vault failure degrades to a redacted canonical with
+    // zero vault rows (never an unrevealable [SECRET_N]) and the turn continues.
+    let userMessage: { id: string };
+    if (userSecretEntries.length > 0) {
+      const entriesToVault = userSecretEntries;
+      try {
+        userMessage = await prisma.$transaction(async (tx) => {
+          const created = await tx.chatMessage.create({
+            data: buildUserMessageData(processedMessage, true),
+          });
+          await writeChatSecretsInTx(tx, created.id, userSecretScope, entriesToVault);
+          return created;
+        });
+      } catch (err: unknown) {
+        logger.warn("[agent] DLP vault write failed — degrading to [REDACTED]", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.vault", err),
+          stage: "dlp.vault",
+        });
+        processedMessage = redactChatSecretPlaceholders(
+          processedMessage,
+          entriesToVault.map((entry) => entry.placeholder),
+        );
+        userSecretEntries = [];
+        userMessage = await prisma.chatMessage.create({
+          data: buildUserMessageData(processedMessage, false),
+        });
+      }
+    } else {
+      userMessage = await prisma.chatMessage.create({
+        data: buildUserMessageData(processedMessage, false),
+      });
+    }
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(userMessage.id);
 
@@ -744,8 +777,8 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       // Phase 281 (D-01/D-05): vault-aware outlet — same eligibility as inlet.
       chatSecretVault: { allowVault: vaultEligible, reservedText: result.response },
     });
-    const finalResponse = outletCtx.message;
-    const assistantSecretEntries: ChatSecretEntry[] = Array.isArray(outletCtx.metadata["chatSecretEntries"])
+    let finalResponse = outletCtx.message;
+    let assistantSecretEntries: ChatSecretEntry[] = Array.isArray(outletCtx.metadata["chatSecretEntries"])
       ? (outletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
       : [];
 
@@ -821,16 +854,46 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       workspaceId,
       chatId: chat.id,
     };
+    const redactedAssistantFallbackData = (): Prisma.ChatMessageUncheckedCreateInput => ({
+      ...assistantMessageData,
+      content: finalResponse,
+      metadata: JSON.stringify({
+        sources: result.sources,
+        toolCalls: result.toolCalls,
+        iterations: result.iterations,
+        tokenUsage: result.tokenUsage ?? null,
+        cost: result.cost ?? null,
+        modelUsed: result.resolvedModel ?? null,
+        modelProvider: result.providerType ?? null,
+      }),
+    });
+    const persistVaultedAssistantNs = async (): Promise<{ id: string }> => {
+      const entriesToVault = assistantSecretEntries;
+      try {
+        return await prisma.$transaction(async (tx) => {
+          const created = await tx.chatMessage.create({ data: assistantMessageData });
+          await writeChatSecretsInTx(tx, created.id, assistantSecretScope, entriesToVault);
+          return created;
+        });
+      } catch (err: unknown) {
+        // Phase 291 (DLP-01, D-05): a vault failure degrades to a redacted
+        // canonical with zero vault rows and lets the turn complete.
+        logger.warn("[agent] DLP vault write failed — degrading to [REDACTED]", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.vault", err),
+          stage: "dlp.vault",
+        });
+        const placeholders = entriesToVault.map((entry) => entry.placeholder);
+        finalResponse = redactChatSecretPlaceholders(finalResponse, placeholders);
+        finalForUserNs = redactChatSecretPlaceholders(finalForUserNs, placeholders);
+        assistantSecretEntries = [];
+        return prisma.chatMessage.create({ data: redactedAssistantFallbackData() });
+      }
+    };
     // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault rows commit
     // atomically now that the message id can be allocated inside the transaction.
     const assistantMessage = assistantSecretEntries.length > 0
-      ? await withDlpStage("dlp.vault", () =>
-          prisma.$transaction(async (tx) => {
-            const created = await tx.chatMessage.create({ data: assistantMessageData });
-            await writeChatSecretsInTx(tx, created.id, assistantSecretScope, assistantSecretEntries);
-            return created;
-          }),
-        )
+      ? await persistVaultedAssistantNs()
       : await prisma.chatMessage.create({ data: assistantMessageData });
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(assistantMessage.id);
@@ -1354,7 +1417,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const inletCtx = await withDlpStage("dlp.inlet", () =>
       runInlet({
         message,
-        chatId: chat.id,
+        chatId: activeChat.id,
         workspaceId,
         userId: req.userId!,
         role: "user",
@@ -1367,8 +1430,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         chatSecretVault: { allowVault: vaultEligible, reservedText: message },
       }),
     );
-    const processedMessage = inletCtx.message;
-    const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
+    let processedMessage = inletCtx.message;
+    let userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
       ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
       : [];
 
@@ -1377,27 +1440,32 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // vault-aware inlet (placeholder or [REDACTED]), never the raw message.
     let persistedUserMessage: { id: string; content: string } | null = null;
     if (!isRegeneration) {
-      const userMessageMetadata: Record<string, unknown> = {
-        ...(effectiveDocumentIds.length > 0
-          ? { attachedDocumentIds: effectiveDocumentIds }
-          : {}),
-        ...(userSecretEntries.length > 0
-          ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
-          : {}),
-      };
-      const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
-        chatId: chat.id,
-        role: "user",
-        content: processedMessage,
-        // Legacy read-through: the column keeps the first effective id.
-        ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-        // D-05: the array is the canonical per-message record; WR-12 records
-        // the effective turn selection with the vault rows.
-        ...(Object.keys(userMessageMetadata).length > 0
-          ? { metadata: JSON.stringify(userMessageMetadata) }
-          : {}),
-        // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
-        organizationId: req.organizationId!,
+      const buildUserMessageData = (
+        content: string,
+        includeSecretDestination: boolean,
+      ): Prisma.ChatMessageUncheckedCreateInput => {
+        const metadata: Record<string, unknown> = {
+          ...(effectiveDocumentIds.length > 0
+            ? { attachedDocumentIds: effectiveDocumentIds }
+            : {}),
+          ...(includeSecretDestination
+            ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+            : {}),
+        };
+        return {
+          chatId: activeChat.id,
+          role: "user",
+          content,
+          // Legacy read-through: the column keeps the first effective id.
+          ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+          // D-05: the array is the canonical per-message record; WR-12 records
+          // the effective turn selection with the vault rows.
+          ...(Object.keys(metadata).length > 0
+            ? { metadata: JSON.stringify(metadata) }
+            : {}),
+          // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
+          organizationId: req.organizationId!,
+        };
       };
       const userSecretScope = {
         organizationId: chat.organizationId || req.organizationId!,
@@ -1405,15 +1473,39 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         chatId: chat.id,
       };
       // Phase 281 (D-03/D-09, WR-05): user row + vault rows commit atomically.
-      const userMessage = userSecretEntries.length > 0
-        ? await withDlpStage("dlp.vault", () =>
-            prisma.$transaction(async (tx) => {
-              const created = await tx.chatMessage.create({ data: userMessageData });
-              await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
-              return created;
-            }),
-          )
-        : await prisma.chatMessage.create({ data: userMessageData });
+      // Phase 291 (DLP-01, D-05): a vault failure degrades to a redacted
+      // canonical with zero vault rows and lets the turn continue.
+      let userMessage: { id: string };
+      if (userSecretEntries.length > 0) {
+        const entriesToVault = userSecretEntries;
+        try {
+          userMessage = await prisma.$transaction(async (tx) => {
+            const created = await tx.chatMessage.create({
+              data: buildUserMessageData(processedMessage, true),
+            });
+            await writeChatSecretsInTx(tx, created.id, userSecretScope, entriesToVault);
+            return created;
+          });
+        } catch (err: unknown) {
+          logger.warn("[agent/stream] DLP vault write failed — degrading to [REDACTED]", {
+            requestId: req.requestId,
+            boundary: describeBoundaryError("dlp.vault", err),
+            stage: "dlp.vault",
+          });
+          processedMessage = redactChatSecretPlaceholders(
+            processedMessage,
+            entriesToVault.map((entry) => entry.placeholder),
+          );
+          userSecretEntries = [];
+          userMessage = await prisma.chatMessage.create({
+            data: buildUserMessageData(processedMessage, false),
+          });
+        }
+      } else {
+        userMessage = await prisma.chatMessage.create({
+          data: buildUserMessageData(processedMessage, false),
+        });
+      }
       // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
       await indexChatMessageVector(userMessage.id);
       persistedUserMessage = { id: userMessage.id, content: processedMessage };
@@ -1497,12 +1589,22 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // 260829-ony: DB-backed patterns via scanContentAsync (built-in fallback
     // on DB failure — spec §2.4).
     if (dlpScanEnabled && effectiveRagContext && typeof effectiveRagContext === "string" && effectiveRagContext.trim()) {
-      const ragScan = await withDlpStage("dlp.scanner", () =>
-        scanContentAsync(effectiveRagContext),
-      );
-      if (ragScan.hasMatch) {
-        const matchTypes = [...new Set(ragScan.matches.map(m => m.type))];
-        await logEvent("dlp", chat.id, "dlp.rag_context_match", req.userId!, { matchTypes, source: dlpSource });
+      try {
+        const ragScan = await withDlpStage("dlp.scanner", () =>
+          scanContentAsync(effectiveRagContext),
+        );
+        if (ragScan.hasMatch) {
+          const matchTypes = [...new Set(ragScan.matches.map(m => m.type))];
+          await logEvent("dlp", chat.id, "dlp.rag_context_match", req.userId!, { matchTypes, source: dlpSource });
+        }
+      } catch (err: unknown) {
+        // Phase 291 (DLP-01, D-05): a RAG scan failure is a logged no-op —
+        // ragContext is not redacted per Phase 190 WR-02 D-13.
+        logger.warn("[agent/stream] DLP RAG scan failed — continuing", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.scanner", err),
+          stage: "dlp.scanner",
+        });
       }
     }
 
@@ -1511,22 +1613,45 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // thinking scanners so holdback/masking never diverge; the content
     // scanner allocates vault placeholders only for eligible local turns while
     // thinking always uses allowVault=false ([REDACTED], never revealable).
-    let contentScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
-    let thinkingScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
+    // Phase 291 (DLP-01, D-05): both scanners ride createSafeStreamingScanner
+    // so a scanner failure degrades to [REDACTED] instead of failing the turn.
+    let contentScanner: StreamingSecretScanner | null = null;
+    let thinkingScanner: StreamingSecretScanner | null = null;
+    let dlpScannerFailed = false;
     if (dlpScanEnabled) {
-      await withDlpStage("dlp.scanner", async () => {
+      const onScannerError = (phase: "create" | "push" | "flush", err: unknown): void => {
+        logger.warn("[agent/stream] DLP scanner degraded — emitting [REDACTED]", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.scanner", err),
+          stage: "dlp.scanner",
+        });
+      };
+      try {
         const activePatterns = await resolveActiveScanPatterns();
-        contentScanner = createStreamingSecretScanner({
-          patterns: activePatterns,
-          allowVault: vaultEligible,
-          reservedText: message + "\n" + processedMessage,
-        });
-        thinkingScanner = createStreamingSecretScanner({
-          patterns: activePatterns,
-          allowVault: false,
-          reservedText: "",
-        });
-      });
+        contentScanner = createSafeStreamingScanner(
+          {
+            patterns: activePatterns,
+            allowVault: vaultEligible,
+            reservedText: message + "\n" + processedMessage,
+          },
+          onScannerError,
+        );
+        thinkingScanner = createSafeStreamingScanner(
+          {
+            patterns: activePatterns,
+            allowVault: false,
+            reservedText: "",
+          },
+          onScannerError,
+        );
+      } catch (err: unknown) {
+        // Scanner setup failed: the onToken/onThinking no-scanner arms emit
+        // [REDACTED] (never raw) while DLP is on, and the turn keeps going.
+        dlpScannerFailed = true;
+        contentScanner = null;
+        thinkingScanner = null;
+        onScannerError("create", err);
+      }
     }
     let dlpHadMatch = false;
     // quick 260829-m6p: accumulate the matches found in EVERY progressive
@@ -1578,11 +1703,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // normal path and the outer catch (abort/error after partial tokens).
     const persistAssistantCanonical = async (): Promise<{ id: string } | null> => {
       if (assistantPersisted || fullResponse.length === 0) return assistantMessage;
-      const assistantData: Prisma.ChatMessageUncheckedCreateInput = {
-        chatId: activeChat.id,
-        role: "assistant",
-        content: fullResponse,
-        metadata: JSON.stringify({
+      const buildAssistantMetadata = (includeSecretDestination: boolean): string =>
+        JSON.stringify({
           sources: agentResultForPersistence?.sources ?? [],
           toolCalls: agentResultForPersistence?.toolCalls ?? [],
           iterations: agentResultForPersistence?.iterations ?? 0,
@@ -1593,21 +1715,28 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           modelProvider: agentResultForPersistence?.providerType ?? null,
           dlpMatches: finalDlpMatchesForPersistence.length > 0 ? finalDlpMatchesForPersistence : undefined,
           privacy: privacyRunSummaryForPersistence,
-          ...(vaultEligible && assistantSecretEntries.length > 0
+          ...(includeSecretDestination
             ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
             : {}),
-        }),
+        });
+      const assistantData: Prisma.ChatMessageUncheckedCreateInput = {
+        chatId: activeChat.id,
+        role: "assistant",
+        content: fullResponse,
+        metadata: buildAssistantMetadata(
+          vaultEligible && assistantSecretEntries.length > 0,
+        ),
         // CR-03 (185-05, D-04): explicit org stamp.
         organizationId: req.organizationId!,
       };
       const vaultEntries = vaultEligible ? assistantSecretEntries : [];
       let created: { id: string };
       try {
-        // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault rows
-        // commit atomically — a vault failure rolls the row back instead of
-        // leaving unrevealable [SECRET_N] placeholders persisted.
-        created = vaultEntries.length > 0
-          ? await prisma.$transaction(async (tx) => {
+        if (vaultEntries.length > 0) {
+          try {
+            // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault
+            // rows commit atomically.
+            created = await prisma.$transaction(async (tx) => {
               const row = await tx.chatMessage.create({ data: assistantData });
               await writeChatSecretsInTx(
                 tx,
@@ -1620,9 +1749,33 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
                 vaultEntries,
               );
               return row;
-            })
-          : await prisma.chatMessage.create({ data: assistantData });
-        // Only mark persisted AFTER the row + vault write committed.
+            });
+          } catch (err: unknown) {
+            // Phase 291 (DLP-01, D-05): a vault failure degrades to a redacted
+            // canonical with zero vault rows (never an unrevealable [SECRET_N])
+            // and the turn still completes.
+            logger.warn("[agent/stream] DLP vault write failed — degrading to [REDACTED]", {
+              requestId: req.requestId,
+              boundary: describeBoundaryError("dlp.vault", err),
+              stage: "dlp.vault",
+            });
+            fullResponse = redactChatSecretPlaceholders(
+              fullResponse,
+              vaultEntries.map((entry) => entry.placeholder),
+            );
+            assistantSecretEntries = [];
+            created = await prisma.chatMessage.create({
+              data: {
+                ...assistantData,
+                content: fullResponse,
+                metadata: buildAssistantMetadata(false),
+              },
+            });
+          }
+        } else {
+          created = await prisma.chatMessage.create({ data: assistantData });
+        }
+        // Only mark persisted AFTER the row (+ vault write) committed.
         assistantMessage = created;
         assistantPersisted = true;
       } catch (err: unknown) {
@@ -1674,8 +1827,15 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // (PII in reasoning passes through unredacted for bypassed roles).
     const onThinking = (thinking: string) => {
       if (!dlpScanEnabled || !thinkingScanner) {
-        if (!dlpScanEnabled && include_thinking === true && !clientDisconnected) {
-          sendSSE("thinking", { content: thinking });
+        if (!dlpScanEnabled) {
+          if (include_thinking === true && !clientDisconnected) {
+            sendSSE("thinking", { content: thinking });
+          }
+          return;
+        }
+        // DLP on but no live thinking scanner (setup failure): never emit raw.
+        if (dlpScannerFailed && include_thinking === true && !clientDisconnected) {
+          sendSSE("thinking", { content: "[REDACTED]" });
         }
         return;
       }
@@ -1771,6 +1931,12 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // entirely, emit the raw token (every-other-path gated below).
       (token: string) => {
         if (!dlpScanEnabled || !contentScanner) {
+          // DLP on but no live content scanner (setup failure): never emit raw.
+          if (dlpScanEnabled) {
+            fullResponse += "[REDACTED]";
+            if (!clientDisconnected) sendSSE("token", "[REDACTED]");
+            return;
+          }
           fullResponse += token;
           if (!clientDisconnected) sendSSE("token", token);
           return;
@@ -1833,12 +1999,12 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           attachedDocumentIds: effectiveDocumentIds,
           userId: req.userId!,
           workspaceId,
-          chatId: chat.id,
+          chatId: activeChat.id,
           user: req.user,
           isWidgetSource,
           // WR-02: same effective turn selection as the vault-eligibility gate.
-          providerId: effectiveProviderId || chat.providerId,
-          model: effectiveModel || chat.model,
+          providerId: effectiveProviderId || activeChat.providerId,
+          model: effectiveModel || activeChat.model,
         }),
       );
       finalForUser = recomposed.text;

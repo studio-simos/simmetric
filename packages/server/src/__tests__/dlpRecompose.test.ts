@@ -458,8 +458,10 @@ describe("Phase 281 (D-08) — owner/author + local destination gate", () => {
     );
     expect(chatTs).toContain("providerId: providerId || chat.providerId,");
     expect(chatTs).toContain("model: model || chat.model,");
-    expect(chatTs).toContain("providerId: effectiveProviderId || chat.providerId,");
-    expect(chatTs).toContain("model: effectiveModel || chat.model,");
+    // Phase 291 (D-03): the streaming call is wrapped by withDlpStage, so the
+    // non-null `activeChat` alias is used inside the closure (same selection).
+    expect(chatTs).toContain("providerId: effectiveProviderId || activeChat.providerId,");
+    expect(chatTs).toContain("model: effectiveModel || activeChat.model,");
   });
 
   it("recompose service never queries or decrypts ChatSecret rows (source assertion)", () => {
@@ -796,9 +798,11 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
 
   it("Phase 190 D-13 non-regression: the dlpMaskingEnabled params gate + runInlet masking are untouched", () => {
     expect(chatTs).toContain("dlpMaskingEnabled: dlpScanEnabled");
-    expect(chatTs).toMatch(/const inletCtx = await runInlet\(/);
+    // Phase 291 (D-03): the inlet call is stage-tagged, still the runInlet
+    // chain; processedMessage is reassignable so vault failure can redact it.
+    expect(chatTs).toMatch(/const inletCtx = await withDlpStage\("dlp\.inlet", \(\) =>\s*runInlet\(/);
     // The inlet block still redacts the message via inletCtx.
-    expect(chatTs).toContain("const processedMessage = inletCtx.message;");
+    expect(chatTs).toContain("let processedMessage = inletCtx.message;");
   });
 
   it("resolveWorkspaceRole is the single permission resolver (Phase 189 D-07 — no parallel role check)", () => {

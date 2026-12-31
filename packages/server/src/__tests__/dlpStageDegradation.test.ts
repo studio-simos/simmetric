@@ -409,6 +409,34 @@ function storedRows() {
   );
 }
 
+function lastStoredRow(role: string) {
+  return storedRows()
+    .filter((row) => row.role === role)
+    .at(-1);
+}
+
+function tokenTextOf(raw: string): string {
+  return sseEvents(raw)
+    .filter((frame) => frame.event === "token")
+    .map((frame) =>
+      typeof frame.data === "string" ? frame.data : String(frame.data),
+    )
+    .join("");
+}
+
+function mockNonStreamAgent(response = CLEAN_ANSWER) {
+  (runAgent as jest.Mock).mockResolvedValue({
+    response,
+    sources: [],
+    toolCalls: [],
+    iterations: 1,
+    tokenUsage: null,
+    resolvedModel: "gemma:latest",
+    providerType: "ollama",
+    cost: null,
+  });
+}
+
 function assertStageHygiene(sentinel: string): void {
   const calls = [
     ...mockLogger.error.mock.calls,
@@ -622,5 +650,158 @@ describe("chat DLP stage diagnostics and dlp_blocked classification (291-03)", (
     expect(meta.stage).toBe("agent");
     expect(String(meta.boundary)).toMatch(/^code=internal_error class=Error$/);
     assertStageHygiene(SENTINEL);
+  });
+});
+
+describe("chat DLP safe degradation — vault, scanner and RAG failures (291-03)", () => {
+  const token = generateTestToken("admin-001");
+  const SECRET_VALUE = "vault-secret-7f3a@example.invalid";
+
+  function vaultWarns() {
+    return mockLogger.warn.mock.calls.filter(
+      (call) => (call[1] as { stage?: unknown } | undefined)?.stage === "dlp.vault",
+    );
+  }
+
+  function scannerWarns() {
+    return mockLogger.warn.mock.calls.filter(
+      (call) => (call[1] as { stage?: unknown } | undefined)?.stage === "dlp.scanner",
+    );
+  }
+
+  it("stream user vault failure persists [REDACTED], writes no vault rows and completes the turn", async () => {
+    mockStream({ tokens: [CLEAN_ANSWER] });
+    mockWriteChatSecretsInTx.mockRejectedValueOnce(new Error(SECRET_VALUE));
+
+    const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: SECRET_VALUE,
+    });
+
+    expect(sseEvents(raw).some((frame) => frame.event === "error")).toBe(false);
+    expect(sseEvents(raw).some((frame) => frame.event === "done")).toBe(true);
+    expect(raw).not.toContain(SECRET_VALUE);
+
+    const rows = storedRows();
+    const userRow = lastStoredRow("user");
+    expect(userRow).toBeDefined();
+    expect(userRow!.content).toBe("[REDACTED]");
+    expect(userRow!.content).not.toContain("[SECRET_");
+    const metadata = JSON.parse(userRow!.metadata ?? "{}") as Record<string, unknown>;
+    expect(metadata).not.toHaveProperty("secretDestination");
+    expect(rows.filter((row) => row.role === "user").length).toBeGreaterThan(1);
+    expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+
+    const warns = vaultWarns();
+    expect(warns.length).toBeGreaterThan(0);
+    const meta = warns[0]![1] as { requestId?: unknown; boundary?: unknown };
+    expect(typeof meta.requestId).toBe("string");
+    expect(String(meta.boundary)).toMatch(/^code=dlp\.vault class=Error$/);
+    assertStageHygiene(SECRET_VALUE);
+  });
+
+  it("non-stream user vault failure persists [REDACTED], writes no vault rows and returns 200", async () => {
+    mockNonStreamAgent();
+    mockWriteChatSecretsInTx.mockRejectedValueOnce(new Error(SECRET_VALUE));
+
+    const res = await request(app)
+      .post(`/api/workspaces/${WORKSPACE_ID}/chat`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ message: SECRET_VALUE });
+
+    expect(res.status).toBe(200);
+    const userRow = lastStoredRow("user");
+    expect(userRow).toBeDefined();
+    expect(userRow!.content).toBe("[REDACTED]");
+    expect(userRow!.content).not.toContain("[SECRET_");
+    const metadata = JSON.parse(userRow!.metadata ?? "{}") as Record<string, unknown>;
+    expect(metadata).not.toHaveProperty("secretDestination");
+    expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+    expect(vaultWarns().length).toBeGreaterThan(0);
+    assertStageHygiene(SECRET_VALUE);
+  });
+
+  it("assistant vault failure persists a redacted canonical with no vault rows and still completes", async () => {
+    mockStream({ tokens: [SECRET_VALUE], response: SECRET_VALUE });
+    mockWriteChatSecretsInTx.mockRejectedValueOnce(new Error(SECRET_VALUE));
+
+    const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: "hello",
+    });
+
+    expect(sseEvents(raw).some((frame) => frame.event === "error")).toBe(false);
+    expect(sseEvents(raw).some((frame) => frame.event === "done")).toBe(true);
+    expect(raw).not.toContain(SECRET_VALUE);
+
+    const assistantRow = lastStoredRow("assistant");
+    expect(assistantRow).toBeDefined();
+    expect(assistantRow!.content).toBe("[REDACTED]");
+    const metadata = JSON.parse(assistantRow!.metadata ?? "{}") as Record<string, unknown>;
+    expect(metadata).not.toHaveProperty("secretDestination");
+    expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+    expect(vaultWarns().length).toBeGreaterThan(0);
+    assertStageHygiene(SECRET_VALUE);
+  });
+
+  it.each(["push", "flush"] as const)(
+    "scanner %s failure degrades to [REDACTED] with a stage dlp.scanner warn",
+    async (mode) => {
+      const failingScanner = {
+        push: jest.fn((_chunk: string) => {
+          if (mode === "push") throw new Error(SECRET_VALUE);
+          return { safePrefix: "", remaining: "", matches: [] };
+        }),
+        flush: jest.fn(() => {
+          if (mode === "flush") throw new Error(SECRET_VALUE);
+          return { text: "", entries: [], matches: [] };
+        }),
+        entries: jest.fn(() => []),
+      };
+      mockCreateStreamingSecretScanner.mockImplementation(() => failingScanner);
+      mockStream({ tokens: [SECRET_VALUE], response: SECRET_VALUE });
+
+      const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+        message: "hello",
+      });
+
+      expect(sseEvents(raw).some((frame) => frame.event === "error")).toBe(false);
+      expect(sseEvents(raw).some((frame) => frame.event === "done")).toBe(true);
+      expect(raw).not.toContain(SECRET_VALUE);
+      expect(tokenTextOf(raw)).toContain("[REDACTED]");
+      expect(tokenTextOf(raw)).not.toContain(SECRET_VALUE);
+      expect(scannerWarns().length).toBeGreaterThan(0);
+      assertStageHygiene(SECRET_VALUE);
+    },
+  );
+
+  it("scanner setup failure emits [REDACTED] tokens instead of raw with a stage dlp.scanner warn", async () => {
+    mockResolveActiveScanPatterns.mockRejectedValue(new Error("pattern load failed"));
+    mockStream({ tokens: [SECRET_VALUE], response: SECRET_VALUE });
+
+    const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: "hello",
+    });
+
+    expect(sseEvents(raw).some((frame) => frame.event === "error")).toBe(false);
+    expect(sseEvents(raw).some((frame) => frame.event === "done")).toBe(true);
+    expect(raw).not.toContain(SECRET_VALUE);
+    expect(tokenTextOf(raw)).toBe("[REDACTED]");
+    expect(scannerWarns().length).toBeGreaterThan(0);
+    assertStageHygiene(SECRET_VALUE);
+  });
+
+  it("RAG scan rejection logs stage dlp.scanner and continues the turn", async () => {
+    mockScanContentAsync.mockRejectedValueOnce(new Error(SECRET_VALUE));
+    mockStream({ tokens: [CLEAN_ANSWER] });
+
+    const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: "hello",
+      ragContext: `RAG contact ${SECRET_VALUE}`,
+    });
+
+    expect(sseEvents(raw).some((frame) => frame.event === "error")).toBe(false);
+    expect(sseEvents(raw).some((frame) => frame.event === "done")).toBe(true);
+    expect(raw).not.toContain(SECRET_VALUE);
+    expect(scannerWarns().length).toBeGreaterThan(0);
+    assertStageHygiene(SECRET_VALUE);
   });
 });
