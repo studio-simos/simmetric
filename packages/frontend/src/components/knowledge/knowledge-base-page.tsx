@@ -8,9 +8,9 @@ import { BookOpen, FlaskConical } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useArchives } from "@/queries/use-archives";
 import { useSynthesisPendingCount } from "@/queries/use-synthesis";
@@ -27,12 +27,10 @@ export function KnowledgeBasePage() {
   const recent = archives.slice(0, RECENT_LIMIT);
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("knowledge.wiki.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
       <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("knowledge.wiki.subtitle")}</p>

@@ -20,11 +20,16 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
+import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
 import type { SynthesisRun, SynthesisStatus } from "@/lib/synthesis-types";
 import { useMe } from "@/queries/use-auth";
 import {
@@ -77,6 +82,7 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
   const { t } = useTranslation();
   const runQuery = useSynthesisRun(runId);
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const approveMutation = useApproveSynthesisRun();
   const rejectMutation = useRejectSynthesisRun();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -103,12 +109,8 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
 
   if (runQuery.isLoading) {
     return (
-      <div className="flex min-h-dvh flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <SidebarTrigger />
-          {backButton}
-          <PageActions />
-        </header>
+      <div className="flex min-h-full flex-col">
+        <PageHeader actions={<PageActions />}>{backButton}</PageHeader>
         <div
           role="status"
           aria-label={t("common.loading")}
@@ -124,12 +126,8 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
 
   if (notFound || (!runQuery.isError && !run)) {
     return (
-      <div className="flex min-h-dvh flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <SidebarTrigger />
-          {backButton}
-          <PageActions />
-        </header>
+      <div className="flex min-h-full flex-col">
+        <PageHeader actions={<PageActions />}>{backButton}</PageHeader>
         <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.synthesis.notFound")}</p>
         </div>
@@ -139,12 +137,8 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
 
   if (runQuery.isError || !run) {
     return (
-      <div className="flex min-h-dvh flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <SidebarTrigger />
-          {backButton}
-          <PageActions />
-        </header>
+      <div className="flex min-h-full flex-col">
+        <PageHeader actions={<PageActions />}>{backButton}</PageHeader>
         <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.synthesis.loadError")}</p>
           <Button type="button" onClick={() => void runQuery.refetch()}>
@@ -201,17 +195,16 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
   const selectedSlugs = [...selected];
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs
           items={[
-            { label: t("knowledge.synthesis.title"), to: "/synthesis" },
+            breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+            breadcrumbLink(breadcrumbTargets.synthesis, t, reach),
             { label: titleOf(run, fallbackArchive) },
           ]}
         />
-        <PageActions />
-      </header>
+      </PageHeader>
 
       <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
         <div className="flex flex-wrap items-start gap-3">
