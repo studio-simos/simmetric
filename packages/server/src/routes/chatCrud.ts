@@ -343,7 +343,7 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
       && await isChatDestinationLocal(chat, req.userId!, editSelection);
 
     let nextContent: string;
-    let entries: ChatSecretEntry[] = [];
+    let newEntries: ChatSecretEntry[] = [];
     if (dlpScanEnabled) {
       // Phase 291 (DLP-01, D-03): pattern resolution and masking are the
       // dlp.scanner stage so a residual throw is classified dlp_blocked.
@@ -358,19 +358,70 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
         });
       });
       nextContent = masked.maskedText;
-      entries = vaultEligible ? masked.entries : [];
+      newEntries = vaultEligible ? masked.entries : [];
     } else {
       nextContent = validated.content;
-      entries = [];
+      newEntries = [];
     }
+
+    // WR-05: an edit that still carries a previously vaulted [SECRET_N]
+    // placeholder must not delete the ChatSecret row that backs it. Carry the
+    // existing row over when the edit is vault-eligible; otherwise (or if the
+    // ciphertext cannot be read) redact the surviving placeholder so no
+    // unrevealable placeholder is ever persisted.
+    const existingSecrets = (await prisma.chatSecret.findMany({
+      where: { messageId },
+      select: {
+        placeholder: true,
+        patternType: true,
+        originalEncrypted: true,
+        occurrences: true,
+      },
+    })) ?? [];
+    const survivingExisting = existingSecrets.filter(
+      (row) =>
+        typeof row.placeholder === "string" &&
+        row.placeholder.length > 0 &&
+        nextContent.includes(row.placeholder),
+    );
+    const carriedEntries: ChatSecretEntry[] = [];
+    const unbackedPlaceholders: string[] = [];
+    for (const row of survivingExisting) {
+      if (vaultEligible) {
+        try {
+          carriedEntries.push({
+            placeholder: row.placeholder,
+            patternType: row.patternType,
+            original: encryptionService.decrypt(row.originalEncrypted),
+            occurrences: Math.max(
+              1,
+              nextContent.split(row.placeholder).length - 1,
+            ),
+          });
+          continue;
+        } catch {
+          // Undecryptable row: fall through and redact the placeholder.
+        }
+      }
+      unbackedPlaceholders.push(row.placeholder);
+    }
+    if (unbackedPlaceholders.length > 0) {
+      nextContent = redactChatSecretPlaceholders(nextContent, unbackedPlaceholders);
+    }
+    const entries: ChatSecretEntry[] = vaultEligible
+      ? [...carriedEntries, ...newEntries]
+      : [];
 
     // WR-18: keep the per-message destination in sync with the replaced vault
     // rows. With entries the edit records the selection it used (preserving
     // other metadata keys); without entries any stale recorded selection is
-    // removed together with the vault rows.
+    // removed together with the vault rows. WR-05: when rows are carried over,
+    // keep the destination that originally backed them untouched.
     const existingMetadata = parseMetadata(message.metadata);
     let nextMetadata: Record<string, unknown> | undefined;
-    if (entries.length > 0) {
+    if (carriedEntries.length > 0) {
+      nextMetadata = undefined;
+    } else if (newEntries.length > 0) {
       nextMetadata = {
         ...existingMetadata,
         [CHAT_SECRET_DESTINATION_METADATA_KEY]: editSelection,

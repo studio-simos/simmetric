@@ -158,7 +158,7 @@ import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { indexChatMessageVector } from "../services/chatSearchService";
-import { decrypt as decryptValue } from "../services/encryptionService";
+import { decrypt as decryptValue, encrypt as encryptValue } from "../services/encryptionService";
 import { logger } from "../utils/logger";
 import { DLP_PATTERNS } from "../services/dlpFilter";
 import { CHAT_DLP_STAGES } from "../services/dlpStage";
@@ -274,6 +274,7 @@ beforeEach(() => {
   mockIsShowServerErrorsEnabled.mockResolvedValue(false);
   mockGetDlpBypassRoles.mockResolvedValue([]);
   mockIsChatDestinationLocal.mockResolvedValue(true);
+  (prisma.chatSecret.findMany as jest.Mock).mockResolvedValue([]);
   setSettings({ DLP_ENABLED: "true" });
   // Phase 281: the route updates the message and replaces vault rows in one
   // transaction — execute the interactive callback against the mock client.
@@ -391,9 +392,104 @@ describe("PUT edits — local owner vault-eligible edit (D-05/D-12)", () => {
     expect(createManyCall.data[0]!.placeholder).toBe("[SECRET_2]");
     expect(decryptValue(createManyCall.data[0]!.originalEncrypted)).toBe(SENTINEL);
   });
+
+  it("preserves a surviving vaulted [SECRET_1] placeholder and its row when editing surrounding text (WR-05)", async () => {
+    seedEdit({
+      messageOverrides: {
+        content: "Vecchio [SECRET_1] testo",
+        metadata: JSON.stringify({
+          attachedDocumentIds: ["doc-1"],
+          secretDestination: { providerId: null, model: "llama3" },
+        }),
+      },
+    });
+    (prisma.chatSecret.findMany as jest.Mock).mockResolvedValue([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "email",
+        originalEncrypted: encryptValue(SENTINEL),
+        occurrences: 1,
+      },
+    ]);
+
+    const res = await editMessage("Nuovo [SECRET_1] testo");
+
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe("Nuovo [SECRET_1] testo");
+    expect(res.body.metadata).toEqual({
+      attachedDocumentIds: ["doc-1"],
+      secretDestination: { providerId: null, model: "llama3" },
+    });
+    expect(prisma.chatSecret.deleteMany).toHaveBeenCalledWith({
+      where: { messageId: MESSAGE_ID },
+    });
+    const createManyCall = (prisma.chatSecret.createMany as jest.Mock).mock.calls[0]?.[0] as {
+      data: Array<{ placeholder: string; patternType: string; originalEncrypted: string; occurrences: number }>;
+    };
+    expect(createManyCall.data).toHaveLength(1);
+    expect(createManyCall.data[0]).toMatchObject({
+      placeholder: "[SECRET_1]",
+      patternType: "email",
+      occurrences: 1,
+    });
+    expect(decryptValue(createManyCall.data[0]!.originalEncrypted)).toBe(SENTINEL);
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL);
+    expect(allLogCalls()).not.toContain(SENTINEL);
+  });
+
+  it("keeps the carried row alongside a freshly allocated placeholder (WR-05)", async () => {
+    seedEdit({
+      messageOverrides: { content: "Vecchio [SECRET_1] testo" },
+    });
+    (prisma.chatSecret.findMany as jest.Mock).mockResolvedValue([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "email",
+        originalEncrypted: encryptValue("old-secret@example.invalid"),
+        occurrences: 1,
+      },
+    ]);
+
+    const res = await editMessage(`Nuovo [SECRET_1] e ${SENTINEL}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe("Nuovo [SECRET_1] e [SECRET_2]");
+    const createManyCall = (prisma.chatSecret.createMany as jest.Mock).mock.calls[0]?.[0] as {
+      data: Array<{ placeholder: string; originalEncrypted: string }>;
+    };
+    expect(createManyCall.data.map((row) => row.placeholder).sort()).toEqual([
+      "[SECRET_1]",
+      "[SECRET_2]",
+    ]);
+    const row2 = createManyCall.data.find((row) => row.placeholder === "[SECRET_2]")!;
+    expect(decryptValue(row2.originalEncrypted)).toBe(SENTINEL);
+  });
 });
 
 describe("PUT edits — ineligible destination/owner (D-01/D-05)", () => {
+  it("redacts a surviving vaulted placeholder when the edit is vault-ineligible (WR-05)", async () => {
+    seedEdit({ messageOverrides: { content: "Vecchio [SECRET_1] testo" } });
+    mockIsChatDestinationLocal.mockResolvedValue(false);
+    (prisma.chatSecret.findMany as jest.Mock).mockResolvedValue([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "email",
+        originalEncrypted: encryptValue(SENTINEL),
+        occurrences: 1,
+      },
+    ]);
+
+    const res = await editMessage("Nuovo [SECRET_1] testo");
+
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe("Nuovo [REDACTED] testo");
+    expect(prisma.chatSecret.deleteMany).toHaveBeenCalledWith({
+      where: { messageId: MESSAGE_ID },
+    });
+    expect(prisma.chatSecret.createMany).not.toHaveBeenCalled();
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL);
+  });
+
   const cases: Array<{ label: string; setup: () => void }> = [
     {
       label: "cloud/online destination",
