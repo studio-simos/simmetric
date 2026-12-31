@@ -475,13 +475,14 @@ describe("chatDestinationService — isChatDestinationLocal", () => {
     await expect(isChatDestinationLocal(CHAT)).resolves.toBe(false);
   });
 
-  it("returns false and warns with workspaceId only when resolution throws", async () => {
+  it("returns false and warns with workspaceId and boundary only when resolution throws", async () => {
     mockResolveTurnProviderConfig.mockRejectedValue(new Error("chain boom"));
     await expect(isChatDestinationLocal(CHAT)).resolves.toBe(false);
     expect(mockLogger.warn).toHaveBeenCalled();
     const logged = JSON.stringify(mockLogger.warn.mock.calls);
     expect(logged).toContain("ws-1");
-    expect(logged).toContain("chain boom");
+    expect(logged).toContain("chat_destination.resolve");
+    expect(logged).not.toContain("chain boom");
   });
 
   it("classifies the resolveOllamaUrl-resolved base URL, not the raw placeholder", async () => {
