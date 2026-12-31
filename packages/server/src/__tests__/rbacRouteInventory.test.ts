@@ -1432,7 +1432,7 @@ export const BASELINE_SNAPSHOT: Record<string, { count: number; sha256: string }
   "routes/internalWidget.ts": { count: 8, sha256: "72cb934ac9e6d5f3a21aeacba48e31f4f66b35efdbbc1e643bd9d614f749e783" },
   "routes/license.ts": { count: 5, sha256: "91113adf990a5653418ee183efc42ea3c38742bd5631a910918757dd83961f13" },
   "routes/marketplace.ts": { count: 7, sha256: "63d221e4996eabbe63d4fdfc1e92eaa3ad4ae17ec38fd27c7bcfe4eb0754b2c3" },
-  "routes/mcp.ts": { count: 10, sha256: "f9a3bf58bf27fc5e795e68ca71fb58fdcd85c5d2e4ced8eb30b7a24cbd0c0e4c" },
+  "routes/mcp.ts": { count: 11, sha256: "a5ac4b5a541599a93e8d29333c66c5484903972c16a69a1f6329f6818aff4a29" },
   "routes/mcpOAuthCallback.ts": { count: 1, sha256: "bac3ea6fe8ade94f3c1388085e2469ac5995760feabf29b5619372bbf259d63e" },
   "routes/mcpPins.ts": { count: 3, sha256: "871b4a5f54bf9645e79896fd44f1bc23eb831fc3d8c6ed21f1e2115bf7b5c6ad" },
   "routes/memories.ts": { count: 7, sha256: "f1e7532a6642459357c940aee461b12803c3a2b4eafd609d6c2b920a324272e4" },

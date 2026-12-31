@@ -47,6 +47,17 @@ jest.mock("../services/eventLogService", () => ({
   logEvent: jest.fn(() => Promise.resolve()),
 }));
 
+// Phase 290 (DIAG-02, D-09): spy on the logger to pin metadata-only logs on
+// the statuses/test/reconnect paths (never tokens, headers, bodies or queries).
+jest.mock("../utils/logger", () => ({
+  logger: {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  },
+}));
+
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
@@ -104,6 +115,7 @@ import { generateTestToken } from "./helpers/mockAuth";
 import { connectMCPServer, disconnectMCPServer, getConnectionStatuses, testMCPServerConnection } from "../agent/mcpClient";
 import { unregisterSkillsForConnection } from "../agent/skills";
 import { logEvent } from "../services/eventLogService";
+import { logger } from "../utils/logger";
 
 jest.mock("../services/oauthTokenLifecycle", () => ({
   decryptTokenBlob: jest.fn(),
@@ -264,6 +276,79 @@ describe("GET /api/mcp-connections/statuses", () => {
     expect(res.status).toBe(200);
     expect(res.body[0].liveStatus).toBe("error");
     expect(res.body[0].lastError).toBe("Connection refused");
+  });
+
+  it("exposes sanitized persisted lastError, validated lastErrorCode, lastErrorAt and derived hintKey", async () => {
+    const lastErrorAt = new Date("2026-01-02T03:04:05.000Z");
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      {
+        ...mockConnection,
+        lastError: "Error POSTing to endpoint (HTTP 401): <html>Authorization: Bearer s3cr3t-body</html>?q=secret",
+        lastErrorCode: "http_401",
+        lastErrorAt,
+      },
+    ]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    const row = res.body[0];
+    expect(row.lastError).toBe("Error POSTing to endpoint (HTTP 401)");
+    expect(row.lastErrorCode).toBe("http_401");
+    expect(row.lastErrorAt).toBe("2026-01-02T03:04:05.000Z");
+    expect(row.hintKey).toBe("settings.mcp.errorHint.http_401");
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("s3cr3t");
+    expect(serialized).not.toContain("?q=secret");
+    expect(serialized).not.toContain("<html>");
+  });
+
+  it("collapses an invalid persisted lastErrorCode to null and null hintKey", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      {
+        ...mockConnection,
+        lastError: "Connection refused ?q=secret",
+        lastErrorCode: "not-a-real-code",
+        lastErrorAt: "not-a-date",
+      },
+    ]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].lastError).toBe("Connection refused");
+    expect(res.body[0].lastErrorCode).toBeNull();
+    expect(res.body[0].lastErrorAt).toBeNull();
+    expect(res.body[0].hintKey).toBeNull();
+    expect(JSON.stringify(res.body)).not.toContain("?q=secret");
+  });
+
+  it("prefers and sanitizes the runtime lastError over the persisted value", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      { ...mockConnection, lastError: "persisted error", lastErrorCode: "timeout" },
+    ]);
+    const statusMap = new Map();
+    statusMap.set("550e8400-e29b-41d4-a716-446655440001", {
+      liveStatus: "error",
+      toolCount: 0,
+      lastError: "Connection timed out ?q=secret",
+    });
+    (getConnectionStatuses as jest.Mock).mockReturnValue(statusMap);
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].lastError).toBe("Connection timed out");
+    expect(JSON.stringify(res.body)).not.toContain("?q=secret");
   });
 });
 
@@ -769,6 +854,323 @@ describe("POST /api/mcp-connections/:connectionId/test", () => {
       pinnedFetch,
     );
     expect(pinnedClose).toHaveBeenCalledTimes(1);
+    // Phase 290 (D-07/D-10): zero-tool success carries empty_tools + hintKey.
+    expect(res.body.success).toBe(true);
+    expect(res.body.toolCount).toBe(0);
+    expect(res.body.code).toBe("empty_tools");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.empty_tools");
+  });
+
+  it("failure is classified, persisted and sanitized — no raw message/body/token/query", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockResolvedValueOnce({
+      success: false,
+      code: "http_401",
+      hintKey: "settings.mcp.errorHint.http_401",
+      error: "Error POSTing to endpoint (HTTP 401): <html>Authorization: Bearer s3cr3t-body</html>?q=secret",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("http_401");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.http_401");
+    expect(res.body.error).toBe("HTTP 401 — authentication required");
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("s3cr3t-body");
+    expect(serialized).not.toContain("?q=secret");
+    expect(serialized).not.toContain("<html>");
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: mockConnection.id },
+        data: expect.objectContaining({
+          lastError: "HTTP 401 — authentication required",
+          lastErrorCode: "http_401",
+        }),
+      }),
+    );
+  });
+
+  it("timeout answers code timeout and persists the classified failure", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockRejectedValueOnce(
+      new Error("Connection test timed out after 10 seconds"),
+    );
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("timeout");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.timeout");
+    expect(res.body.error).toBe("Connection timed out");
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ lastErrorCode: "timeout" }),
+      }),
+    );
+  });
+
+  it("success clears the persisted lastError* columns", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      toolCount: 2,
+      tools: [{ name: "tool1", description: "A tool" }, { name: "tool2", description: "B tool" }],
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.toolCount).toBe(2);
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: mockConnection.id },
+        data: { lastError: null, lastErrorCode: null, lastErrorAt: null },
+      }),
+    );
+  });
+
+  it("resolveConnectionHeaders failure is classified and persisted, never raw", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    const { resolveConnectionHeaders } = jest.requireMock("../agent/mcpClient") as {
+      resolveConnectionHeaders: jest.Mock;
+    };
+    resolveConnectionHeaders.mockReturnValueOnce({ ok: false, error: "Invalid headers JSON" });
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("unknown");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.unknown");
+    expect(testMCPServerConnection).not.toHaveBeenCalled();
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ lastErrorCode: "unknown" }),
+      }),
+    );
+  });
+
+  it("returns 404 for a cross-org connection (org assertion)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      organizationId: "org-other",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Connection not found");
+    expect(testMCPServerConnection).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Phase 290 (DIAG-02): POST /:connectionId/reconnect ────────────────
+
+describe("POST /api/mcp-connections/:connectionId/reconnect", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("reconnects through connectMCPServer and returns { success: true, toolCount }", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockResolvedValueOnce({
+      tools: [{ name: "tool1", description: "A tool" }],
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, toolCount: 1 });
+    expect(connectMCPServer).toHaveBeenCalledWith(mockConnection.id);
+  });
+
+  it("zero tools returns empty_tools with hintKey", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockResolvedValueOnce({ tools: [] });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.toolCount).toBe(0);
+    expect(res.body.code).toBe("empty_tools");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.empty_tools");
+  });
+
+  it("rejects a disabled connection with 409 before connecting", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      enabled: false,
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Connection is disabled");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unauthorized OAuth row with 409 before connecting", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      oauthStatus: "pending",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Connection is not authorized");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 for a cross-org connection", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      organizationId: "org-other",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Connection not found");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("returns 400 for an invalid connectionId format", async () => {
+    const res = await request(app)
+      .post("/api/mcp-connections/not-a-uuid/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid connection ID");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("failure returns classified code/hintKey with sanitized error (never raw)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockResolvedValueOnce({
+      tools: [],
+      code: "http_401",
+      hintKey: "settings.mcp.errorHint.http_401",
+      lastError: "HTTP 401 — authentication required",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("http_401");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.http_401");
+    expect(res.body.error).toBe("HTTP 401 — authentication required");
+  });
+});
+
+// ─── Phase 290 (DIAG-02, D-09): logger redaction over route surfaces ──
+
+describe("logger redaction over statuses/test/reconnect (D-09)", () => {
+  const SENTINEL = "Authorization: Bearer s3cr3t-token ?q=secret-body <html>upstream-body</html>";
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+    debug: jest.Mock;
+  };
+
+  function allLogCalls(): string {
+    return JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+      ...mockedLogger.debug.mock.calls,
+    ]);
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (createPinnedMcpProbeTarget as jest.Mock).mockResolvedValue({
+      fetch: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+    });
+  });
+
+  it("statuses/test/reconnect logs never carry Authorization/Bearer/token/query/body", async () => {
+    // statuses: persisted sentinel in lastError
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      { ...mockConnection, lastError: SENTINEL, lastErrorCode: "http_401" },
+    ]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+    const statusesRes = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+    expect(statusesRes.status).toBe(200);
+
+    // test: probe failure with sentinel in error text
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockResolvedValueOnce({
+      success: false,
+      code: "http_401",
+      hintKey: "settings.mcp.errorHint.http_401",
+      error: `Error POSTing to endpoint (HTTP 401): ${SENTINEL}`,
+    });
+    const testRes = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+    expect(testRes.status).toBe(200);
+
+    // reconnect: thrown error with sentinel (caught 500 path, metadata-only log)
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockRejectedValueOnce(new Error(SENTINEL));
+    const reconnectRes = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+    expect(reconnectRes.status).toBe(500);
+    expect(reconnectRes.body.error).toBe("Internal server error");
+
+    const logged = allLogCalls();
+    expect(logged).not.toContain("Authorization");
+    expect(logged).not.toContain("Bearer");
+    expect(logged).not.toContain("s3cr3t-token");
+    expect(logged).not.toContain("?q=secret-body");
+    expect(logged).not.toContain("upstream-body");
   });
 });
 

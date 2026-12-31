@@ -16,6 +16,22 @@ import prisma from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { connectMCPServer, disconnectMCPServer, getConnectionStatuses, testMCPServerConnection, clearConnectionError, resolveConnectionHeaders } from "../agent/mcpClient";
+// Phase 290 (DIAG-02, D-07/D-08/D-09/D-10): closed classifier/sanitizer and
+// persisted last-error helpers — every route response/log carries only fixed
+// sanitized phrases, never raw err.message.
+import {
+  classifyMcpError,
+  mcpErrorHintKeyFor,
+  isMcpErrorCode,
+  sanitizeMcpErrorText,
+  sanitizeUrlForLog,
+  type McpErrorCode,
+} from "../services/mcpErrorClassifier";
+import {
+  recordMcpConnectionFailure,
+  clearMcpConnectionFailure,
+  logMcpEvent,
+} from "../services/mcpLastErrorService";
 import { unregisterSkillsForConnection } from "../agent/skills";
 import { logEvent } from "../services/eventLogService";
 // Phase 195 (MCPO-01): OAuth flow seams — registry (D-04/D-06), state (D-07/D-08),
@@ -53,6 +69,33 @@ function deriveOauthErrorSummary(oauthError: unknown): string | null {
   return typeof oauthError === "string" && oauthError.length > 0
     ? oauthError.slice(0, 200)
     : null;
+}
+
+/**
+ * Phase 290 (DIAG-02, D-10): sanitize a persisted/runtime lastError before it
+ * crosses a response boundary. Missing/empty → null (never an empty string).
+ */
+function sanitizeNullableLastError(value: unknown): string | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  const sanitized = sanitizeMcpErrorText(value);
+  return sanitized.length > 0 ? sanitized : null;
+}
+
+/** Closed-enum validation: only a known MCP error code (or null) is exposed. */
+function validatedLastErrorCode(value: unknown): McpErrorCode | null {
+  return isMcpErrorCode(value) ? value : null;
+}
+
+/** Normalize a persisted/runtime timestamp to an ISO string (or null). */
+function normalizeLastErrorAt(value: unknown): string | null {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (typeof value === "string" && value.length > 0) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+  return null;
 }
 
 /**
@@ -98,8 +141,16 @@ function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unk
   // with the derived value.
   const persistedStatus = typeof rest["oauthStatus"] === "string" ? rest["oauthStatus"] : "none";
   const tokenExpiresAt = rest["tokenExpiresAt"] instanceof Date ? rest["tokenExpiresAt"] : null;
+  // Phase 290 (DIAG-02, D-10): the additive last-error columns ride the
+  // response only in sanitized/validated form — invalid codes collapse to
+  // null and hintKey derives from the validated code, never from raw text.
+  const lastErrorCode = validatedLastErrorCode(rest["lastErrorCode"]);
   return {
     ...rest,
+    lastError: sanitizeNullableLastError(rest["lastError"]),
+    lastErrorCode,
+    lastErrorAt: normalizeLastErrorAt(rest["lastErrorAt"]),
+    hintKey: lastErrorCode ? mcpErrorHintKeyFor(lastErrorCode) : null,
     oauthStatus: effectiveOauthStatus({ oauthStatus: persistedStatus, tokenExpiresAt }),
     oauthErrorSummary: deriveOauthErrorSummary(_oe),
     headers: parsedHeaders,
@@ -158,6 +209,13 @@ router.get("/statuses", async (_req: Request, res: Response) => {
 
     const enriched = connections.map(c => {
       const runtime = runtimeStatuses.get(c.id);
+      // Phase 290 (DIAG-02, D-10): runtime value wins, persisted row is the
+      // fallback; both are sanitized. Code is validated against the closed
+      // enum and hintKey derives only from a valid code.
+      const lastError = sanitizeNullableLastError(runtime?.lastError ?? c.lastError ?? null);
+      const lastErrorCode = validatedLastErrorCode(c.lastErrorCode);
+      const lastErrorAt = normalizeLastErrorAt(c.lastErrorAt);
+      const hintKey = lastErrorCode ? mcpErrorHintKeyFor(lastErrorCode) : null;
       return {
         id: c.id,
         name: c.name,
@@ -168,7 +226,10 @@ router.get("/statuses", async (_req: Request, res: Response) => {
         workspaceId: c.workspaceId,
         liveStatus: runtime?.liveStatus ?? "disconnected",
         toolCount: runtime?.toolCount ?? 0,
-        lastError: runtime?.lastError ?? null,
+        lastError,
+        lastErrorCode,
+        lastErrorAt,
+        hintKey,
         lastSyncAt: c.lastSyncAt,
         createdAt: c.createdAt,
         updatedAt: c.updatedAt,
@@ -215,7 +276,13 @@ router.get("/statuses", async (_req: Request, res: Response) => {
 
     res.json(enriched);
   } catch (err: unknown) {
-    logger.error("[mcp] Error getting statuses", { error: (err instanceof Error ? err.message : String(err)) });
+    // Phase 290 (D-09): metadata-only — never the raw message.
+    const classification = classifyMcpError(err, { phase: "statuses" });
+    logger.error("[mcp] Error getting statuses", {
+      phase: "statuses",
+      code: classification.code,
+      category: classification.category,
+    });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -601,6 +668,7 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
     await disconnectMCPServer(connectionId);
 
     const url = connection.url;
+    const hostPath = sanitizeUrlForLog(url);
 
     // SSRF posture (quick 261117-smc): the shared pinned target validates the
     // URL once and returns the ONLY fetch this probe may use — name resolution
@@ -611,8 +679,15 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
     try {
       probeTarget = await createPinnedMcpProbeTarget(url);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      logger.warn("[mcp] Connection test target rejected", { connectionId, error: message });
+      // Phase 290 (D-09): metadata-only — host+path only, never the raw message.
+      const classification = classifyMcpError(err, { phase: "test", hostPath });
+      logger.warn("[mcp] Connection test target rejected", {
+        connectionId,
+        phase: "test",
+        hostPath,
+        code: classification.code,
+        category: classification.category,
+      });
       res.status(400).json({ error: "Connection URL is not a permitted test target" });
       return;
     }
@@ -624,7 +699,19 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
     // No duplicated OAuth/header logic in the route.
     const resolved = resolveConnectionHeaders(connection);
     if (!resolved.ok) {
-      res.json({ success: false, error: resolved.error });
+      // Phase 290 (D-07/D-08/D-10): classify + persist, never raw message.
+      const failure = await recordMcpConnectionFailure(connectionId, new Error(resolved.error), {
+        url: connection.url,
+        name: connection.name,
+        transport: connection.transportType,
+        phase: "test",
+      });
+      res.json({
+        success: false,
+        error: failure.lastError,
+        code: failure.classification.code,
+        hintKey: failure.classification.hintKey,
+      });
       return;
     }
     const headers = resolved.headers;
@@ -640,7 +727,14 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
       );
     });
 
-    let result: { success?: boolean; toolCount?: number; error?: string };
+    let result: {
+      success?: boolean;
+      toolCount?: number;
+      error?: string;
+      code?: McpErrorCode;
+      hintKey?: string;
+      tools?: Array<{ name: string; description: string }>;
+    };
     try {
       // D-17: pass transportType so testMCPServerConnection honors StreamableHTTP
       // + 4xx fallback; the fourth argument is the pinned fetch (quick 261117-smc).
@@ -649,7 +743,20 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
         timeoutPromise,
       ]);
     } catch (err: unknown) {
-      res.json({ success: false, error: (err instanceof Error ? err.message : String(err)) });
+      // Phase 290 (D-07/D-08/D-10): timeout and thrown probe errors are
+      // classified/sanitized and persisted — never res.json(raw err.message).
+      const failure = await recordMcpConnectionFailure(connectionId, err, {
+        url: connection.url,
+        name: connection.name,
+        transport: connection.transportType,
+        phase: "test",
+      });
+      res.json({
+        success: false,
+        error: failure.lastError,
+        code: failure.classification.code,
+        hintKey: failure.classification.hintKey,
+      });
       return;
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -659,24 +766,176 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
       try {
         await probeTarget.close();
       } catch (err: unknown) {
+        const classification = classifyMcpError(err, { phase: "test", hostPath });
         logger.warn("[mcp] Probe dispatcher close failed", {
           connectionId,
-          error: err instanceof Error ? err.message : String(err),
+          phase: "test",
+          hostPath,
+          code: classification.code,
+          category: classification.category,
         });
       }
     }
 
+    if (!result.success) {
+      // Phase 290 (D-07/D-08/D-10): the probe returns a classified failure
+      // (code/hintKey); the route persists it and answers the sanitized phrase.
+      const failure = await recordMcpConnectionFailure(connectionId, result.error ?? "Unknown connection error", {
+        url: connection.url,
+        name: connection.name,
+        transport: connection.transportType,
+        phase: "test",
+        code: result.code,
+      });
+      res.json({
+        success: false,
+        error: failure.lastError,
+        code: failure.classification.code,
+        hintKey: failure.classification.hintKey,
+      });
+      return;
+    }
+
+    // Phase 290 (D-08): a successful probe clears the persisted last error.
+    await clearMcpConnectionFailure(connectionId);
+
     // On test success, if connection is enabled, auto-connect
-    if (connection.enabled && result.success) {
+    if (connection.enabled) {
       clearConnectionError(connectionId);
       connectMCPServer(connectionId).catch((err: unknown) => {
-        logger.error("[mcp] Auto-connect after test failed", { connectionId, error: (err instanceof Error ? err.message : String(err)) });
+        const classification = classifyMcpError(err, { phase: "test", hostPath });
+        logger.error("[mcp] Auto-connect after test failed", {
+          connectionId,
+          phase: "test",
+          hostPath,
+          code: classification.code,
+          category: classification.category,
+        });
       });
     }
 
-    res.json(result);
+    const toolCount =
+      typeof result.toolCount === "number"
+        ? result.toolCount
+        : Array.isArray(result.tools)
+          ? result.tools.length
+          : 0;
+    if (toolCount === 0) {
+      // Zero-tool success is a classified empty_tools hint, not a failure.
+      const code: McpErrorCode = result.code ?? "empty_tools";
+      res.json({
+        success: true,
+        toolCount: 0,
+        code,
+        hintKey: result.hintKey ?? mcpErrorHintKeyFor(code),
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      toolCount,
+      ...(result.code ? { code: result.code, hintKey: result.hintKey ?? mcpErrorHintKeyFor(result.code) } : {}),
+    });
   } catch (err: unknown) {
-    logger.error("[mcp] Error testing connection", { error: (err instanceof Error ? err.message : String(err)) });
+    const classification = classifyMcpError(err, { phase: "test" });
+    logger.error("[mcp] Error testing connection", {
+      phase: "test",
+      code: classification.code,
+      category: classification.category,
+    });
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Route 7.5: POST /:connectionId/reconnect — explicit Reconnect action
+// (Phase 290 DIAG-02, D-10/D-11/D-12). Router-level requireAdmin applies;
+// org-asserted 404; disabled and unauthorized OAuth rows are rejected 409.
+// Reconnect goes ONLY through connectMCPServer, which owns the per-connection
+// lock, lastError persistence/clearing, runtime maps and skill registration.
+router.post("/:connectionId/reconnect", async (req: Request, res: Response) => {
+  try {
+    const paramResult = mcpConnectionIdParamSchema.safeParse(req.params);
+    if (!paramResult.success) {
+      res.status(400).json({ error: "Invalid connection ID", details: paramResult.error.flatten().fieldErrors });
+      return;
+    }
+    const { connectionId } = paramResult.data;
+
+    const connection = await prisma.mCPConnection.findUnique({ where: { id: connectionId } });
+    // T-185-10 org assertion: cross-org connection hides as 404 (fail-closed).
+    if (!connection || connection.organizationId !== req.organizationId) {
+      res.status(404).json({ error: "Connection not found" });
+      return;
+    }
+    if (!connection.enabled) {
+      res.status(409).json({ error: "Connection is disabled" });
+      return;
+    }
+    if (!isOAuthAuthorizedRow(connection)) {
+      res.status(409).json({ error: "Connection is not authorized" });
+      return;
+    }
+
+    const hostPath = sanitizeUrlForLog(connection.url);
+    // connectMCPServer is idempotent under withConnectionLock and persists/
+    // clears lastError*, invalidates runtime maps and skills.
+    const result = await connectMCPServer(connectionId);
+
+    if (result.code) {
+      const classification = classifyMcpError(undefined, {
+        phase: "reconnect",
+        hostPath,
+        code: result.code,
+      });
+      const sanitizedError = sanitizeMcpErrorText(result.lastError ?? "") || "Unknown connection error";
+      logMcpEvent(
+        "mcp.reconnect",
+        {
+          connectionId,
+          name: connection.name,
+          transport: connection.transportType,
+          phase: "reconnect",
+          hostPath,
+          code: classification.code,
+          category: classification.category,
+        },
+        "warn",
+      );
+      res.json({
+        success: false,
+        code: result.code,
+        hintKey: result.hintKey ?? mcpErrorHintKeyFor(result.code),
+        error: sanitizedError,
+      });
+      return;
+    }
+
+    const toolCount = Array.isArray(result.tools) ? result.tools.length : 0;
+    logMcpEvent("mcp.reconnect", {
+      connectionId,
+      name: connection.name,
+      transport: connection.transportType,
+      phase: "reconnect",
+      hostPath,
+      toolCount,
+    });
+    if (toolCount === 0) {
+      res.json({
+        success: true,
+        toolCount: 0,
+        code: "empty_tools",
+        hintKey: mcpErrorHintKeyFor("empty_tools"),
+      });
+      return;
+    }
+    res.json({ success: true, toolCount });
+  } catch (err: unknown) {
+    const classification = classifyMcpError(err, { phase: "reconnect" });
+    logger.error("[mcp] Error reconnecting connection", {
+      phase: "reconnect",
+      code: classification.code,
+      category: classification.category,
+    });
     res.status(500).json({ error: "Internal server error" });
   }
 });
