@@ -124,6 +124,7 @@ interface RenderOptions {
   allowNonAdminUpload?: unknown[] | "pending" | "error";
   archives?: unknown[] | "error";
   documents?: unknown[];
+  menuSections?: string[] | "pending" | "error";
   copyStatus?: number;
   noRetry?: boolean;
   deferAssign?: boolean;
@@ -136,6 +137,7 @@ function renderPage({
   allowNonAdminUpload = settings("true"),
   archives = [archiveRow("a1", "Archivio")],
   documents = [documentRow("d1", "Manuale.pdf"), documentRow("d2", "Note.txt")],
+  menuSections,
   copyStatus,
   noRetry = false,
   deferAssign = false,
@@ -161,6 +163,14 @@ function renderPage({
           permissions,
         }),
       );
+    }
+    if (url.endsWith("/roles/me/menu-sections")) {
+      if (menuSections === "pending") return new Promise(() => {});
+      if (menuSections === "error") return Promise.resolve(fail());
+      if (menuSections !== undefined) {
+        return Promise.resolve(ok({ menuSections, settingsSections: [] }));
+      }
+      return Promise.resolve(ok({}));
     }
     if (url.endsWith("/system/settings")) {
       if (allowNonAdminUpload === "pending") return new Promise(() => {});
@@ -241,6 +251,84 @@ function dropFiles(files: File[]) {
 }
 
 describe("UploadsPage", () => {
+  it("mostra i link a documenti e wiki quando entrambe le sezioni sono presenti", async () => {
+    renderPage({ menuSections: ["uploads", "documents", "knowledgeBase"] });
+    await screen.findByText(/trascina/i);
+
+    expect(screen.getByRole("link", { name: "Apri documenti" })).toHaveAttribute(
+      "href",
+      "/documents",
+    );
+    expect(screen.getByRole("link", { name: "Sfoglia il wiki" })).toHaveAttribute(
+      "href",
+      "/knowledge-base",
+    );
+  });
+
+  it("mostra solo il link ai documenti quando manca la sezione knowledgeBase", async () => {
+    renderPage({ menuSections: ["uploads", "documents"] });
+    await screen.findByText(/trascina/i);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "Sfoglia il wiki" })).toBeNull(),
+    );
+    expect(screen.getByRole("link", { name: "Apri documenti" })).toBeInTheDocument();
+  });
+
+  it("mostra solo il link al wiki quando manca la sezione documents", async () => {
+    renderPage({ menuSections: ["uploads", "knowledgeBase"] });
+    await screen.findByText(/trascina/i);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "Apri documenti" })).toBeNull(),
+    );
+    expect(screen.getByRole("link", { name: "Sfoglia il wiki" })).toBeInTheDocument();
+  });
+
+  it("non mostra i link quando entrambe le sezioni sono assenti", async () => {
+    renderPage({ menuSections: [] });
+    await screen.findByText(/trascina/i);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "Apri documenti" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "Sfoglia il wiki" })).toBeNull();
+    });
+  });
+
+  it("mostra entrambi i link quando la risposta delle sezioni è sconosciuta", async () => {
+    renderPage();
+    await screen.findByText(/trascina/i);
+
+    expect(screen.getByRole("link", { name: "Apri documenti" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sfoglia il wiki" })).toBeInTheDocument();
+  });
+
+  it("tiene visibili i link quando menu-sections è in errore", async () => {
+    renderPage({ menuSections: "error", noRetry: true });
+    await screen.findByText(/trascina/i);
+
+    expect(screen.getByRole("link", { name: "Apri documenti" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sfoglia il wiki" })).toBeInTheDocument();
+  });
+
+  it("mostra i link anche mentre i workspace caricano o falliscono", async () => {
+    renderPage({ workspaces: "pending", menuSections: ["uploads", "documents", "knowledgeBase"] });
+    expect(await screen.findByRole("status")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Apri documenti" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sfoglia il wiki" })).toBeInTheDocument();
+  });
+
+  it("mostra i link anche quando i workspace falliscono", async () => {
+    renderPage({
+      workspaces: "error",
+      menuSections: ["uploads", "documents", "knowledgeBase"],
+      noRetry: true,
+    });
+    expect(await screen.findByText(/Impossibile caricare la conoscenza/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Apri documenti" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sfoglia il wiki" })).toBeInTheDocument();
+  });
+
   it("shows the dropzone when a workspace is available", async () => {
     renderPage();
     expect(await screen.findByText(/Trascina qui i file/)).toBeTruthy();
