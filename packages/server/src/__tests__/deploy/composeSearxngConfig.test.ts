@@ -64,7 +64,7 @@ function extractServiceBlock(text: string, serviceName: string): string | null {
     }
     // A top-level key ends the services map.
     if (/^[A-Za-z0-9_.-]+:/.test(line)) break;
-    const key = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    const key = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
     if (key) {
       if (capturing) break;
       if (key[1] === serviceName) {
@@ -277,7 +277,7 @@ describe("templates/compose/simmetric-chat.yaml", () => {
 
   it("declares no searxng service (the six-service template contract)", () => {
     expect(extractServiceBlock(template, "searxng")).toBeNull();
-    expect(template).not.toMatch(/^  searxng:\s*$/im);
+    expect(template).not.toMatch(/^ {2}searxng:\s*$/im);
   });
 });
 
