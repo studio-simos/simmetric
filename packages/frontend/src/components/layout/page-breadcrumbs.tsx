@@ -8,6 +8,8 @@ import { Fragment } from "react";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
+import { breadcrumbLink, breadcrumbTargets } from "@/lib/breadcrumbs";
+
 /**
  * `params` is typed by hand: inside a union of `to` paths TanStack cannot
  * resolve the per-route param shape, and the breadcrumb stores the target and
@@ -33,7 +35,7 @@ export interface BreadcrumbItem extends LinkTarget {
 export function PageBreadcrumbs({ items }: { items: BreadcrumbItem[] }): ReactNode {
   const { t } = useTranslation();
   const trail: BreadcrumbItem[] = [
-    { label: t("strumenti.breadcrumb.root"), to: "/strumenti" },
+    breadcrumbLink(breadcrumbTargets.root, t, {}),
     ...items,
   ];
 

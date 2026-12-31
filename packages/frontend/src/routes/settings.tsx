@@ -17,6 +17,7 @@ import { requestT } from "@/lib/request-i18n";
 import { SettingsDocumentTitle } from "@/components/settings/settings-document-title";
 import { SettingsSectionNav } from "@/components/settings/settings-nav";
 import { usePluginManifest } from "@/hooks/use-plugin-manifest";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import { resolvePluginLabel } from "@/lib/plugin-icons";
 import { findSettingsHostEntry } from "@/lib/plugin-manifest";
 import { settingsPageTitle } from "@/lib/settings-page-meta";
@@ -38,6 +39,7 @@ export const Route = createFileRoute("/settings")({
 
 export function SettingsLayout() {
   const { t, i18n: activeI18n } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const [menuOpen, setMenuOpen] = useState(false);
   const params = useParams({ strict: false }) as { section?: string };
   // The static registry wins (its label is the community vocabulary). A slug
@@ -62,7 +64,7 @@ export function SettingsLayout() {
       <PageHeader sticky={false} actions={<PageActions />}>
         <PageBreadcrumbs
           items={[
-            { label: t("settings.title"), to: "/settings" },
+            breadcrumbLink(breadcrumbTargets.settings, t, reach),
             ...(currentLabel ? [{ label: currentLabel }] : []),
           ]}
         />

@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { PageActions } from "@/components/layout/page-actions";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import type { MarketplaceEntry } from "@/lib/marketplace-types";
 import { MarketplaceInstallDialog } from "@/components/marketplace/marketplace-install-dialog";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
@@ -33,6 +34,7 @@ const ADMIN_PERMISSION = "admin:settings";
 /** Strumenti → MCP Marketplace → dettaglio di una voce del catalogo. */
 export function MarketplaceDetailPage() {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const { entryId } = useParams({ from: "/mcp-marketplace/$entryId" });
   const me = useMe();
   const isAdmin = (me.data?.permissions ?? []).includes(ADMIN_PERMISSION);
@@ -129,7 +131,7 @@ export function MarketplaceDetailPage() {
       <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs
           items={[
-            { label: t("marketplace.title"), to: "/mcp-marketplace" },
+            breadcrumbLink(breadcrumbTargets.marketplace, t, reach),
             { label: entry?.name ?? t("marketplace.detailFallbackTitle") },
           ]}
         />

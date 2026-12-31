@@ -85,6 +85,26 @@ export const breadcrumbTargets = {
     to: "/mcp-connections",
     gate: { kind: "permission", permission: "admin:settings" },
   },
+  root: {
+    labelKey: "strumenti.breadcrumb.root",
+    to: "/strumenti",
+    gate: { kind: "always" },
+  },
+  chats: {
+    labelKey: "chat.overview.title",
+    to: "/chats",
+    gate: { kind: "always" },
+  },
+  skills: {
+    labelKey: "skills.title",
+    to: "/skills",
+    gate: { kind: "always" },
+  },
+  widgets: {
+    labelKey: "widgets.title",
+    to: "/widgets",
+    gate: { kind: "always" },
+  },
 } satisfies Record<string, BreadcrumbTarget>;
 
 /**

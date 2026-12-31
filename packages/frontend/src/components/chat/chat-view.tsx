@@ -40,6 +40,7 @@ import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { useModelCompareShortcut } from "@/hooks/use-model-compare-shortcut";
 import { useAvailableModels } from "@/queries/use-available-models";
 import { meQueryOptions, useMe } from "@/queries/use-auth";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import { useMcpConnectionList } from "@/queries/use-mcp-connections";
 import { useSkillCatalog } from "@/queries/use-skills";
 import type { ModelSelection } from "@/lib/available-models";
@@ -170,6 +171,7 @@ export function ChatView({
   messageId?: string | undefined;
 }) {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const appName = useAppName();
   // PWA-03: offline disables the send; reconnection re-enables it.
   const isOnline = useOnlineStatus();
@@ -856,8 +858,11 @@ export function ChatView({
 
   const breadcrumbItems: BreadcrumbItem[] =
     threadId === undefined
-      ? [{ label: t("chat.overview.title"), to: "/chats" }]
-      : [{ label: t("chat.overview.title"), to: "/chats" }, { label: chat?.name ?? appName }];
+      ? [breadcrumbLink(breadcrumbTargets.chats, t, reach)]
+      : [
+          breadcrumbLink(breadcrumbTargets.chats, t, reach),
+          { label: chat?.name ?? appName },
+        ];
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
