@@ -333,3 +333,15 @@ describe("Phase 282 settings subsections in the visibility/modify lattice (WR-08
     },
   );
 });
+
+// Phase 290 (DIAG-01, D-02): the admin diagnostics panel joins the same
+// visibility/modify lattice.
+describe("Phase 290 settings subsection in the visibility/modify lattice (DIAG-01, D-02)", () => {
+  it("diagnostica is admin:settings-gated, under advanced, with the advanced modify domain", () => {
+    expect(SETTINGS_SUBSECTION_PERMISSIONS["diagnostica"]).toEqual([
+      "admin:settings",
+    ]);
+    expect(SETTINGS_SUBSECTION_PARENT["diagnostica"]).toBe("advanced");
+    expect(SETTINGS_SUBSECTION_MODIFY_DOMAIN["diagnostica"]).toBe("advanced");
+  });
+});

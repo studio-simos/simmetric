@@ -271,3 +271,61 @@ describe("PUT /api/system/settings/admin-privacy — key-name-only audit (RBAC-0
     expect(logEvent).not.toHaveBeenCalled();
   });
 });
+
+// ─── Phase 290 (DIAG-01, D-01): server-errors audit metadata ───
+//
+// The dedicated server-errors write audits the KEY NAME only — never the
+// enabled value — and invalid requests (400) or non-admin attempts (403) leave
+// no audit row.
+
+describe("PUT /api/system/settings/server-errors — key-name-only audit (DIAG-01, D-01)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+  });
+
+  it("admin write { enabled: true } emits exactly one key-name-only config.updated row", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(logEvent).toHaveBeenCalledTimes(1);
+    expect(logEvent).toHaveBeenCalledWith(
+      "system_config",
+      "SHOW_SERVER_ERRORS",
+      "config.updated",
+      adminUser.id,
+      { key: "SHOW_SERVER_ERRORS", organizationId: null },
+    );
+    // Metadata shape is exactly { key, organizationId } — no enabled field, and
+    // the written value never reaches the audit sink.
+    const metadata = (logEvent as jest.Mock).mock.calls[0][4] as Record<string, unknown>;
+    expect(Object.keys(metadata).sort()).toEqual(["key", "organizationId"]);
+    expect("enabled" in metadata).toBe(false);
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain('"true"');
+  });
+
+  it("400 on an invalid body emits no audit row", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: "yes" });
+
+    expect(res.status).toBe(400);
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("403 on a non-admin write emits no audit row", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const regularToken = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${regularToken}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(403);
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+});
