@@ -60,7 +60,7 @@ function parentCrumb(
   } else if (parent.labelKey !== undefined && i18n.exists(parent.labelKey, { lng: i18n.language })) {
     label = i18n.t(parent.labelKey, { lng: i18n.language });
   } else {
-    label = parent.labels?.[i18n.language] ?? parent.labels?.["en"];
+    label = parent.labels?.[i18n.language] || parent.labels?.["en"] || undefined;
   }
   if (label === undefined) return null;
   return parentEntry === undefined

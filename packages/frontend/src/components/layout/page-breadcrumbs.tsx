@@ -56,7 +56,7 @@ export function PageBreadcrumbs({ items }: { items: BreadcrumbItem[] }): ReactNo
               <Link
                 to={item.to}
                 {...(item.params === undefined ? {} : { params: item.params })}
-                className="min-w-0 truncate text-muted-foreground hover:text-foreground"
+                className="min-w-0 truncate rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 {item.label}
               </Link>

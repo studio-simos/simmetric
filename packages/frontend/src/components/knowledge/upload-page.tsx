@@ -60,6 +60,8 @@ export function UploadsPage() {
   const workspace = workspacesQuery.data?.find((item) => item.id === workspaceId) ?? null;
   const permissions = meQuery.data?.permissions ?? [];
   const isAdmin = permissions.includes("admin:settings");
+  const showDocumentsLink = !Array.isArray(menuSections) || menuSections.includes("documents");
+  const showWikiLink = !Array.isArray(menuSections) || menuSections.includes("knowledgeBase");
   const canWrite = permissions.includes("document:write");
   const canArchive = permissions.includes("archive:write");
   const allowNonAdminUpload = settingsQuery.data?.find(
@@ -254,22 +256,24 @@ export function UploadsPage() {
       </PageHeader>
 
       <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">
-        <div className="flex flex-wrap items-center gap-2">
-          {!Array.isArray(menuSections) || menuSections.includes("documents") ? (
-            <Button asChild size="sm" variant="secondary">
-              <Link to="/documents" data-testid="uploads-documents-link">
-                {t("knowledge.uploads.crossLink.documents")}
-              </Link>
-            </Button>
-          ) : null}
-          {!Array.isArray(menuSections) || menuSections.includes("knowledgeBase") ? (
-            <Button asChild size="sm" variant="secondary">
-              <Link to="/knowledge-base" data-testid="uploads-wiki-link">
-                {t("knowledge.uploads.crossLink.wiki")}
-              </Link>
-            </Button>
-          ) : null}
-        </div>
+        {showDocumentsLink || showWikiLink ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {showDocumentsLink ? (
+              <Button asChild size="sm" variant="secondary">
+                <Link to="/documents" data-testid="uploads-documents-link">
+                  {t("knowledge.uploads.crossLink.documents")}
+                </Link>
+              </Button>
+            ) : null}
+            {showWikiLink ? (
+              <Button asChild size="sm" variant="secondary">
+                <Link to="/knowledge-base" data-testid="uploads-wiki-link">
+                  {t("knowledge.uploads.crossLink.wiki")}
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {workspacesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="space-y-2">
             <Skeleton className="h-24 w-full" />

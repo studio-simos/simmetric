@@ -12,7 +12,7 @@ type KnowledgeSection = "knowledgeBase" | "workspaces" | "documents" | "uploads"
  * The gate that decides whether an intermediate crumb is a link. It mirrors
  * the page's real route gate — never the tools navigation map (Pitfall 14).
  */
-export type BreadcrumbGate =
+type BreadcrumbGate =
   | { kind: "section"; section: KnowledgeSection }
   | { kind: "permission"; permission: string }
   | { kind: "always" };
@@ -116,7 +116,7 @@ export function breadcrumbLink(
   reachability: BreadcrumbReachability,
   options?: { params?: Record<string, string>; label?: string },
 ): BreadcrumbItem {
-  const label = options?.label ?? t(target.labelKey);
+  const label = options?.label || t(target.labelKey);
   if (!isBreadcrumbTargetReachable(target, reachability)) return { label };
   return {
     label,
