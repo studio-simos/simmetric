@@ -5,6 +5,7 @@
 
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -152,7 +153,7 @@ export function DocumentsPage() {
                 />
                 <Label
                   htmlFor="show-all-documents"
-                  className="cursor-pointer text-sm text-muted-foreground"
+                  className="sr-only sm:not-sr-only cursor-pointer text-sm text-muted-foreground"
                 >
                   {t("knowledge.documents.showAllWorkspaces")}
                 </Label>
@@ -161,7 +162,10 @@ export function DocumentsPage() {
             {canUpload && canRead ? (
               <Button asChild size="sm">
                 <Link to="/uploads" data-testid="documents-upload-cta">
-                  {t("knowledge.documents.upload")}
+                  <Upload className="sm:hidden" aria-hidden="true" />
+                  <span className="sr-only sm:not-sr-only">
+                    {t("knowledge.documents.upload")}
+                  </span>
                 </Link>
               </Button>
             ) : null}
