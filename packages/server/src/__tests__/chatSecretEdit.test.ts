@@ -805,7 +805,12 @@ describe("PUT edits — SHOW_SERVER_ERRORS pre-SSE error matrix (291, D-09)", ()
       // The failed edit persisted no error text or detail phrase.
       expect(prisma.chatMessage.update).not.toHaveBeenCalled();
       expect(message.content).toBe("old content");
+      expect(message.metadata).toBe(
+        JSON.stringify({ attachedDocumentIds: ["doc-1"] }),
+      );
       expect(JSON.stringify(message)).not.toContain("Internal error");
+      expect(JSON.stringify(message)).not.toContain("Invalid request");
+      expect(JSON.stringify(message)).not.toContain(SENTINEL);
     },
   );
 
