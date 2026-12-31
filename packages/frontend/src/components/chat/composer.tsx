@@ -449,7 +449,7 @@ export function Composer({
     <div className="mx-auto w-full max-w-3xl px-4 pb-3">
       <div className="relative rounded-3xl border bg-surface p-2 shadow-sm transition-colors focus-within:border-ring/60">
         {chipsPresent ? (
-          <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 px-2 pt-1 pb-2">
             {attachment.documents.map((doc) => (
               <AttachmentChip
                 key={doc.key}

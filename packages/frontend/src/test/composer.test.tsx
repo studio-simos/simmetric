@@ -720,6 +720,23 @@ describe("Composer", () => {
       "skills-palette-option-riassumi",
     );
   });
+
+  it("constrains the attachment chip row to the composer width", () => {
+    // jsdom does not compute layout: this pins the class contract so a single
+    // error chip cannot widen the chip row. The real 320px check lives in
+    // e2e/chat-attachment-error-overflow.spec.ts.
+    renderComposer({
+      attachment: {
+        documents: [
+          attachedDocument({ id: null, status: "error", error: "upload boom" }),
+        ],
+        canAttach: true,
+      },
+    });
+    const nameEl = screen.getByText("Manuale.pdf");
+    const chipRoot = nameEl.parentElement;
+    expect(chipRoot?.parentElement).toHaveClass("min-w-0");
+  });
 });
 
 describe("Composer draft persistence", () => {

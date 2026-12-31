@@ -94,4 +94,37 @@ describe("AttachmentChip", () => {
     expect(screen.queryByRole("button", { name: i18n.t("chat.attachment.retry") })).toBeNull();
     expect(screen.getByRole("button", { name: i18n.t("chat.attachment.remove") })).toBeTruthy();
   });
+
+  it("keeps the error chip's flex layout bounded at 320px", () => {
+    // jsdom does not compute Tailwind layout: this pins the class contract
+    // (min-content bound on the chip, flexible name/error, non-shrinking
+    // buttons). The real 320px viewport check is
+    // e2e/chat-attachment-error-overflow.spec.ts.
+    const longName = "manuale-di-verifica-320px-allegato-in-errore.pdf";
+    const { container } = render(
+      <AttachmentChip
+        name={longName}
+        status="error"
+        progress={0}
+        error="Upload failed"
+        onRemove={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+    const root = container.firstElementChild as HTMLElement;
+    expect(root).toHaveClass("min-w-0", "max-w-full");
+    const nameEl = screen.getByText(longName);
+    expect(nameEl).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(nameEl).not.toHaveClass("max-w-48");
+    const status = screen.getByRole("status");
+    expect(status).toHaveClass("min-w-0", "overflow-hidden");
+    const errorEl = screen.getByText("Upload failed");
+    expect(errorEl).toHaveClass("block", "truncate");
+    expect(screen.getByRole("button", { name: i18n.t("chat.attachment.retry") })).toHaveClass(
+      "shrink-0",
+    );
+    expect(screen.getByRole("button", { name: i18n.t("chat.attachment.remove") })).toHaveClass(
+      "shrink-0",
+    );
+  });
 });
