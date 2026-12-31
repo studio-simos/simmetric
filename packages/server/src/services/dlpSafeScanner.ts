@@ -35,6 +35,15 @@ export function createSafeStreamingScanner(
   let sawInput = false;
   let pushErrorReported = false;
   let flushErrorReported = false;
+  /**
+   * CR-01: entries whose placeholders were reliably emitted by a successful
+   * push/flush BEFORE any degradation. Once the scanner degrades, `entries()`
+   * returns this snapshot (never `[]`) so the route can still persist the
+   * matching vault rows: the already-emitted placeholders stay revealable and
+   * never become an unrevealable `[SECRET_N]` without a row. Entries allocated
+   * inside the failing operation are excluded (its output is `[REDACTED]`).
+   */
+  let retainedEntries: ChatSecretEntry[] = [];
 
   const report = (phase: SafeStreamingScannerErrorPhase, err: unknown): void => {
     try {
@@ -56,6 +65,17 @@ export function createSafeStreamingScanner(
     matches: [],
   });
 
+  /** Read the inner entries, keeping the last reliably-known snapshot on error. */
+  const readInnerEntries = (): ChatSecretEntry[] => {
+    if (!inner) return retainedEntries;
+    try {
+      retainedEntries = inner.entries();
+    } catch {
+      // Keep the previous snapshot — never drop already-emitted placeholders.
+    }
+    return retainedEntries;
+  };
+
   try {
     inner = createStreamingSecretScanner(options);
   } catch (err: unknown) {
@@ -67,10 +87,14 @@ export function createSafeStreamingScanner(
     push(chunk: string): PushResult {
       if (chunk.length > 0) sawInput = true;
       if (degraded || !inner) return degradedPush();
+      const entriesBefore = readInnerEntries();
       try {
-        return inner.push(chunk);
+        const result = inner.push(chunk);
+        readInnerEntries();
+        return result;
       } catch (err: unknown) {
         degraded = true;
+        retainedEntries = entriesBefore;
         if (!pushErrorReported) {
           pushErrorReported = true;
           report("push", err);
@@ -80,10 +104,17 @@ export function createSafeStreamingScanner(
     },
     flush(): FlushResult {
       if (degraded || !inner) return degradedFlush();
+      const entriesBefore = readInnerEntries();
       try {
-        return inner.flush();
+        const result = inner.flush();
+        retainedEntries =
+          Array.isArray(result.entries) && result.entries.length > 0
+            ? result.entries
+            : readInnerEntries();
+        return result;
       } catch (err: unknown) {
         degraded = true;
+        retainedEntries = entriesBefore;
         if (!flushErrorReported) {
           flushErrorReported = true;
           report("flush", err);
@@ -92,12 +123,13 @@ export function createSafeStreamingScanner(
       }
     },
     entries(): ChatSecretEntry[] {
-      if (degraded || !inner) return [];
+      if (degraded || !inner) return retainedEntries;
       try {
-        return inner.entries();
+        retainedEntries = inner.entries();
       } catch {
-        return [];
+        degraded = true;
       }
+      return retainedEntries;
     },
   };
 }

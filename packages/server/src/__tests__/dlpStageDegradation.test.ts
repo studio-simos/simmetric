@@ -773,6 +773,58 @@ describe("chat DLP safe degradation — vault, scanner and RAG failures (291-03)
     },
   );
 
+  it.each(["push", "flush"] as const)(
+    "mid-stream scanner %s failure after a placeholder was emitted keeps its vault row (never an unrevealable [SECRET_N])",
+    async (mode) => {
+      const emittedEntry = {
+        placeholder: "[SECRET_1]",
+        patternType: "email",
+        original: SECRET_VALUE,
+        occurrences: 1,
+      };
+      let allocated = false;
+      const midStreamFailingScanner = {
+        push: jest.fn((_chunk: string) => {
+          if (!allocated) {
+            allocated = true;
+            return { safePrefix: "[SECRET_1]", remaining: "", matches: [] };
+          }
+          if (mode === "push") throw new Error(SECRET_VALUE);
+          return { safePrefix: "", remaining: "", matches: [] };
+        }),
+        flush: jest.fn(() => {
+          if (mode === "flush") throw new Error(SECRET_VALUE);
+          return { text: "", entries: [], matches: [] };
+        }),
+        entries: jest.fn(() => (allocated ? [emittedEntry] : [])),
+      };
+      mockCreateStreamingSecretScanner.mockImplementation(() => midStreamFailingScanner);
+      mockStream({ tokens: ["first", "second"], response: "firstsecond" });
+
+      const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+        message: "hello",
+      });
+
+      expect(sseEvents(raw).some((frame) => frame.event === "error")).toBe(false);
+      expect(sseEvents(raw).some((frame) => frame.event === "done")).toBe(true);
+      expect(raw).not.toContain(SECRET_VALUE);
+
+      const assistantRow = lastStoredRow("assistant");
+      expect(assistantRow).toBeDefined();
+      expect(assistantRow!.content).toMatch(/^\[SECRET_1\](?:\[REDACTED\])+$/);
+
+      // The emitted placeholder is backed by a vault row — never orphaned.
+      const vaultCreateCalls = (prisma.chatSecret.create as jest.Mock).mock.calls.map(
+        (call) => (call[0] as { data: { messageId: string; placeholder: string } }).data,
+      );
+      expect(
+        vaultCreateCalls.some(
+          (row) => row.messageId === ASSISTANT_MSG_ID && row.placeholder === "[SECRET_1]",
+        ),
+      ).toBe(true);
+    },
+  );
+
   it("scanner setup failure emits [REDACTED] tokens instead of raw with a stage dlp.scanner warn", async () => {
     mockResolveActiveScanPatterns.mockRejectedValue(new Error("pattern load failed"));
     mockStream({ tokens: [SECRET_VALUE], response: SECRET_VALUE });
