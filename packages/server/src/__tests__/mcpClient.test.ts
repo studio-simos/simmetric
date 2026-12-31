@@ -1732,3 +1732,224 @@ describe("Phase 290 — successful connect clears lastError fields (D-08)", () =
     expect(getConnectionStatuses().get(CONN_ID)?.lastError).toBeNull();
   });
 });
+
+// ─── Phase 290 (DIAG-02, D-07/D-09/D-12): classified test probe, metadata logs, invalidation ───
+
+describe("Phase 290 — testMCPServerConnection classified failures (D-07)", () => {
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("SDK-like 401 failure returns code http_401 with a sanitized error and no body/Authorization text", async () => {
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error(
+          "Error POSTing to endpoint (HTTP 401): <html>SECRET_BODY_T2</html> Authorization: Bearer SECRET_AUTH_T2",
+        );
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await testMCPServerConnection(
+      "https://user:pw@mcp-server.example.com/mcp?token=SECRET_QUERY_T2",
+    );
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.code).toBe("http_401");
+      expect(result.hintKey).toBe("settings.mcp.errorHint.http_401");
+      expect(result.error).toBe("HTTP 401 — authentication required");
+    }
+    expect(JSON.stringify(result)).not.toContain("SECRET_");
+    expect(JSON.stringify(result)).not.toContain("Authorization");
+    expect(JSON.stringify(result)).not.toContain("Bearer");
+
+    const serialized = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serialized).not.toContain("SECRET_");
+    expect(serialized).not.toContain("?token");
+  });
+
+  it("timeout-shaped failure returns code timeout", async () => {
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error("Connection test timed out after 10 seconds");
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await testMCPServerConnection("http://mcp-server.example.com/sse");
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.code).toBe("timeout");
+      expect(result.hintKey).toBe("settings.mcp.errorHint.timeout");
+      expect(result.error).toBe("Connection timed out");
+    }
+  });
+
+  it("zero-tool success returns code empty_tools", async () => {
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => Promise.resolve()),
+      listTools: jest.fn(() => Promise.resolve({ tools: [] })),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await testMCPServerConnection("http://mcp-server.example.com/sse");
+
+    expect(result).toEqual({
+      success: true,
+      toolCount: 0,
+      tools: [],
+      code: "empty_tools",
+      hintKey: "settings.mcp.errorHint.empty_tools",
+    });
+  });
+});
+
+describe("Phase 290 — disconnect invalidation and logger redaction (D-09/D-12)", () => {
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+  };
+  const DISCONNECT_ID = "conn-290-disconnect-1";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+    clearConnectionError(DISCONNECT_ID);
+  });
+
+  afterEach(() => {
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+    clearConnectionError(DISCONNECT_ID);
+  });
+
+  it("disconnectMCPServer clears connectionErrors and calls unregisterSkillsForConnection", async () => {
+    // A failed connect populates connectionErrors without an active socket.
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: DISCONNECT_ID,
+      name: "Disconnect MCP",
+      url: "http://mcp-server.example.com/sse",
+      transportType: "sse",
+      enabled: true,
+      headers: "{}",
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error("Error POSTing to endpoint (HTTP 404): missing");
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    await connectMCPServer(DISCONNECT_ID);
+
+    // Observe the in-memory error map through a synthetic active state.
+    __setActiveConnectionForTest(DISCONNECT_ID, {
+      tools: [],
+      connected: false,
+      scope: { workspaceId: "ws-290", projectId: null },
+    });
+    expect(getConnectionStatuses().get(DISCONNECT_ID)?.lastError).toBe("HTTP 404 — endpoint not found");
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+
+    await disconnectMCPServer(DISCONNECT_ID);
+
+    expect(unregisterSkillsForConnection).toHaveBeenCalledWith(DISCONNECT_ID);
+    __setActiveConnectionForTest(DISCONNECT_ID, {
+      tools: [],
+      connected: false,
+      scope: { workspaceId: "ws-290", projectId: null },
+    });
+    expect(getConnectionStatuses().get(DISCONNECT_ID)?.lastError).toBeNull();
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+  });
+
+  it("no logger call across connect, test, callTool failure and disconnect carries Authorization/Bearer/token/query/body", async () => {
+    const SECRET_BODY = "SECRET_BODY_LOG_290";
+    const SECRET_AUTH = "SECRET_AUTH_LOG_290";
+    const SECRET_QUERY = "SECRET_QUERY_LOG_290";
+    const CONN_ID = "conn-290-log-1";
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+
+    // 1) Successful connect (with headers) — then a failing callTool + close.
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: CONN_ID,
+      name: "Log MCP",
+      url: `https://user:pw@mcp-server.example.com/mcp?token=${SECRET_QUERY}`,
+      transportType: "sse",
+      enabled: true,
+      headers: JSON.stringify({ Authorization: `Bearer ${SECRET_AUTH}` }),
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({});
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => Promise.resolve()),
+      listTools: jest.fn(() => Promise.resolve({ tools: [{ name: "tool1", description: "d" }] })),
+      close: jest.fn(() => Promise.reject(new Error(`close failed ${SECRET_BODY}`))),
+      callTool: jest.fn(() =>
+        Promise.reject(new Error(`Error POSTing to endpoint (HTTP 500): <html>${SECRET_BODY}</html>`)),
+      ),
+    }));
+
+    await connectMCPServer(CONN_ID);
+    const registered = (registerSkill as jest.Mock).mock.calls
+      .map((call) => call[0] as { name: string; execute: unknown })
+      .find((s) => s.name === `mcp_${CONN_ID}_tool1`);
+    const execute = registered?.execute as unknown as (params: { query: string }) => Promise<{ success: boolean }>;
+    expect(execute).toBeTruthy();
+    await execute({ query: "q" });
+
+    // 2) Failing test probe with the same sentinels.
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error(
+          `Error POSTing to endpoint (HTTP 401): <html>${SECRET_BODY}</html> Authorization: Bearer ${SECRET_AUTH}`,
+        );
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+    await testMCPServerConnection(`https://mcp-server.example.com/mcp?token=${SECRET_QUERY}`);
+
+    // 3) Disconnect — exercises the close-error log path.
+    await disconnectMCPServer(CONN_ID);
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+
+    const serialized = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serialized).not.toContain(SECRET_BODY);
+    expect(serialized).not.toContain(SECRET_AUTH);
+    expect(serialized).not.toContain(SECRET_QUERY);
+    expect(serialized).not.toContain("Authorization");
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("?token");
+    expect(serialized).not.toContain("token=");
+  });
+});

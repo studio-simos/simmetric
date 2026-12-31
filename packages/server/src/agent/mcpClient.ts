@@ -37,7 +37,6 @@ import { Client, SSEClientTransport, StreamableHTTPClientTransport } from "@mode
 import { mcpHeadersSchema } from "@simmetric-chat/shared";
 import { registerSkill, unregisterSkillsForConnection, type SkillParams, type SkillResult } from "../agent/skills";
 import prisma from "../utils/prisma";
-import { logger } from "../utils/logger";
 // Phase 195 (MCPO-01 D-11/D-13): OAuth header injection + reactive refresh
 // ride the Plan 01 services — decrypt the blob, build the Bearer SERVER-SIDE,
 // refresh through the provider registry. Never user input.
@@ -54,7 +53,12 @@ import {
 import { isOAuthAuthorizedRow } from "../services/mcpOauthStatus";
 import { encryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
 import { logMcpEvent, recordMcpConnectionFailure } from "../services/mcpLastErrorService";
-import { sanitizeUrlForLog, type McpErrorCode } from "../services/mcpErrorClassifier";
+import {
+  mcpErrorHintKeyFor,
+  sanitizeMcpFailure,
+  sanitizeUrlForLog,
+  type McpErrorCode,
+} from "../services/mcpErrorClassifier";
 // Type-only: the probe path's pinned fetch (quick 261117-smc). The live
 // connection path never receives one — no runtime dependency is created.
 import type { McpProbeFetch } from "../services/mcpProbe";
@@ -327,9 +331,13 @@ function parseAndValidateHeaders(
   let parsed: unknown;
   try {
     parsed = raw ? JSON.parse(raw) : {};
-  } catch (err) {
-    const msg = `Invalid headers JSON for connection ${connectionName}: ${err instanceof Error ? err.message : String(err)}`;
-    logger.error(`[mcp-client] ${msg}`);
+  } catch {
+    const msg = `Invalid headers JSON for connection ${connectionName}`;
+    logMcpEvent(
+      "mcp.headers_invalid",
+      { connectionId, name: connectionName, phase: "connect", code: "unknown", category: "unknown" },
+      "warn",
+    );
     activeConnections.delete(connectionId);
     connectionErrors.set(connectionId, msg);
     return { ok: false, error: msg };
@@ -337,7 +345,11 @@ function parseAndValidateHeaders(
   const validation = mcpHeadersSchema.safeParse(parsed);
   if (!validation.success) {
     const msg = `Invalid MCP headers for connection ${connectionName}: ${validation.error.issues.map((i: { message: string }) => i.message).join("; ")}`;
-    logger.error(`[mcp-client] ${msg}`);
+    logMcpEvent(
+      "mcp.headers_invalid",
+      { connectionId, name: connectionName, phase: "connect", code: "unknown", category: "unknown" },
+      "warn",
+    );
     activeConnections.delete(connectionId);
     connectionErrors.set(connectionId, msg);
     return { ok: false, error: msg };
@@ -538,7 +550,15 @@ function tokenExpiresAtFromBlob(blob: { obtainedAt: string; expires_in?: number 
  * the row (oauthStatus=error + oauthError, D-13 immediate surfacing).
  */
 async function refreshConnectionToken(
-  connection: { id: string; oauthProvider?: string | null; oauthScopes?: string | null; credentialsEncrypted?: string | null }
+  connection: {
+    id: string;
+    oauthProvider?: string | null;
+    oauthScopes?: string | null;
+    credentialsEncrypted?: string | null;
+    name?: string | null;
+    transportType?: string | null;
+    url?: string | null;
+  }
 ): Promise<string | null> {
   // Scaling step 5: the CR-02 in-process mutex is taken by the caller; this
   // lease adds the CROSS-REPLICA half, fails CLOSED on contention (two
@@ -553,9 +573,18 @@ async function refreshConnectionToken(
       // A peer is refreshing this connection right now: stand down. The tool
       // call surfaces the original 401; the reconnect that the peer's refresh
       // triggers will deliver a working transport.
-      logger.warn("[mcp-client] token refresh already in flight on another replica — skipping", {
-        connectionId: connection.id,
-      });
+      logMcpEvent(
+        "mcp.refresh.skip_busy",
+        {
+          connectionId: connection.id,
+          name: connection.name ?? null,
+          transport: connection.transportType ?? null,
+          phase: "refresh",
+          hostPath: sanitizeUrlForLog(connection.url ?? null),
+          provider: connection.oauthProvider ?? null,
+        },
+        "warn",
+      );
       return null;
     }
     throw err;
@@ -563,7 +592,15 @@ async function refreshConnectionToken(
 }
 
 async function refreshConnectionTokenLocked(
-  connection: { id: string; oauthProvider?: string | null; oauthScopes?: string | null; credentialsEncrypted?: string | null }
+  connection: {
+    id: string;
+    oauthProvider?: string | null;
+    oauthScopes?: string | null;
+    credentialsEncrypted?: string | null;
+    name?: string | null;
+    transportType?: string | null;
+    url?: string | null;
+  }
 ): Promise<string | null> {
   const providerId = connection.oauthProvider ?? "";
   if (!providerId) return null;
@@ -576,8 +613,13 @@ async function refreshConnectionTokenLocked(
   // error here would flip the row out of pending and make the callback fail
   // closed as a replay — matching the proactive refresh job.
   if (stored?.oauthStatus === "pending") {
-    logger.info("[mcp-client] re-authorization pending — skipping refresh", {
+    logMcpEvent("mcp.refresh.skip_pending", {
       connectionId: connection.id,
+      name: connection.name ?? null,
+      transport: connection.transportType ?? null,
+      phase: "refresh",
+      hostPath: sanitizeUrlForLog(connection.url ?? null),
+      provider: connection.oauthProvider ?? null,
     });
     return null;
   }
@@ -588,9 +630,18 @@ async function refreshConnectionTokenLocked(
   // — a credential disclosed to a third party. Let the reconnect path pick up
   // the new identity instead.
   if (stored !== null && stored.oauthProvider !== (connection.oauthProvider ?? null)) {
-    logger.warn("[mcp-client] connection provider changed since connect — skipping refresh", {
-      connectionId: connection.id,
-    });
+    logMcpEvent(
+      "mcp.refresh.skip_provider_changed",
+      {
+        connectionId: connection.id,
+        name: connection.name ?? null,
+        transport: connection.transportType ?? null,
+        phase: "refresh",
+        hostPath: sanitizeUrlForLog(connection.url ?? null),
+        provider: connection.oauthProvider ?? null,
+      },
+      "warn",
+    );
     return null;
   }
 
@@ -601,8 +652,13 @@ async function refreshConnectionTokenLocked(
       // A peer already refreshed while we waited. Refreshing from OUR stale
       // blob would fail (the provider rotated the refresh token) and could
       // burn theirs — reuse it instead.
-      logger.info("[mcp-client] token already refreshed by another replica — reusing it", {
+      logMcpEvent("mcp.refresh.reuse_peer", {
         connectionId: connection.id,
+        name: connection.name ?? null,
+        transport: connection.transportType ?? null,
+        phase: "refresh",
+        hostPath: sanitizeUrlForLog(connection.url ?? null),
+        provider: connection.oauthProvider ?? null,
       });
       return peer.blob.accessToken;
     }
@@ -627,8 +683,12 @@ async function refreshConnectionTokenLocked(
   // Phase 270 (D-09): non-refreshable providers (Slack) have no refresh arm —
   // skip instead of marking the row error, matching the proactive job.
   if (def && def.refreshable === false) {
-    logger.info("[mcp-client] non-refreshable provider skipped", {
+    logMcpEvent("mcp.refresh.skip_non_refreshable", {
       connectionId: connection.id,
+      name: connection.name ?? null,
+      transport: connection.transportType ?? null,
+      phase: "refresh",
+      hostPath: sanitizeUrlForLog(connection.url ?? null),
       provider: providerId,
     });
     return null;
@@ -655,7 +715,20 @@ async function refreshConnectionTokenLocked(
     // D-13: immediate surfacing — no strike counter; the stale token keeps
     // the tool path alive until the next 401; log provider + status only.
     await markError(result.errorDescription);
-    logger.error("[mcp-client] OAuth refresh failed", { connectionId: connection.id, provider: providerId });
+    logMcpEvent(
+      "mcp.refresh",
+      {
+        connectionId: connection.id,
+        name: connection.name ?? null,
+        transport: connection.transportType ?? null,
+        phase: "refresh",
+        hostPath: sanitizeUrlForLog(connection.url ?? null),
+        provider: providerId,
+        code: "oauth_refresh_failed",
+        category: "oauth",
+      },
+      "warn",
+    );
     return null;
   }
   // Re-encrypt CURRENT-key blob (rotation chain rides decrypt — spec §9-5);
@@ -674,9 +747,18 @@ async function refreshConnectionTokenLocked(
     // A peer replaced the blob between our read and this write (only reachable
     // when the lease could not be taken, e.g. Redis unreachable). The token we
     // minted is valid but not stored — say so loudly instead of pretending.
-    logger.warn("[mcp-client] a peer stored a newer credential blob — not overwriting", {
-      connectionId: connection.id,
-    });
+    logMcpEvent(
+      "mcp.refresh.peer_newer_blob",
+      {
+        connectionId: connection.id,
+        name: connection.name ?? null,
+        transport: connection.transportType ?? null,
+        phase: "refresh",
+        hostPath: sanitizeUrlForLog(connection.url ?? null),
+        provider: providerId,
+      },
+      "warn",
+    );
   }
   return result.blob.accessToken;
 }
@@ -806,10 +888,20 @@ export async function connectMCPServer(connectionId: string): Promise<{
               // attempt flag so the retry path cannot re-enter the arm.
               const attempt401 = is401(err);
               if (attempt401 && connection.authType === "oauth") {
-                logger.warn("[mcp-client] Tool call 401 on oauth connection — attempting one refresh + retry", {
-                  connectionId: connection.id,
-                  tool: tool.name,
-                });
+                logMcpEvent(
+                  "mcp.call_tool",
+                  {
+                    connectionId: connection.id,
+                    name: connection.name,
+                    transport: connection.transportType,
+                    phase: "callTool",
+                    hostPath: sanitizeUrlForLog(connection.url),
+                    method: "tools/call",
+                    code: "http_401",
+                    category: "auth",
+                  },
+                  "warn",
+                );
                 try {
                   // CR-02 fix: the reactive refresh contends on the SAME
                   // withConnectionLock mutex as the proactive cron (mcpOAuth-
@@ -854,14 +946,44 @@ export async function connectMCPServer(connectionId: string): Promise<{
                   }
                   // Refresh failed — the row already carries oauthStatus=error.
                 } catch (retryErr: unknown) {
-                  logger.warn("[mcp-client] OAuth reactive retry failed", {
-                    connectionId: connection.id,
-                    error: retryErr instanceof Error ? retryErr.message : String(retryErr),
-                  });
+                  const { classification } = sanitizeMcpFailure(retryErr, { url: connection.url });
+                  logMcpEvent(
+                    "mcp.call_tool",
+                    {
+                      connectionId: connection.id,
+                      name: connection.name,
+                      transport: connection.transportType,
+                      phase: "callTool",
+                      hostPath: classification.hostPath,
+                      method: "tools/call",
+                      status: classification.status,
+                      code: classification.code,
+                      category: classification.category,
+                    },
+                    "warn",
+                  );
                 }
                 // Max 1 retry — any second failure falls through to the
                 // standard error return. Never loop (Pitfall 12).
               }
+              // Phase 290 (D-09): metadata-only callTool failure log — never
+              // err.message (the SDK embeds the upstream response body).
+              const { classification } = sanitizeMcpFailure(err, { url: connection.url });
+              logMcpEvent(
+                "mcp.call_tool",
+                {
+                  connectionId: connection.id,
+                  name: connection.name,
+                  transport: connection.transportType,
+                  phase: "callTool",
+                  hostPath: classification.hostPath,
+                  method: "tools/call",
+                  status: classification.status,
+                  code: classification.code,
+                  category: classification.category,
+                },
+                "warn",
+              );
               return { success: false, error: `MCP tool error: ${err instanceof Error ? err.message : String(err)}` };
             }
           },
@@ -940,21 +1062,38 @@ export async function connectMCPServer(connectionId: string): Promise<{
 export async function disconnectMCPServer(connectionId: string): Promise<void> {
   await withConnectionLock(connectionId, async () => {
     const state = activeConnections.get(connectionId);
-    if (!state) return; // idempotent — no-op when not connected
     // DELETE-FIRST (D-07): drop from the Map before awaiting close so a
     // concurrent caller never sees a dying socket in activeConnections.
+    // Phase 290 (D-12): always clear runtime error state and registered skills,
+    // even when no active socket is cached (a failed connect leaves an entry
+    // in connectionErrors without an activeConnections state).
     activeConnections.delete(connectionId);
     connectionErrors.delete(connectionId);
     unregisterSkillsForConnection(connectionId); // D-13: by-id prefix removal
+    if (!state) return; // idempotent — no-op when not connected
     try {
       await state.client.close();
     } catch (err: unknown) {
-      logger.warn("[mcp-client] close error during disconnect", {
-        connectionId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      const { classification } = sanitizeMcpFailure(err);
+      logMcpEvent(
+        "mcp.disconnect",
+        {
+          connectionId,
+          name: state.connectionName,
+          transport: state.effectiveTransport,
+          phase: "disconnect",
+          code: classification.code,
+          category: classification.category,
+        },
+        "warn",
+      );
     }
-    logger.info(`[mcp-client] Disconnected from ${connectionId}`);
+    logMcpEvent("mcp.disconnect", {
+      connectionId,
+      name: state.connectionName,
+      transport: state.effectiveTransport,
+      phase: "disconnect",
+    });
   });
 }
 
@@ -970,7 +1109,7 @@ export async function shutdownMCPConnections(): Promise<void> {
   for (const id of ids) {
     await disconnectMCPServer(id);
   }
-  logger.info(`[mcp-client] Shutdown complete (${ids.length} connections closed)`);
+  logMcpEvent("mcp.shutdown", { phase: "shutdown", count: ids.length });
 }
 
 /**
@@ -1002,7 +1141,7 @@ export async function initializeMCPConnections(): Promise<void> {
   });
 
   let skipped = 0;
-  logger.info(`[mcp-client] Initializing ${connections.length} MCP connections...`);
+  logMcpEvent("mcp.init", { phase: "init", count: connections.length });
 
   for (const conn of connections) {
     // Phase 270 (D-11/D-13): skip unauthorized OAuth rows (pending/none/error
@@ -1015,7 +1154,7 @@ export async function initializeMCPConnections(): Promise<void> {
   }
 
   if (skipped > 0) {
-    logger.info(`[mcp-client] Skipped ${skipped} unauthorized OAuth connection(s) at startup`);
+    logMcpEvent("mcp.init.skip_unauthorized", { phase: "init", count: skipped });
   }
 }
 
@@ -1071,7 +1210,7 @@ export async function abortPluginRun(params: {
 }): Promise<void> {
   const secret = getEnv().WEBSTUDIO_AGENT_CLAIM_SECRET;
   if (!secret) return;
-  for (const [, state] of activeConnections) {
+  for (const [connectionId, state] of activeConnections) {
     if (!state.connected || state.source !== "plugin") continue;
     if (state.scope.workspaceId !== params.workspaceId) continue;
     const tool = state.tools[0];
@@ -1092,8 +1231,19 @@ export async function abortPluginRun(params: {
         },
       );
     } catch (err) {
-      logger.warn(
-        `[mcp-client] abort notification failed for ${state.connectionName}: ${err instanceof Error ? err.message : String(err)}`,
+      const { classification } = sanitizeMcpFailure(err);
+      logMcpEvent(
+        "mcp.call_tool",
+        {
+          connectionId,
+          name: state.connectionName,
+          transport: state.effectiveTransport,
+          phase: "callTool",
+          method: "tools/call",
+          code: classification.code,
+          category: classification.category,
+        },
+        "warn",
       );
     }
     return;
@@ -1199,10 +1349,17 @@ export async function resolveMcpSourceName(toolName: string): Promise<string | n
     });
     return row?.name ?? null;
   } catch (err: unknown) {
-    logger.warn("[mcp-client] resolveMcpSourceName DB lookup failed", {
-      uuid,
-      error: err instanceof Error ? err.message : String(err),
-    });
+    const { classification } = sanitizeMcpFailure(err);
+    logMcpEvent(
+      "mcp.resolve_source",
+      {
+        connectionId: uuid,
+        phase: "resolve",
+        code: classification.code,
+        category: classification.category,
+      },
+      "warn",
+    );
     return null;
   }
 }
@@ -1226,8 +1383,14 @@ export async function testMCPServerConnection(
   transportType?: TransportKind,
   fetchImpl?: McpProbeFetch
 ): Promise<
-  | { success: true; toolCount: number; tools: Array<{ name: string; description: string }> }
-  | { success: false; error: string }
+  | {
+      success: true;
+      toolCount: number;
+      tools: Array<{ name: string; description: string }>;
+      code?: McpErrorCode;
+      hintKey?: string;
+    }
+  | { success: false; error: string; code: McpErrorCode; hintKey: string }
 > {
   const declared: TransportKind = transportType ?? "sse";
   // WR-03: validate headers at the client boundary so the test path enforces
@@ -1239,9 +1402,14 @@ export async function testMCPServerConnection(
   if (headers) {
     const hdr = mcpHeadersSchema.safeParse(headers);
     if (!hdr.success) {
+      // Phase 290 (D-07): classified + sanitized — never raw validation text.
+      const message = `Invalid headers: ${hdr.error.issues.map((i) => i.message).join("; ")}`;
+      const { classification, lastError } = sanitizeMcpFailure(message);
       return {
         success: false,
-        error: `Invalid headers: ${hdr.error.issues.map((i) => i.message).join("; ")}`,
+        error: lastError,
+        code: classification.code,
+        hintKey: classification.hintKey,
       };
     }
     validatedHeaders = hdr.data;
@@ -1258,16 +1426,42 @@ export async function testMCPServerConnection(
 
     await client.close();
 
-    logger.info(`[mcp-client] Test connection to ${url} succeeded via ${effectiveTransport}`);
+    // Phase 290 (D-09): metadata-only probe log — never the raw URL.
+    logMcpEvent("mcp.probe", {
+      transport: effectiveTransport,
+      phase: "test",
+      hostPath: sanitizeUrlForLog(url),
+      toolCount: tools.length,
+    });
+
+    const mappedTools = tools.map((t) => ({
+      name: t.name as string,
+      description: t.description as string,
+    }));
+    if (mappedTools.length === 0) {
+      // Phase 290 (D-07): zero-tool success is classified empty_tools.
+      return {
+        success: true,
+        toolCount: 0,
+        tools: [],
+        code: "empty_tools",
+        hintKey: mcpErrorHintKeyFor("empty_tools"),
+      };
+    }
     return {
       success: true,
-      toolCount: tools.length,
-      tools: tools.map(t => ({ name: t.name as string, description: t.description as string })),
+      toolCount: mappedTools.length,
+      tools: mappedTools,
     };
   } catch (err: unknown) {
+    // Phase 290 (D-07): classified/sanitized for every caller — never err.message
+    // (the MCP SDK embeds the upstream response body in it).
+    const { classification, lastError } = sanitizeMcpFailure(err, { url });
     return {
       success: false,
-      error: (err instanceof Error ? err.message : String(err)) || "Unknown connection error",
+      error: lastError,
+      code: classification.code,
+      hintKey: classification.hintKey,
     };
   }
 }
