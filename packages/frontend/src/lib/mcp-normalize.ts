@@ -3,9 +3,10 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { MCP_OAUTH_STATUSES } from "./mcp-types";
+import { isMcpErrorCode, MCP_OAUTH_STATUSES } from "./mcp-types";
 import type {
   McpConnection,
+  McpErrorCode,
   McpLiveStatus,
   McpOauthProviderReadiness,
   McpOauthProvidersResponse,
@@ -72,6 +73,11 @@ function asErrorSummary(value: unknown): string | null {
   return asString(value);
 }
 
+/** Phase 290 (D-10): only a code from the closed taxonomy survives; else null. */
+function asErrorCode(value: unknown): McpErrorCode | null {
+  return isMcpErrorCode(value) ? value : null;
+}
+
 /**
  * A corrupt header blob degrades to `{}` for that row only: dropping the row
  * would hide a connection the administrator needs to see and fix.
@@ -103,6 +109,10 @@ export function normalizeMcpConnection(raw: unknown): McpConnection | null {
     liveStatus: asStatus(record["liveStatus"]),
     toolCount: asCount(record["toolCount"]),
     lastError: asString(record["lastError"]),
+    // Phase 290 (D-10): closed-enum classification and timestamp; anything
+    // unknown or unparseable degrades to null, and no unknown key is copied.
+    lastErrorCode: asErrorCode(record["lastErrorCode"]),
+    lastErrorAt: asTimestamp(record["lastErrorAt"]),
     headers: asHeaders(record["headers"]),
     authType: asString(record["authType"]) ?? "none",
     // quick 261117-stu: only a literal `true` means configured; anything else
@@ -163,12 +173,14 @@ export function normalizeMcpConnectionListDetailed(raw: unknown): McpConnectionL
  */
 export function normalizeMcpTestResult(raw: unknown): McpTestResult {
   const record = asRecord(raw);
-  if (!record) return { success: false, toolCount: null, error: null };
+  if (!record) return { success: false, toolCount: null, error: null, code: null };
   const count = record["toolCount"];
   return {
     success: record["success"] === true,
     toolCount: typeof count === "number" && Number.isFinite(count) && count >= 0 ? count : null,
     error: asString(record["error"]),
+    // Phase 290 (D-10): only a closed-enum code survives; never a raw key.
+    code: asErrorCode(record["code"]),
   };
 }
 

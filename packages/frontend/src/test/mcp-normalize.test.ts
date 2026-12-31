@@ -45,6 +45,8 @@ describe("normalizeMcpConnection", () => {
       liveStatus: "connected",
       toolCount: 7,
       lastError: null,
+      lastErrorCode: null,
+      lastErrorAt: null,
       headers: { Authorization: "Bearer x" },
       authType: "static",
       hasCredential: true,
@@ -175,12 +177,76 @@ describe("normalizeMcpConnection", () => {
       success: true,
       toolCount: 3,
       error: null,
+      code: null,
     });
     expect(normalizeMcpTestResult({ success: false, error: "boom" })).toEqual({
       success: false,
       toolCount: null,
       error: "boom",
+      code: null,
     });
+  });
+
+  // Phase 290 (DIAG-02, D-10): closed-enum error classification + timestamp.
+  it("accetta lastErrorCode solo dall'enum chiuso e lastErrorAt solo se parsabile", () => {
+    expect(
+      normalizeMcpConnection({
+        ...row,
+        lastErrorCode: "dns",
+        lastErrorAt: "2026-12-15T12:00:00.000Z",
+      }),
+    ).toMatchObject({
+      lastErrorCode: "dns",
+      lastErrorAt: "2026-12-15T12:00:00.000Z",
+    });
+    expect(
+      normalizeMcpConnection({
+        ...row,
+        lastErrorCode: "connect_refused",
+      })?.lastErrorCode,
+    ).toBe("connect_refused");
+    expect(
+      normalizeMcpConnection({ ...row, lastErrorCode: "http_5xx" })?.lastErrorCode,
+    ).toBe("http_5xx");
+    expect(
+      normalizeMcpConnection({ ...row, lastErrorCode: "oauth_refresh_failed" })?.lastErrorCode,
+    ).toBe("oauth_refresh_failed");
+    expect(normalizeMcpConnection({ ...row, lastErrorCode: "not-a-code" })?.lastErrorCode).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorCode: 42 })?.lastErrorCode).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorCode: "" })?.lastErrorCode).toBeNull();
+    expect(
+      normalizeMcpConnection({ ...row, lastErrorAt: "not-a-date" })?.lastErrorAt,
+    ).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorAt: 42 })?.lastErrorAt).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorAt: "  " })?.lastErrorAt).toBeNull();
+  });
+
+  it("valida il code dell'esito prova con lo stesso enum chiuso", () => {
+    expect(normalizeMcpTestResult({ success: false, code: "timeout" }).code).toBe("timeout");
+    expect(normalizeMcpTestResult({ success: true, code: "empty_tools" }).code).toBe("empty_tools");
+    expect(normalizeMcpTestResult({ success: false, code: "unknown" }).code).toBe("unknown");
+    expect(normalizeMcpTestResult({ success: false, code: "bogus-code" }).code).toBeNull();
+    expect(normalizeMcpTestResult({ success: false, code: 99 }).code).toBeNull();
+    expect(normalizeMcpTestResult(null)).toEqual({
+      success: false,
+      toolCount: null,
+      error: null,
+      code: null,
+    });
+  });
+
+  it("non copia chiavi ignote né segreti con i nuovi campi errore", () => {
+    const normalized = normalizeMcpConnection({
+      ...row,
+      lastErrorCode: "timeout",
+      lastErrorAt: "2026-12-15T12:00:00.000Z",
+      hintKey: "settings.mcp.errorHint.timeout",
+      rawError: "SECRET-RAW-ERROR",
+    });
+    expect(normalized).not.toBeNull();
+    expect(JSON.stringify(normalized)).not.toContain("SECRET-RAW-ERROR");
+    expect(normalized && "hintKey" in normalized).toBe(false);
+    expect(normalized && "rawError" in normalized).toBe(false);
   });
 });
 

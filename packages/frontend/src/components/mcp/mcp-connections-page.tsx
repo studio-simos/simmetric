@@ -35,14 +35,20 @@ import {
   isOauthLoopbackReady,
   openSystemBrowser,
 } from "@/lib/desktop-bridge";
-import type { McpConnection, McpOauthProviderReadiness } from "@/lib/mcp-types";
+import type {
+  McpConnection,
+  McpOauthProviderReadiness,
+} from "@/lib/mcp-types";
+import { isMcpErrorCode } from "@/lib/mcp-types";
 import { queryKeys } from "@/lib/query-keys";
 import type { OauthReturn } from "@/lib/settings-panel-props";
+import { cn } from "@/lib/utils";
 import { useMe } from "@/queries/use-auth";
 import {
   useDeleteMcpConnection,
   useMcpConnectionList,
   useMcpOauthProviders,
+  useReconnectMcpConnection,
   useRevokeMcpOauth,
   useStartMcpOauth,
   useTestMcpConnection,
@@ -377,9 +383,10 @@ function McpRow({
   desktop: boolean;
   desktopReadiness: "loading" | "error" | "unavailable" | "ready";
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const toggle = useToggleMcpConnection();
   const probe = useTestMcpConnection();
+  const reconnect = useReconnectMcpConnection();
   const remove = useDeleteMcpConnection();
   const oauthStart = useStartMcpOauth();
   const oauthRevoke = useRevokeMcpOauth();
@@ -452,7 +459,17 @@ function McpRow({
     probe.mutate(connection.id, {
       onSuccess: (result) => {
         if (!result.success) {
-          toast.error(result.error ?? t("settings.mcp.testFailed"));
+          // Phase 290 (DIAG-02, D-10): localized hint from the validated code;
+          // the raw server message is never shown.
+          toast.error(
+            result.code
+              ? t(`settings.mcp.errorHint.${result.code}`)
+              : t("settings.mcp.testFailed"),
+          );
+          return;
+        }
+        if (result.toolCount === 0 || result.code === "empty_tools") {
+          toast.warning(t("settings.mcp.errorHint.empty_tools"));
           return;
         }
         toast.success(
@@ -462,6 +479,28 @@ function McpRow({
         );
       },
       onError: (error) => toast.error(messageFor(error, t("settings.mcp.testFailed"))),
+    });
+  };
+
+  const runReconnect = () => {
+    reconnect.mutate(connection.id, {
+      onSuccess: (result) => {
+        if (result.success) {
+          toast.success(t("settings.mcp.reconnected"));
+          return;
+        }
+        toast.error(
+          result.code
+            ? t(`settings.mcp.errorHint.${result.code}`)
+            : t("settings.mcp.reconnectFailed"),
+        );
+      },
+      onError: (error) =>
+        toast.error(
+          error instanceof ApiError && error.code && isMcpErrorCode(error.code)
+            ? t(`settings.mcp.errorHint.${error.code}`)
+            : t("settings.mcp.reconnectFailed"),
+        ),
     });
   };
 
@@ -579,10 +618,35 @@ function McpRow({
             </p>
           ) : null
         ) : null}
-        {connection.lastError ? (
-          <p className="mt-1 text-xs text-destructive">
-            {t("settings.mcp.lastError", { message: connection.lastError })}
-          </p>
+        {connection.lastErrorCode || connection.lastError ? (
+          <>
+            {connection.lastErrorCode ? (
+              <p className="mt-1 break-words text-xs text-destructive">
+                {t(`settings.mcp.errorHint.${connection.lastErrorCode}`)}
+              </p>
+            ) : null}
+            {connection.lastError ? (
+              <p
+                className={cn(
+                  "mt-1 break-words text-xs",
+                  connection.lastErrorCode ? "text-muted-foreground" : "text-destructive",
+                )}
+              >
+                {t("settings.mcp.lastError", { message: connection.lastError })}
+                {connection.lastErrorAt ? (
+                  <>
+                    {" · "}
+                    <time dateTime={connection.lastErrorAt}>
+                      {new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                      }).format(new Date(connection.lastErrorAt))}
+                    </time>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+          </>
         ) : null}
       </div>
 
@@ -639,6 +703,18 @@ function McpRow({
             onClick={() => setRevokeOpen(true)}
           >
             {t("settings.mcp.oauth.revoke")}
+          </Button>
+        ) : null}
+        {connection.enabled &&
+        (!isOauth || oauthStatus === "authorized" || oauthStatus === "expiring") ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={reconnect.isPending}
+            onClick={runReconnect}
+          >
+            {t("settings.mcp.reconnect", { name: connection.name })}
           </Button>
         ) : null}
         <Button

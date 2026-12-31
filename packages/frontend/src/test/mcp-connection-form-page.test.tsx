@@ -54,6 +54,8 @@ const documenti: McpConnection = {
   liveStatus: "connected",
   toolCount: 7,
   lastError: null,
+  lastErrorCode: null,
+  lastErrorAt: null,
   headers: { Authorization: "Bearer x" },
   authType: "static",
   hasCredential: true,

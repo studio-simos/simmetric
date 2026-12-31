@@ -19,6 +19,32 @@ export const MCP_OAUTH_STATUSES = ["none", "pending", "authorized", "expiring", 
 export type McpOauthStatus = (typeof MCP_OAUTH_STATUSES)[number];
 
 /**
+ * Phase 290 (DIAG-02, D-10): closed error taxonomy shared with the server.
+ * Only these codes may drive a localized hint lookup on the client — an
+ * unknown or malformed value normalizes to `null`.
+ */
+export const MCP_ERROR_CODES = [
+  "dns",
+  "connect_refused",
+  "timeout",
+  "tls",
+  "http_401",
+  "http_403",
+  "http_404",
+  "http_429",
+  "http_5xx",
+  "protocol",
+  "oauth_refresh_failed",
+  "empty_tools",
+  "unknown",
+] as const;
+export type McpErrorCode = (typeof MCP_ERROR_CODES)[number];
+
+export function isMcpErrorCode(value: unknown): value is McpErrorCode {
+  return typeof value === "string" && (MCP_ERROR_CODES as readonly string[]).includes(value);
+}
+
+/**
  * One MCP server as `GET /mcp-connections/statuses` reports it. `headers` rides
  * along on purpose: the edit dialog seeds from it, and a dialog that seeded
  * from an empty object would wipe the stored static headers on the next save.
@@ -34,6 +60,10 @@ export interface McpConnection {
   liveStatus: McpLiveStatus;
   toolCount: number;
   lastError: string | null;
+  /** Phase 290 (DIAG-02, D-10): closed-enum classification of the last error. */
+  lastErrorCode: McpErrorCode | null;
+  /** Phase 290 (DIAG-02, D-10): when the last error was recorded, if parseable. */
+  lastErrorAt: string | null;
   headers: Record<string, string>;
   authType: string;
   /**
@@ -87,6 +117,8 @@ export interface McpTestResult {
   success: boolean;
   toolCount: number | null;
   error: string | null;
+  /** Phase 290 (DIAG-02, D-10): closed-enum classification of the probe outcome. */
+  code: McpErrorCode | null;
 }
 
 /** Phase 270 (D-08): non-secret provider readiness/scope payload. */

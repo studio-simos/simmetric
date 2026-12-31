@@ -204,6 +204,21 @@ export function useTestMcpConnection() {
   });
 }
 
+/**
+ * Phase 290 (DIAG-02, D-10/D-12): explicit Reconnect action. Mirrors the Test
+ * mutation — the reconnect can move `lastError*`/status, so the MCP cache is
+ * invalidated on settle, not optimistically patched.
+ */
+export function useReconnectMcpConnection() {
+  const refresh = useRefreshMcp();
+
+  return useMutation<McpTestResult, ApiError, string>({
+    mutationFn: async (id) =>
+      normalizeMcpTestResult(await apiPost<unknown>(`/mcp-connections/${id}/reconnect`, {})),
+    onSettled: refresh,
+  });
+}
+
 export function useDeleteMcpConnection() {
   const refresh = useRefreshMcp();
 

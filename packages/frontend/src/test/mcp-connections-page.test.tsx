@@ -23,10 +23,12 @@ import { routeTree } from "@/routeTree.gen";
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
+const toastWarning = vi.fn();
 vi.mock("sonner", () => ({
   toast: {
     success: (message: string) => toastSuccess(message),
     error: (message: string) => toastError(message),
+    warning: (message: string) => toastWarning(message),
   },
 }));
 
@@ -51,6 +53,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   toastSuccess.mockReset();
   toastError.mockReset();
+  toastWarning.mockReset();
   listOptionsSpy.mockReset();
   setToken("jwt");
 });
@@ -100,6 +103,8 @@ interface ConnectionFixture {
   liveStatus: string;
   toolCount: number;
   lastError: string | null;
+  lastErrorCode?: string | null;
+  lastErrorAt?: string | null;
   headers: Record<string, string>;
   authType: string;
   oauthProvider: string | null;
@@ -421,16 +426,72 @@ describe("McpConnectionsPage", () => {
     expect(String(toastSuccess.mock.calls[0]?.[0])).toMatch(/4/);
   });
 
-  it("riporta l'errore della prova", async () => {
+  it("riporta l'errore della prova con l'hint localizzato e mai il messaggio grezzo", async () => {
     setup((url) =>
       url === "/api/mcp-connections/c1/test"
-        ? Promise.resolve(ok({ success: false, error: "Connection timed out" }))
+        ? Promise.resolve(
+            ok({
+              success: false,
+              error: "RAW-SERVER-MESSAGE",
+              code: "timeout",
+              hintKey: "ignored",
+            }),
+          )
         : undefined,
     );
     const documenti = await card("Documenti");
     fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
 
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Connection timed out"));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+      ),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-SERVER-MESSAGE");
+  });
+
+  it("in caso di prova fallita senza codice mostra il fallback localizzato", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: false, error: "RAW-SERVER-MESSAGE" }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Connessione non riuscita"),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-SERVER-MESSAGE");
+  });
+
+  it("una prova riuscita con 0 strumenti mostra l'avviso empty_tools", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: true, toolCount: 0, code: "empty_tools" }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() =>
+      expect(toastWarning).toHaveBeenCalledWith(
+        "Il server si è connesso ma non espone alcuno strumento.",
+      ),
+    );
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("una prova riuscita con code empty_tools e toolCount null mostra l'avviso", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: true, toolCount: null, code: "empty_tools" }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() => expect(toastWarning).toHaveBeenCalledTimes(1));
   });
 
   it("elimina una connessione dopo conferma", async () => {
@@ -1071,6 +1132,95 @@ describe("McpConnectionsPage", () => {
     const pending = await card("Perm Pending");
     expect(within(pending).queryByRole("button", { name: "Riprova" })).toBeNull();
     expect(within(pending).queryByRole("button", { name: "Revoca" })).toBeNull();
+  });
+
+  it("mostra il blocco diagnostica con hint, riga tecnica e timestamp", async () => {
+    const at = "2026-12-15T12:00:00.000Z";
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "connect_refused",
+        lastErrorAt: at,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getByText(
+        "Connessione rifiutata. Verifica che il server sia attivo e che la porta sia raggiungibile.",
+      ),
+    ).toBeInTheDocument();
+    const technical = within(row).getByText(/Ultimo errore: Connection refused/);
+    expect(technical.className).toContain("text-muted-foreground");
+    const time = row.querySelector("time");
+    expect(time).not.toBeNull();
+    expect(time?.getAttribute("dateTime")).toBe(at);
+  });
+
+  it("senza ultimo errore non mostra il blocco diagnostica", async () => {
+    setup();
+    const documenti = await card("Documenti");
+    expect(within(documenti).queryByText(/Ultimo errore/)).toBeNull();
+    expect(documenti.querySelector("time")).toBeNull();
+  });
+
+  it("mostra Reconnect solo per le righe consentite", async () => {
+    connections = [
+      defaultConnections()[0]!,
+      defaultConnections()[1]!,
+      oauthRow({ id: "c-none", name: "OAuth None", oauthStatus: "none" }),
+      oauthRow({ id: "c-pending", name: "OAuth Pending", oauthStatus: "pending" }),
+      oauthRow({ id: "c-authorized", name: "OAuth Authorized", oauthStatus: "authorized" }),
+      oauthRow({ id: "c-expiring", name: "OAuth Expiring", oauthStatus: "expiring" }),
+      oauthRow({ id: "c-error", name: "OAuth Error", oauthStatus: "error" }),
+    ];
+    setup();
+
+    expect(
+      within(await card("Documenti")).getByRole("button", { name: "Riconnetti Documenti" }),
+    ).toBeInTheDocument();
+    expect(within(await card("Wiki")).queryByRole("button", { name: /^Riconnetti/ })).toBeNull();
+    expect(within(await card("OAuth None")).queryByRole("button", { name: /^Riconnetti/ })).toBeNull();
+    expect(
+      within(await card("OAuth Pending")).queryByRole("button", { name: /^Riconnetti/ }),
+    ).toBeNull();
+    expect(
+      within(await card("OAuth Authorized")).getByRole("button", {
+        name: "Riconnetti OAuth Authorized",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(await card("OAuth Expiring")).getByRole("button", {
+        name: "Riconnetti OAuth Expiring",
+      }),
+    ).toBeInTheDocument();
+    expect(within(await card("OAuth Error")).queryByRole("button", { name: /^Riconnetti/ })).toBeNull();
+  });
+
+  it("disabilita Reconnect mentre la mutazione è in corso", async () => {
+    let resolveReconnect!: (value: Response) => void;
+    setup((url) =>
+      url === "/api/mcp-connections/c1/reconnect"
+        ? new Promise<Response>((resolve) => {
+            resolveReconnect = resolve;
+          })
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    const button = within(documenti).getByRole("button", { name: "Riconnetti Documenti" });
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((call) => String(call[0]) === "/api/mcp-connections/c1/reconnect"),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(button).toBeDisabled());
+
+    resolveReconnect(ok({ success: true, toolCount: 3 }));
+    await waitFor(() => expect(button).toBeEnabled());
   });
 });
 
