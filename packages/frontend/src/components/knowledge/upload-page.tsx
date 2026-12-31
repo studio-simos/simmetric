@@ -4,18 +4,19 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { useCallback, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import { mutationErrorMessage } from "@/lib/mutation-error";
 import type { DraftDestination } from "@/lib/upload-draft-types";
 import { resolveUploadGate } from "@/lib/upload-gate";
-import { useMe } from "@/queries/use-auth";
+import { useMe, useMenuSections } from "@/queries/use-auth";
 import { useSystemSettings } from "@/queries/use-system-settings";
 import { useAssignDraft, useCancelDraftLeg, useStageUpload } from "@/queries/use-upload-drafts";
 import { useWorkspaces } from "@/queries/use-workspaces";
@@ -51,6 +52,8 @@ export function UploadsPage() {
   const { t } = useTranslation();
   const workspacesQuery = useWorkspaces();
   const meQuery = useMe();
+  const menuSectionsQuery = useMenuSections();
+  const menuSections = menuSectionsQuery.data?.menuSections;
   const settingsQuery = useSystemSettings();
   const { workspaceId } = useCurrentWorkspace(workspacesQuery.data);
 
@@ -245,14 +248,28 @@ export function UploadsPage() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("knowledge.uploads.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
       <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">
+        <div className="flex flex-wrap items-center gap-2">
+          {!Array.isArray(menuSections) || menuSections.includes("documents") ? (
+            <Button asChild size="sm" variant="secondary">
+              <Link to="/documents" data-testid="uploads-documents-link">
+                {t("knowledge.uploads.crossLink.documents")}
+              </Link>
+            </Button>
+          ) : null}
+          {!Array.isArray(menuSections) || menuSections.includes("knowledgeBase") ? (
+            <Button asChild size="sm" variant="secondary">
+              <Link to="/knowledge-base" data-testid="uploads-wiki-link">
+                {t("knowledge.uploads.crossLink.wiki")}
+              </Link>
+            </Button>
+          ) : null}
+        </div>
         {workspacesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="space-y-2">
             <Skeleton className="h-24 w-full" />

@@ -10,10 +10,10 @@ import { Search, Store, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -141,12 +141,10 @@ export function MarketplacePage() {
   const busy = install.isPending || uninstall.isPending || remove.isPending;
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("marketplace.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
       <div className="mx-auto w-full max-w-5xl space-y-5 px-4 pb-14">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -159,9 +157,16 @@ export function MarketplacePage() {
             </p>
           </div>
           {isAdmin ? (
-            <Button asChild type="button">
-              <Link to="/mcp-marketplace/new">{t("marketplace.create.open")}</Link>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild size="sm" variant="secondary">
+                <Link to="/mcp-connections" data-testid="marketplace-connections-cta">
+                  {t("marketplace.connectionsLink")}
+                </Link>
+              </Button>
+              <Button asChild type="button">
+                <Link to="/mcp-marketplace/new">{t("marketplace.create.open")}</Link>
+              </Button>
+            </div>
           ) : null}
         </div>
 
