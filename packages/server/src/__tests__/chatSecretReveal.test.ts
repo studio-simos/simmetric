@@ -99,6 +99,7 @@ import { generateTestToken } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import * as encryptionService from "../services/encryptionService";
+import { isChatSecretRevealBaseAllowed } from "../services/chatSecretAccessService";
 
 const mockLogger = logger as unknown as {
   info: jest.Mock;
@@ -759,6 +760,45 @@ describe("POST .../reveal — 404 not-found parity (D-06)", () => {
     expectNotFound(res);
     expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
     expect(serializedLogCalls()).not.toContain("not-a-valid-ciphertext");
+  });
+});
+
+describe("POST .../reveal — DLP_ENABLED read failure fails closed (WR-07)", () => {
+  function failDlpEnabledRead(): void {
+    mockGetSetting.mockImplementation(async (key: string) => {
+      if (key === "DLP_ENABLED") throw new Error("config db down");
+      return { value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "" };
+    });
+  }
+
+  it("reveal answers 500 internal_error and touches no vault or audit row", async () => {
+    secrets = [vaultRow("[SECRET_1]", "api_key", "secret-local")];
+    failDlpEnabledRead();
+
+    const res = await postReveal(
+      OWNER_ID,
+      { placeholders: ["[SECRET_1]"] },
+      "req-dlp-read-fail",
+    );
+
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe("internal_error");
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
+    expect(prisma.chatSecret.findMany).not.toHaveBeenCalled();
+    expect(serializedLogCalls()).not.toContain("config db down");
+  });
+
+  it("isChatSecretRevealBaseAllowed returns false when the setting read throws", async () => {
+    failDlpEnabledRead();
+
+    await expect(
+      isChatSecretRevealBaseAllowed({
+        chat: baseChat,
+        userId: OWNER_ID,
+        workspaceId: WS_ID,
+        user: ownerWithUnmask,
+      }),
+    ).resolves.toBe(false);
   });
 });
 

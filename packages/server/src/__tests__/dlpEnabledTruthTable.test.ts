@@ -287,7 +287,7 @@ describe("DLP_ENABLED — single resolver, no inline residue (D-07)", () => {
           "utf8",
         ),
         importPattern:
-          /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\/dlpEnabledService["']/,
+          /import\s*\{[^}]*\bisDlpEnabledStrict\b[^}]*\}\s*from\s*["']\.\/dlpEnabledService["']/,
       },
       {
         name: "services/chatImportService.ts",
@@ -321,13 +321,14 @@ describe("DLP_ENABLED — single resolver, no inline residue (D-07)", () => {
       expect(source).toMatch(importPattern);
       // Import present but still unused would be a silent regression — the
       // wrapper must actually be called somewhere in the file.
-      expect(source).toMatch(/\bisDlpEnabled\(\)/);
+      expect(source).toMatch(/\bisDlpEnabled(?:Strict)?\(\)/);
     }
 
-    // The reveal alias stays exported and delegates to the single resolver.
+    // The reveal alias stays exported and delegates to the single resolver
+    // (WR-07: the strict fail-closed variant).
     const secretAccessSource = consumerSources[3]!.source;
     expect(secretAccessSource).toMatch(
-      /export\s+async\s+function\s+isDlpEnabledForChatSecrets\s*\(\s*\)[^{]*\{[\s\S]*?return\s+isDlpEnabled\(\)\s*;/,
+      /export\s+async\s+function\s+isDlpEnabledForChatSecrets\s*\(\s*\)[^{]*\{[\s\S]*?return\s+isDlpEnabledStrict\(\)\s*;/,
     );
 
     expect(systemConfigSource).not.toMatch(

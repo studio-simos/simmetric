@@ -16,12 +16,13 @@
  *     + the dlp:unmask effective permission from the same req.user payload).
  *   - `isChatSecretOwner`: explicit `chat.createdBy === userId`; NULL fails
  *     closed and there is no admin/workspace-role bypass.
- *   - `isDlpEnabledForChatSecrets`: thin alias of the single fail-safe
- *     isDlpEnabled() resolver (Phase 291, D-07) — kept exported for existing
- *     callers/tests.
+ *   - `isDlpEnabledForChatSecrets`: the STRICT (fail-closed) variant of the
+ *     single DLP_ENABLED resolver (Phase 291, D-07 + code-review WR-07) —
+ *     a config read failure propagates so the reveal predicate denies and the
+ *     reveal route answers 500 instead of treating an unknown value as on.
  *   - `isChatSecretRevealAllowed`: all four gates; any thrown error is false.
  */
-import { isDlpEnabled } from "./dlpEnabledService";
+import { isDlpEnabledStrict } from "./dlpEnabledService";
 import { isChatDestinationLocal } from "./chatDestinationService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
@@ -73,11 +74,13 @@ export function isChatSecretOwner(
 
 /**
  * DLP must be enabled globally for chat-secret reveal to be allowed.
- * Phase 291 (D-07): thin alias of the single shared resolver — no inline
- * DLP_ENABLED comparison here.
+ * Phase 291 (D-07): single shared resolver — no inline DLP_ENABLED comparison
+ * here. WR-07: the strict variant is used so an unreadable DLP_ENABLED row
+ * fails closed (propagates; the reveal route answers 500 and the revealability
+ * predicate returns false) instead of fail-open `true`.
  */
 export async function isDlpEnabledForChatSecrets(): Promise<boolean> {
-  return isDlpEnabled();
+  return isDlpEnabledStrict();
 }
 
 /**
