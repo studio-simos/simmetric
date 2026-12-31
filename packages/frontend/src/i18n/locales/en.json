@@ -1468,6 +1468,14 @@
   "settings.privacyAdmin.invalid": "The selected mode is not valid.",
   "settings.privacyAdmin.saveError": "Could not save the admin privacy mode. Try again.",
   "settings.privacyAdmin.loadError": "Could not read the admin privacy setting.",
+  "settings.diagnostics.toggleLabel": "Show server error details in chat",
+  "settings.diagnostics.onHint": "When on, chat shows a classified error message from the server (for example an authentication failure or a timeout) instead of the generic message. Takes effect on the next message.",
+  "settings.diagnostics.offHint": "Chat shows the generic error message. Turn this on to see the classified server error while troubleshooting.",
+  "settings.diagnostics.globalNote": "Global setting: applies to every workspace on this instance and only to signed-in users. The embedded widget always shows the generic message, and error details are never saved in chat history, exports or search.",
+  "settings.diagnostics.saved": "Diagnostics setting saved.",
+  "settings.diagnostics.saveError": "Could not save the diagnostics setting. Try again.",
+  "settings.diagnostics.loadError": "Could not read the diagnostics setting.",
+  "settings.diagnostics.readOnly": "The server reports this setting as read-only: it is changed in its own configuration.",
   "settings.twoFactorPolicy.title": "Two-factor policy",
   "settings.twoFactorPolicy.description": "Choose whether users must set up two-factor authentication to sign in. Changes apply at the next sign-in, without restarting.",
   "settings.twoFactorPolicy.modesLabel": "Requirement",
@@ -3453,5 +3461,7 @@
   "settings.sections.configurazione-env.label": "Environment configuration",
   "settings.sections.configurazione-env.description": "Review and edit the allowlisted root environment keys.",
   "settings.sections.parametri-runtime.label": "Runtime parameters",
-  "settings.sections.parametri-runtime.description": "Manage the runtime parameters promoted to settings."
+  "settings.sections.parametri-runtime.description": "Manage the runtime parameters promoted to settings.",
+  "settings.sections.diagnostica.label": "Diagnostics",
+  "settings.sections.diagnostica.description": "Server error details shown in chat for troubleshooting."
 }

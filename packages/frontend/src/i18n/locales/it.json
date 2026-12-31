@@ -1468,6 +1468,14 @@
   "settings.privacyAdmin.invalid": "La modalità selezionata non è valida.",
   "settings.privacyAdmin.saveError": "Impossibile salvare la modalità privacy admin. Riprova.",
   "settings.privacyAdmin.loadError": "Impossibile leggere l'impostazione della privacy admin.",
+  "settings.diagnostics.toggleLabel": "Mostra i dettagli degli errori del server in chat",
+  "settings.diagnostics.onHint": "Se attivo, la chat mostra un messaggio di errore classificato del server (per esempio un errore di autenticazione o un timeout) invece del messaggio generico. Ha effetto dal messaggio successivo.",
+  "settings.diagnostics.offHint": "La chat mostra il messaggio di errore generico. Attiva questa opzione per vedere l'errore classificato del server durante la diagnosi.",
+  "settings.diagnostics.globalNote": "Impostazione globale: vale per tutti i workspace di questa istanza e solo per gli utenti autenticati. Il widget incorporato mostra sempre il messaggio generico e i dettagli dell'errore non vengono mai salvati nella cronologia chat, nelle esportazioni o nella ricerca.",
+  "settings.diagnostics.saved": "Impostazione diagnostica salvata.",
+  "settings.diagnostics.saveError": "Impossibile salvare l'impostazione diagnostica. Riprova.",
+  "settings.diagnostics.loadError": "Impossibile leggere l'impostazione diagnostica.",
+  "settings.diagnostics.readOnly": "Il server segnala questa impostazione come sola lettura: si modifica nella propria configurazione.",
   "settings.twoFactorPolicy.title": "Policy due fattori",
   "settings.twoFactorPolicy.description": "Scegli se gli utenti devono configurare l'autenticazione a due fattori per accedere. Le modifiche si applicano al prossimo accesso, senza riavvio.",
   "settings.twoFactorPolicy.modesLabel": "Requisito",
@@ -3453,5 +3461,7 @@
   "settings.sections.configurazione-env.label": "Configurazione ambiente",
   "settings.sections.configurazione-env.description": "Controlla e modifica le chiavi d'ambiente di radice consentite.",
   "settings.sections.parametri-runtime.label": "Parametri runtime",
-  "settings.sections.parametri-runtime.description": "Gestisci i parametri runtime promossi alle impostazioni."
+  "settings.sections.parametri-runtime.description": "Gestisci i parametri runtime promossi alle impostazioni.",
+  "settings.sections.diagnostica.label": "Diagnostica",
+  "settings.sections.diagnostica.description": "Dettagli degli errori del server mostrati in chat per la diagnosi."
 }

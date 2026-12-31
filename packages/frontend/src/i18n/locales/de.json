@@ -1468,6 +1468,14 @@
   "settings.privacyAdmin.invalid": "Der ausgewählte Modus ist ungültig.",
   "settings.privacyAdmin.saveError": "Der Admin-Datenschutzmodus konnte nicht gespeichert werden. Versuche es erneut.",
   "settings.privacyAdmin.loadError": "Die Admin-Datenschutzeinstellung konnte nicht gelesen werden.",
+  "settings.diagnostics.toggleLabel": "Serverfehlerdetails im Chat anzeigen",
+  "settings.diagnostics.onHint": "Wenn aktiviert, zeigt der Chat eine klassifizierte Serverfehlermeldung (zum Beispiel eine fehlgeschlagene Anmeldung oder eine Zeitüberschreitung) statt der allgemeinen Meldung. Gilt ab der nächsten Nachricht.",
+  "settings.diagnostics.offHint": "Der Chat zeigt die allgemeine Fehlermeldung. Aktivieren Sie diese Option, um bei der Fehlerdiagnose die klassifizierte Serverfehlermeldung zu sehen.",
+  "settings.diagnostics.globalNote": "Globale Einstellung: gilt für alle Arbeitsbereiche dieser Instanz und nur für angemeldete Benutzer. Das eingebettete Widget zeigt immer die allgemeine Meldung, und Fehlerdetails werden nie im Chatverlauf, in Exporten oder in der Suche gespeichert.",
+  "settings.diagnostics.saved": "Diagnoseeinstellung gespeichert.",
+  "settings.diagnostics.saveError": "Die Diagnoseeinstellung konnte nicht gespeichert werden. Versuchen Sie es erneut.",
+  "settings.diagnostics.loadError": "Die Diagnoseeinstellung konnte nicht gelesen werden.",
+  "settings.diagnostics.readOnly": "Der Server meldet diese Einstellung als schreibgeschützt: Sie wird in ihrer eigenen Konfiguration geändert.",
   "settings.twoFactorPolicy.title": "Zwei-Faktor-Richtlinie",
   "settings.twoFactorPolicy.description": "Wähle, ob Benutzer die Zwei-Faktor-Authentifizierung für die Anmeldung einrichten müssen. Änderungen wirken bei der nächsten Anmeldung, ohne Neustart.",
   "settings.twoFactorPolicy.modesLabel": "Anforderung",
@@ -3453,5 +3461,7 @@
   "settings.sections.configurazione-env.label": "Umgebungskonfiguration",
   "settings.sections.configurazione-env.description": "Erlaubte Root-Umgebungsschlüssel prüfen und bearbeiten.",
   "settings.sections.parametri-runtime.label": "Laufzeitparameter",
-  "settings.sections.parametri-runtime.description": "In die Einstellungen übernommene Laufzeitparameter verwalten."
+  "settings.sections.parametri-runtime.description": "In die Einstellungen übernommene Laufzeitparameter verwalten.",
+  "settings.sections.diagnostica.label": "Diagnose",
+  "settings.sections.diagnostica.description": "Serverfehlerdetails im Chat zur Fehlerdiagnose."
 }

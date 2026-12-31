@@ -1490,6 +1490,14 @@
   "settings.privacyAdmin.invalid": "Le mode sélectionné n'est pas valide.",
   "settings.privacyAdmin.saveError": "Impossible d'enregistrer le mode de confidentialité administrateur. Réessayez.",
   "settings.privacyAdmin.loadError": "Impossible de lire le paramètre de confidentialité administrateur.",
+  "settings.diagnostics.toggleLabel": "Afficher les détails des erreurs serveur dans le chat",
+  "settings.diagnostics.onHint": "Si cette option est activée, le chat affiche un message d'erreur classé provenant du serveur (par exemple un échec d'authentification ou un délai dépassé) au lieu du message générique. S'applique au message suivant.",
+  "settings.diagnostics.offHint": "Le chat affiche le message d'erreur générique. Activez cette option pour voir l'erreur serveur classée lors du diagnostic.",
+  "settings.diagnostics.globalNote": "Paramètre global : s'applique à tous les espaces de travail de cette instance et uniquement aux utilisateurs connectés. Le widget intégré affiche toujours le message générique et les détails de l'erreur ne sont jamais enregistrés dans l'historique du chat, les exports ni la recherche.",
+  "settings.diagnostics.saved": "Paramètre de diagnostic enregistré.",
+  "settings.diagnostics.saveError": "Impossible d'enregistrer le paramètre de diagnostic. Réessayez.",
+  "settings.diagnostics.loadError": "Impossible de lire le paramètre de diagnostic.",
+  "settings.diagnostics.readOnly": "Le serveur indique que ce paramètre est en lecture seule : il se modifie dans sa propre configuration.",
   "settings.twoFactorPolicy.title": "Politique de double authentification",
   "settings.twoFactorPolicy.description": "Choisissez si les utilisateurs doivent configurer l'authentification à deux facteurs pour se connecter. Les modifications s'appliquent à la prochaine connexion, sans redémarrage.",
   "settings.twoFactorPolicy.modesLabel": "Exigence",
@@ -3488,5 +3496,7 @@
   "settings.sections.configurazione-env.label": "Configuration de l'environnement",
   "settings.sections.configurazione-env.description": "Consultez et modifiez les clés d'environnement racine autorisées.",
   "settings.sections.parametri-runtime.label": "Paramètres d'exécution",
-  "settings.sections.parametri-runtime.description": "Gérez les paramètres d'exécution promus dans les paramètres."
+  "settings.sections.parametri-runtime.description": "Gérez les paramètres d'exécution promus dans les paramètres.",
+  "settings.sections.diagnostica.label": "Diagnostic",
+  "settings.sections.diagnostica.description": "Détails des erreurs serveur affichés dans le chat pour le diagnostic."
 }

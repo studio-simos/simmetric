@@ -1468,6 +1468,14 @@
   "settings.privacyAdmin.invalid": "所选模式无效。",
   "settings.privacyAdmin.saveError": "无法保存管理员隐私模式。请重试。",
   "settings.privacyAdmin.loadError": "无法读取管理员隐私设置。",
+  "settings.diagnostics.toggleLabel": "在聊天中显示服务器错误详情",
+  "settings.diagnostics.onHint": "开启后，聊天会显示服务器返回的分类错误信息（例如身份验证失败或超时），而不是通用提示。对下一条消息生效。",
+  "settings.diagnostics.offHint": "聊天显示通用错误提示。开启此选项可在排查问题时看到服务器返回的分类错误。",
+  "settings.diagnostics.globalNote": "全局设置：适用于此实例的所有工作区，且仅对已登录用户生效。嵌入式小组件始终显示通用提示，错误详情绝不会保存在聊天记录、导出或搜索中。",
+  "settings.diagnostics.saved": "诊断设置已保存。",
+  "settings.diagnostics.saveError": "无法保存诊断设置。请重试。",
+  "settings.diagnostics.loadError": "无法读取诊断设置。",
+  "settings.diagnostics.readOnly": "服务器报告此设置为只读：请在其自身配置中修改。",
   "settings.twoFactorPolicy.title": "双因素认证策略",
   "settings.twoFactorPolicy.description": "选择用户登录前是否必须设置双因素认证。更改将在下次登录时生效，无需重启。",
   "settings.twoFactorPolicy.modesLabel": "要求",
@@ -3453,5 +3461,7 @@
   "settings.sections.configurazione-env.label": "环境配置",
   "settings.sections.configurazione-env.description": "查看并编辑允许的根环境键。",
   "settings.sections.parametri-runtime.label": "运行时参数",
-  "settings.sections.parametri-runtime.description": "管理已提升为设置的运行时参数。"
+  "settings.sections.parametri-runtime.description": "管理已提升为设置的运行时参数。",
+  "settings.sections.diagnostica.label": "诊断",
+  "settings.sections.diagnostica.description": "在聊天中显示服务器错误详情以便排查问题。"
 }

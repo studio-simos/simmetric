@@ -1490,6 +1490,14 @@
   "settings.privacyAdmin.invalid": "O modo selecionado não é válido.",
   "settings.privacyAdmin.saveError": "Não foi possível guardar o modo de privacidade do administrador. Tente novamente.",
   "settings.privacyAdmin.loadError": "Não foi possível ler a definição de privacidade do administrador.",
+  "settings.diagnostics.toggleLabel": "Mostrar detalhes dos erros do servidor no chat",
+  "settings.diagnostics.onHint": "Quando ativado, o chat mostra uma mensagem de erro classificada do servidor (por exemplo, uma falha de autenticação ou um tempo limite) em vez da mensagem genérica. Tem efeito na mensagem seguinte.",
+  "settings.diagnostics.offHint": "O chat mostra a mensagem de erro genérica. Ative esta opção para ver o erro classificado do servidor durante o diagnóstico.",
+  "settings.diagnostics.globalNote": "Definição global: aplica-se a todos os espaços de trabalho desta instância e apenas a utilizadores autenticados. O widget incorporado mostra sempre a mensagem genérica e os detalhes do erro nunca são guardados no histórico do chat, exportações ou pesquisa.",
+  "settings.diagnostics.saved": "Definição de diagnóstico guardada.",
+  "settings.diagnostics.saveError": "Não foi possível guardar a definição de diagnóstico. Tente novamente.",
+  "settings.diagnostics.loadError": "Não foi possível ler a definição de diagnóstico.",
+  "settings.diagnostics.readOnly": "O servidor indica que esta definição é só de leitura: altera-se na sua própria configuração.",
   "settings.twoFactorPolicy.title": "Política de dois fatores",
   "settings.twoFactorPolicy.description": "Escolha se os utilizadores devem configurar a autenticação de dois fatores para iniciar sessão. As alterações aplicam-se no próximo início de sessão, sem reiniciar.",
   "settings.twoFactorPolicy.modesLabel": "Requisito",
@@ -3488,5 +3496,7 @@
   "settings.sections.configurazione-env.label": "Configuração de ambiente",
   "settings.sections.configurazione-env.description": "Revise e edite as chaves de ambiente raiz permitidas.",
   "settings.sections.parametri-runtime.label": "Parâmetros de execução",
-  "settings.sections.parametri-runtime.description": "Gerencie os parâmetros de execução promovidos às configurações."
+  "settings.sections.parametri-runtime.description": "Gerencie os parâmetros de execução promovidos às configurações.",
+  "settings.sections.diagnostica.label": "Diagnóstico",
+  "settings.sections.diagnostica.description": "Detalhes dos erros do servidor mostrados no chat para diagnóstico."
 }

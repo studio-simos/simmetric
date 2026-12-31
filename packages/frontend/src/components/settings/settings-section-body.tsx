@@ -16,6 +16,7 @@ import { useMe } from "@/queries/use-auth";
 import { AgentWatchdogPanel } from "./agent-watchdog-panel";
 import { ApiKeysPanel } from "./api-keys-panel";
 import { ChatRetentionPanel } from "./chat-retention-panel";
+import { DiagnosticsSettingsPanel } from "./diagnostics-settings-panel";
 import { DlpPanel } from "./dlp-panel";
 import { DlpPatternsPanel } from "./dlp-patterns-panel";
 import { EmbedPanel } from "./embed-panel";
@@ -92,6 +93,7 @@ const PANELS: Record<string, (props: SettingsPanelProps) => ReactNode> = {
   manutenzione: MaintenancePanel,
   "configurazione-env": EnvEditorPanel,
   "parametri-runtime": RuntimeParamsPanel,
+  diagnostica: DiagnosticsSettingsPanel,
   embed: EmbedPanel,
   "spese-widget": WidgetCostPanel,
   dlp: DlpPanel,
