@@ -74,7 +74,7 @@ export const ENV_ALWAYS_READONLY_KEYS = [
   "COLLECTOR_URL",
 ] as const;
 
-/** Every key documented in the root `.env.example` (149 keys, sorted). */
+/** Every key documented in the root `.env.example` (150 keys, sorted). */
 export const ENV_EDITOR_KEYS = [
   "AGENT_LOOP_DETECTION_WINDOW",
   "AGENT_MAX_CONTEXT_BYTES",
@@ -184,6 +184,7 @@ export const ENV_EDITOR_KEYS = [
   "S3_REGION",
   "S3_SECRET_ACCESS_KEY",
   "SCIM_BEARER_TOKEN",
+  "SEARXNG_SECRET",
   "SEARXNG_URL",
   "SEED_ADMIN_EMAIL",
   "SEED_ADMIN_PASSWORD",
@@ -243,7 +244,7 @@ function classifyEnvKey(key: EnvEditorKey): EnvEditorClass {
   return "readonly";
 }
 
-/** Every documented key's single class (26 editable / 59 system-config / 64 readonly). */
+/** Every documented key's single class (26 editable / 59 system-config / 65 readonly). */
 export const ENV_EDITOR_CLASSIFICATION: Record<EnvEditorKey, EnvEditorClass> =
   Object.fromEntries(
     ENV_EDITOR_KEYS.map((key) => [key, classifyEnvKey(key)] as const),
