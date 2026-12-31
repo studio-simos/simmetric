@@ -10,6 +10,8 @@ import type { ChatSecretEntry } from "../../services/chatSecretService";
 import { getSetting } from "../../services/systemConfigService";
 import { isDlpEnabled } from "../../services/dlpEnabledService";
 import { logEvent } from "../../services/eventLogService";
+import { logger } from "../../utils/logger";
+import { describeBoundaryError } from "../../utils/boundaryError";
 
 /**
  * SEC-05 (252-01, D-04): the ONLY shape a DLP match may take once it leaves
@@ -134,56 +136,72 @@ export const dlpPlugin: FilterPlugin = {
     const bypassRoles = await resolveDlpBypassRoles(ctx);
     if (bypassRoles.length > 0) return;
 
-    // Phase 281 (DLP-02, D-01/D-05): vault-aware JWT chat path. Present only
-    // when the caller computed an explicit eligibility; every other caller
-    // (connectors, widget proxy, direct plugin tests) keeps the byte-identical
-    // scanContentAsync path below.
-    if (ctx.chatSecretVault) {
-      const patterns = await resolveActiveScanPatterns();
-      const allocator = createSecretAllocator({
-        patterns,
-        reservedText: ctx.chatSecretVault.reservedText,
-      });
-      const masked = maskChatSecrets(ctx.message, patterns, allocator, {
-        allowVault: ctx.chatSecretVault.allowVault,
-      });
-      if (masked.matches.length > 0) {
-        const matchTypes = [...new Set(masked.matches.map(m => m.type))];
-        const matchCounts = countByType(masked.matches);
+    // Phase 291 (DLP-01, D-05): a throw in the post-gate masking/scanning
+    // body must never escape to runInlet (which would skip masking and let
+    // raw text reach the model on a DLP-on turn). Degrade to [REDACTED] with
+    // no vault entries and a metadata-only boundary log.
+    try {
+      // Phase 281 (DLP-02, D-01/D-05): vault-aware JWT chat path. Present only
+      // when the caller computed an explicit eligibility; every other caller
+      // (connectors, widget proxy, direct plugin tests) keeps the byte-identical
+      // scanContentAsync path below.
+      if (ctx.chatSecretVault) {
+        const patterns = await resolveActiveScanPatterns();
+        const allocator = createSecretAllocator({
+          patterns,
+          reservedText: ctx.chatSecretVault.reservedText,
+        });
+        const masked = maskChatSecrets(ctx.message, patterns, allocator, {
+          allowVault: ctx.chatSecretVault.allowVault,
+        });
+        if (masked.matches.length > 0) {
+          const matchTypes = [...new Set(masked.matches.map(m => m.type))];
+          const matchCounts = countByType(masked.matches);
+          addDlpMatches(ctx.chatId, matchCounts);
+          await logEvent("dlp", ctx.chatId, "dlp.input_match", ctx.userId, {
+            matchTypes,
+            matchCounts,
+            ...(ctx.source ? { source: ctx.source } : {}),
+          });
+        }
+        const chatSecretEntries: ChatSecretEntry[] = ctx.chatSecretVault.allowVault
+          ? masked.entries
+          : [];
+        return {
+          ...ctx,
+          message: masked.maskedText,
+          metadata: { ...ctx.metadata, chatSecretEntries },
+        };
+      }
+
+      const inputScan = await scanContentAsync(ctx.message);
+      if (inputScan.hasMatch) {
+        const matchTypes = [...new Set(inputScan.matches.map(m => m.type))];
+        const matchCounts = countByType(inputScan.matches);
         addDlpMatches(ctx.chatId, matchCounts);
+        // SEC-05 (252-01, D-04): the audit event carries aggregated counts
+        // only. The previous {type, text} shape existed for a DlpAuditPanel
+        // that no longer exists in this tree; what remains is the rule that
+        // the matched text is never persisted or logged.
         await logEvent("dlp", ctx.chatId, "dlp.input_match", ctx.userId, {
           matchTypes,
           matchCounts,
+          // 260829-ms8: origin surface from FilterContext (chat | widget);
+          // undefined for legacy callers → key omitted from metadata.
           ...(ctx.source ? { source: ctx.source } : {}),
         });
+        return { ...ctx, message: inputScan.redactedText };
       }
-      const chatSecretEntries: ChatSecretEntry[] = ctx.chatSecretVault.allowVault
-        ? masked.entries
-        : [];
+    } catch (err: unknown) {
+      logger.warn("[dlp] inlet mask failed — degrading to [REDACTED]", {
+        stage: "dlp.inlet",
+        boundary: describeBoundaryError("dlp.inlet", err),
+      });
       return {
         ...ctx,
-        message: masked.maskedText,
-        metadata: { ...ctx.metadata, chatSecretEntries },
+        message: "[REDACTED]",
+        metadata: { ...ctx.metadata, chatSecretEntries: [] },
       };
-    }
-
-    const inputScan = await scanContentAsync(ctx.message);
-    if (inputScan.hasMatch) {
-      const matchTypes = [...new Set(inputScan.matches.map(m => m.type))];
-      const matchCounts = countByType(inputScan.matches);
-      addDlpMatches(ctx.chatId, matchCounts);
-      // SEC-05 (252-01, D-04): the audit event carries aggregated counts
-      // only. The previous {type, text} shape existed for a DlpAuditPanel
-      // that no longer exists in this tree; what remains is the rule that
-      // the matched text is never persisted or logged.
-      await logEvent("dlp", ctx.chatId, "dlp.input_match", ctx.userId, {
-        matchTypes,
-        matchCounts,
-        // 260829-ms8: origin surface from FilterContext (chat | widget);
-        // undefined for legacy callers → key omitted from metadata.
-        ...(ctx.source ? { source: ctx.source } : {}),
-      });
-      return { ...ctx, message: inputScan.redactedText };
     }
   },
 
@@ -197,50 +215,66 @@ export const dlpPlugin: FilterPlugin = {
     const bypassRoles = await resolveDlpBypassRoles(ctx);
     if (bypassRoles.length > 0) return;
 
-    // Phase 281 (DLP-02, D-01/D-05/D-09): vault-aware JWT chat outlet path.
-    if (ctx.chatSecretVault) {
-      const patterns = await resolveActiveScanPatterns();
-      const allocator = createSecretAllocator({
-        patterns,
-        reservedText: ctx.chatSecretVault.reservedText,
-      });
-      const masked = maskChatSecrets(ctx.message, patterns, allocator, {
-        allowVault: ctx.chatSecretVault.allowVault,
-      });
-      if (masked.matches.length > 0) {
-        const matchTypes = [...new Set(masked.matches.map(m => m.type))];
-        const matchCounts = countByType(masked.matches);
+    // Phase 291 (DLP-01, D-05): same post-gate [REDACTED] degradation as the
+    // inlet. The closed stage vocabulary has no dlp.outlet value, so the
+    // outlet fallback tags `phase: "dlp.outlet"` plus a boundary class and
+    // carries no stage field.
+    try {
+      // Phase 281 (DLP-02, D-01/D-05/D-09): vault-aware JWT chat outlet path.
+      if (ctx.chatSecretVault) {
+        const patterns = await resolveActiveScanPatterns();
+        const allocator = createSecretAllocator({
+          patterns,
+          reservedText: ctx.chatSecretVault.reservedText,
+        });
+        const masked = maskChatSecrets(ctx.message, patterns, allocator, {
+          allowVault: ctx.chatSecretVault.allowVault,
+        });
+        if (masked.matches.length > 0) {
+          const matchTypes = [...new Set(masked.matches.map(m => m.type))];
+          const matchCounts = countByType(masked.matches);
+          addDlpMatches(ctx.chatId, matchCounts);
+          await logEvent("dlp", ctx.chatId, "dlp.output_match", ctx.userId, {
+            matchTypes,
+            matchCounts,
+            ...(ctx.source ? { source: ctx.source } : {}),
+          });
+        }
+        const chatSecretEntries: ChatSecretEntry[] = ctx.chatSecretVault.allowVault
+          ? masked.entries
+          : [];
+        return {
+          ...ctx,
+          message: masked.maskedText,
+          metadata: { ...ctx.metadata, chatSecretEntries },
+        };
+      }
+
+      const outputScan = await scanContentAsync(ctx.message);
+      if (outputScan.hasMatch) {
+        const matchTypes = [...new Set(outputScan.matches.map(m => m.type))];
+        const matchCounts = countByType(outputScan.matches);
         addDlpMatches(ctx.chatId, matchCounts);
+        // SEC-05 (252-01, D-04): aggregated counts only — see inlet.
         await logEvent("dlp", ctx.chatId, "dlp.output_match", ctx.userId, {
           matchTypes,
           matchCounts,
+          // 260829-ms8: origin surface from FilterContext (chat | widget);
+          // undefined for legacy callers → key omitted from metadata.
           ...(ctx.source ? { source: ctx.source } : {}),
         });
+        return { ...ctx, message: outputScan.redactedText };
       }
-      const chatSecretEntries: ChatSecretEntry[] = ctx.chatSecretVault.allowVault
-        ? masked.entries
-        : [];
+    } catch (err: unknown) {
+      logger.warn("[dlp] outlet mask failed — degrading to [REDACTED]", {
+        phase: "dlp.outlet",
+        boundary: describeBoundaryError("dlp.outlet", err),
+      });
       return {
         ...ctx,
-        message: masked.maskedText,
-        metadata: { ...ctx.metadata, chatSecretEntries },
+        message: "[REDACTED]",
+        metadata: { ...ctx.metadata, chatSecretEntries: [] },
       };
-    }
-
-    const outputScan = await scanContentAsync(ctx.message);
-    if (outputScan.hasMatch) {
-      const matchTypes = [...new Set(outputScan.matches.map(m => m.type))];
-      const matchCounts = countByType(outputScan.matches);
-      addDlpMatches(ctx.chatId, matchCounts);
-      // SEC-05 (252-01, D-04): aggregated counts only — see inlet.
-      await logEvent("dlp", ctx.chatId, "dlp.output_match", ctx.userId, {
-        matchTypes,
-        matchCounts,
-        // 260829-ms8: origin surface from FilterContext (chat | widget);
-        // undefined for legacy callers → key omitted from metadata.
-        ...(ctx.source ? { source: ctx.source } : {}),
-      });
-      return { ...ctx, message: outputScan.redactedText };
     }
   },
 };
