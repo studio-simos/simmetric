@@ -10,7 +10,7 @@ import { SystemTab } from "@/components/analytics/system-tab";
 import { WidgetsTab } from "@/components/analytics/widgets-tab";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { PageHeader } from "@/components/layout/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 /**
@@ -22,12 +22,10 @@ export function AnalyticsPage() {
   const { t } = useTranslation();
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("analytics.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
       <div className="mx-auto w-full max-w-6xl space-y-3 px-4 pb-12">
         <Tabs defaultValue="system" className="space-y-3">
