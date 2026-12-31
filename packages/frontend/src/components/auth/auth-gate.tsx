@@ -5,7 +5,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AppShell } from "@/components/layout/app-shell";
@@ -24,7 +24,7 @@ import { useSystemIsInitialized } from "@/queries/use-auth-lifecycle";
 function AuthSkeleton({ label }: { label: string }) {
   return (
     <div
-      className="flex min-h-dvh w-full items-center justify-center bg-background"
+      className="flex min-h-full w-full items-center justify-center bg-background"
       aria-label={label}
       role="status"
     >
@@ -34,6 +34,15 @@ function AuthSkeleton({ label }: { label: string }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Public/auth phases share the constrained `h-dvh overflow-hidden` root with
+ * the app shell: this wrapper is their scroll owner so a tall setup wizard or
+ * auth error screen is reachable instead of clipped.
+ */
+function PublicScroll({ children }: { children: ReactNode }) {
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">{children}</div>;
 }
 
 /**
@@ -117,7 +126,11 @@ function AuthGateContent() {
     // The server rejects every other authenticated path until the rotation is
     // done (403 password_rotation_required), so the shell must not mount: its
     // queries would all fail. This screen is the only way forward.
-    return <ForcePasswordChange username={meQuery.data.username} />;
+    return (
+      <PublicScroll>
+        <ForcePasswordChange username={meQuery.data.username} />
+      </PublicScroll>
+    );
   }
 
   if (phase === "app") {
@@ -132,21 +145,35 @@ function AuthGateContent() {
   // redirected to /login: /register and /reset-password are token-less by
   // design, and /setup is reachable while the wizard is active.
   if (phase === "setup" || phase === "public") {
-    return <Outlet />;
+    return (
+      <PublicScroll>
+        <Outlet />
+      </PublicScroll>
+    );
   }
 
   if (phase === "login") {
-    return pathname === "/login" ? <Outlet /> : <AuthSkeleton label={t("common.loading")} />;
+    return (
+      <PublicScroll>
+        {pathname === "/login" ? <Outlet /> : <AuthSkeleton label={t("common.loading")} />}
+      </PublicScroll>
+    );
   }
 
   if (phase === "error") {
     return (
-      <div className="flex min-h-dvh w-full flex-col items-center justify-center gap-4 bg-background px-4 text-center">
-        <p className="text-sm text-muted-foreground">{t("auth.error")}</p>
-        <Button onClick={() => void meQuery.refetch()}>{t("common.retry")}</Button>
-      </div>
+      <PublicScroll>
+        <div className="flex min-h-full w-full flex-col items-center justify-center gap-4 bg-background px-4 text-center">
+          <p className="text-sm text-muted-foreground">{t("auth.error")}</p>
+          <Button onClick={() => void meQuery.refetch()}>{t("common.retry")}</Button>
+        </div>
+      </PublicScroll>
     );
   }
 
-  return <AuthSkeleton label={t("common.loading")} />;
+  return (
+    <PublicScroll>
+      <AuthSkeleton label={t("common.loading")} />
+    </PublicScroll>
+  );
 }

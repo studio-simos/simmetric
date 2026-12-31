@@ -46,7 +46,7 @@ function AuthShell({
   children: ReactNode;
 }) {
   return (
-    <div className="relative flex min-h-dvh w-full items-center justify-center bg-background px-4">
+    <div className="relative flex min-h-full w-full items-center justify-center bg-background px-4">
       <div className="absolute top-3 right-3">
         <PageActions className="ml-0" />
       </div>

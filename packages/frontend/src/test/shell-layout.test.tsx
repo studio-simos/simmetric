@@ -24,6 +24,14 @@ const chatView = source("../components/chat/chat-view.tsx");
 const settings = source("../routes/settings.tsx");
 const formPage = source("../components/layout/form-page.tsx");
 
+const authPages = {
+  "login-form.tsx": source("../components/auth/login-form.tsx"),
+  "register-form.tsx": source("../components/auth/register-form.tsx"),
+  "reset-password-form.tsx": source("../components/auth/reset-password-form.tsx"),
+  "setup-wizard.tsx": source("../components/auth/setup-wizard.tsx"),
+  "force-password-change.tsx": source("../components/auth/force-password-change.tsx"),
+} as const;
+
 describe("shell height budget", () => {
   it("locks the root column to the viewport with the PWA banner first", () => {
     expect(root).toContain("flex h-dvh flex-col overflow-hidden");
@@ -60,5 +68,19 @@ describe("shell height budget", () => {
   it("makes FormPage min-h-full and preserves the sticky footer", () => {
     expect(formPage).toContain("flex min-h-full flex-col");
     expect(formPage).toContain("sticky bottom-0");
+  });
+});
+
+describe("public and auth surfaces under the constrained root", () => {
+  it("wraps every non-app AuthGate branch in the scroll-capable wrapper", () => {
+    expect(authGate).toContain("flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto");
+    expect(authGate).not.toContain("min-h-dvh");
+  });
+
+  it("switches every public/auth page root to min-h-full", () => {
+    for (const [name, file] of Object.entries(authPages)) {
+      expect(file, `${name} must not use min-h-dvh`).not.toContain("min-h-dvh");
+      expect(file, `${name} must use min-h-full`).toContain("min-h-full");
+    }
   });
 });

@@ -173,7 +173,7 @@ describe("LoginForm", () => {
     // a surface without w-full shrinks to its content and the card ends up
     // pinned to the left instead of centred.
     renderForm();
-    const surface = document.querySelector(".min-h-dvh");
+    const surface = document.querySelector(".min-h-full");
     expect(surface).not.toBeNull();
     expect(surface).toHaveClass("w-full");
     expect(surface).toHaveClass("justify-center");
