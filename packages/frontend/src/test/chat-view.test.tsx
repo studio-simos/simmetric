@@ -13,7 +13,7 @@ import {
   createRouter,
   useParams,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { fetchEventSource } = vi.hoisted(() => ({ fetchEventSource: vi.fn() }));
@@ -414,6 +414,29 @@ describe("ChatView", () => {
     await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
     expect(screen.getByText("Risposta")).toBeTruthy();
     expect(screen.getByText("Prova")).toBeTruthy();
+  });
+
+  it("links the overview intermediate in the header to /chats", async () => {
+    mockHappyPath();
+
+    renderView();
+
+    const nav = await screen.findByRole("navigation", { name: i18n.t("common.breadcrumb") });
+    expect(
+      await within(nav).findByRole("link", { name: i18n.t("chat.overview.title") }),
+    ).toHaveAttribute("href", "/chats");
+  });
+
+  it("shows the overview title as the current heading on a new chat", async () => {
+    mockHappyPath();
+
+    renderView(null);
+
+    const nav = await screen.findByRole("navigation", { name: i18n.t("common.breadcrumb") });
+    expect(
+      await within(nav).findByRole("heading", { name: i18n.t("chat.overview.title") }),
+    ).toHaveAttribute("aria-current", "page");
+    expect(within(nav).queryByRole("link", { name: i18n.t("chat.overview.title") })).toBeNull();
   });
 
   it("shows the no-workspace banner and sends nothing without a workspace", async () => {

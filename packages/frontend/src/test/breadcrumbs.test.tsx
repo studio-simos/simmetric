@@ -127,6 +127,20 @@ describe("breadcrumbLink", () => {
       to: "/settings",
     });
   });
+
+  it("maps the new always-reachable levels with empty reachability", () => {
+    const cases = [
+      ["root", "/strumenti", "t:strumenti.breadcrumb.root"],
+      ["chats", "/chats", "t:chat.overview.title"],
+      ["skills", "/skills", "t:skills.title"],
+      ["widgets", "/widgets", "t:widgets.title"],
+    ] as const;
+    for (const [name, to, label] of cases) {
+      const target = breadcrumbTargets[name];
+      expect(isBreadcrumbTargetReachable(target, {}), name).toBe(true);
+      expect(breadcrumbLink(target, t, {}), name).toEqual({ label, to });
+    }
+  });
 });
 
 describe("PageBreadcrumbs base path", () => {

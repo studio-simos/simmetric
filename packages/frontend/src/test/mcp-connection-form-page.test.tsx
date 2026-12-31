@@ -289,6 +289,16 @@ it("shows adminOnly without admin:settings", async () => {
   expect(screen.queryByLabelText("Nome")).not.toBeInTheDocument();
 });
 
+it("renders the connections crumb as text without admin:settings", async () => {
+  renderCreatePage(undefined, []);
+
+  expect(await screen.findByText(/riservata agli amministratori/i)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.queryByRole("link", { name: "Connessioni MCP" })).toBeNull(),
+  );
+  expect(screen.getByText("Connessioni MCP")).toBeInTheDocument();
+});
+
 it("loads an existing connection and locks its destination", async () => {
   renderEditPage("c1");
 

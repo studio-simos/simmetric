@@ -163,6 +163,16 @@ describe("MarketplaceDetailPage", () => {
     expect(screen.queryByRole("button", { name: "Disinstalla" })).toBeNull();
   });
 
+  it("links the MCP Marketplace intermediate crumb to the catalog", async () => {
+    mockApi({ installed: false });
+    renderDetail();
+
+    expect(await screen.findByRole("link", { name: "MCP Marketplace" })).toHaveAttribute(
+      "href",
+      "/mcp-marketplace",
+    );
+  });
+
   it("carries the active workspace in the detail request", async () => {
     mockApi();
     renderDetail();
