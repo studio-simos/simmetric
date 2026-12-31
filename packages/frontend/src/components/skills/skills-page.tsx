@@ -10,9 +10,9 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { ApiError } from "@/lib/api";
 import type { CustomSkillRow } from "@/lib/skill-row-normalize";
 import { useMe } from "@/queries/use-auth";
@@ -94,12 +94,10 @@ export function SkillsPage() {
   );
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("skills.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
       <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("skills.subtitle")}</p>

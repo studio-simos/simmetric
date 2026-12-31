@@ -7,8 +7,8 @@ import { createFileRoute, Link, notFound, redirect } from "@tanstack/react-route
 import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
+import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { appName } from "@/lib/app-name";
 import { requestT } from "@/lib/request-i18n";
@@ -60,16 +60,14 @@ function ToolPage() {
   const Icon = found.item.icon;
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <Button asChild variant="ghost" size="sm" className="gap-1">
           <Link to="/strumenti">
             <ArrowLeft className="h-4 w-4" /> {t("strumenti.breadcrumb.root")}
           </Link>
         </Button>
-        <PageActions />
-      </header>
+      </PageHeader>
       <div className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-4 pb-24 text-center">
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-secondary">
           <Icon className="h-6 w-6" />

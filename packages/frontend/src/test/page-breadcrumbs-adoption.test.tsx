@@ -5,8 +5,10 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ReactElement, ReactNode } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
 import { SkillsPage } from "@/components/skills/skills-page";
@@ -81,4 +83,57 @@ it("shows Strumenti / Widget on the widget page", async () => {
     "page",
   );
   expect(screen.getByRole("link", { name: "Strumenti" })).toHaveAttribute("href", "/strumenti");
+});
+
+// Source-level adoption sweep (D-03, D-09): every page in the 27-file
+// inventory delegates its header to PageHeader and no page keeps a duplicated
+// h-14 header row. Same readFileSync pattern as app-sidebar-footer.test.ts.
+const ADOPTION_INVENTORY = [
+  "components/analytics/analytics-page.tsx",
+  "components/chat/chats-overview-page.tsx",
+  "components/chat/chat-view.tsx",
+  "components/chat/model-picker-page.tsx",
+  "components/images/images-page.tsx",
+  "components/knowledge/archive-detail-page.tsx",
+  "components/knowledge/archive-page-view.tsx",
+  "components/knowledge/archives-page.tsx",
+  "components/knowledge/documents-page.tsx",
+  "components/knowledge/document-viewer-page.tsx",
+  "components/knowledge/knowledge-base-page.tsx",
+  "components/knowledge/synthesis-page.tsx",
+  "components/knowledge/synthesis-run-detail.tsx",
+  "components/knowledge/upload-page.tsx",
+  "components/knowledge/workspaces-page.tsx",
+  "components/layout/form-page.tsx",
+  "components/marketplace/marketplace-detail-page.tsx",
+  "components/marketplace/marketplace-page.tsx",
+  "components/mcp/mcp-connections-page.tsx",
+  "components/model-compare/model-compare-page.tsx",
+  "components/plugins/plugins-page.tsx",
+  "components/skills/skills-page.tsx",
+  "components/widgets/widgets-page.tsx",
+  "routes/$.tsx",
+  "routes/settings.tsx",
+  "routes/strumenti.index.tsx",
+  "routes/strumenti.$tool.tsx",
+] as const;
+
+function pageSource(relativePath: string): string {
+  return readFileSync(resolve(process.cwd(), "src", relativePath), "utf8");
+}
+
+describe("PageHeader adoption sweep", () => {
+  it("adopts PageHeader across the 27-page inventory", () => {
+    expect(ADOPTION_INVENTORY).toHaveLength(27);
+    for (const file of ADOPTION_INVENTORY) {
+      expect(pageSource(file), file).toContain("PageHeader");
+    }
+  });
+
+  it("keeps the base h-14 header row owned by PageHeader only", () => {
+    for (const file of ADOPTION_INVENTORY) {
+      expect(pageSource(file), file).not.toContain('<header className="flex h-14');
+    }
+    expect(pageSource("components/layout/page-header.tsx")).toContain("flex h-14");
+  });
 });
