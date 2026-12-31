@@ -1995,3 +1995,180 @@ describe("Phase 280 DLP model route (DLP-01, D-01/D-04/D-05/D-14)", () => {
     expect(prisma.systemConfig.update).not.toHaveBeenCalled();
   });
 });
+
+// ─── Phase 290 (DIAG-01, D-01/D-02): dedicated server-errors write route ───
+//
+// PUT /api/system/settings/server-errors is the SOLE write path for the
+// global-only SHOW_SERVER_ERRORS key. The body is strict { enabled: boolean },
+// the 200 echoes { enabled }, organizationId (body key or query) is an explicit
+// 400, and the generic bulk route + updateSettings service call both reject
+// the key.
+
+describe("Phase 290 server-errors route (DIAG-01, D-01/D-02)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    redisTest.set(mockRedis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    // No existing global row → the write helper takes the create arm.
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: "row-server-errors", ...data }),
+    );
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  afterAll(() => {
+    redisTest.reset();
+  });
+
+  it("admin PUT { enabled: true } stores the global row as \"true\" and echoes { enabled: true }", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ enabled: true });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "SHOW_SERVER_ERRORS", value: "true", organizationId: null },
+    });
+  });
+
+  it("admin PUT { enabled: false } stores the global row as \"false\" and echoes { enabled: false }", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: false });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ enabled: false });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "SHOW_SERVER_ERRORS", value: "false", organizationId: null },
+    });
+  });
+
+  it("malformed body { enabled: \"yes\" } gets 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: "yes" });
+
+    expect(res.status).toBe(400);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying an unknown key gets 400 and writes nothing (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true, extra: "nope" });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying organizationId gets 400 and writes nothing (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true, organizationId: ORG_A });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a query ?organizationId= gets 400 (the key is global-only)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put(`/api/system/settings/server-errors?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("non-admin gets 403 and nothing is written", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(403);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("no token gets 401", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .send({ enabled: true });
+
+    expect(res.status).toBe(401);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("the generic bulk PUT rejects SHOW_SERVER_ERRORS with 400 and the dedicated-route message", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "SHOW_SERVER_ERRORS", value: "true" }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/PUT \/api\/system\/settings\/server-errors/);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("updateSettings (service caller bypassing the route schema) rejects the key, writes nothing", async () => {
+    const result = await updateSettings([
+      { key: "SHOW_SERVER_ERRORS", value: "true" },
+    ]);
+
+    expect(result.rejected).toContain("SHOW_SERVER_ERRORS");
+    expect(result.updated).toHaveLength(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("invalidates the config:SHOW_SERVER_ERRORS cache entry after a write", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(mockRedis.del).toHaveBeenCalledWith("config:SHOW_SERVER_ERRORS");
+  });
+
+  it("non-admin GET omits SHOW_SERVER_ERRORS from the non-admin subset", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([
+      { key: "SHOW_SERVER_ERRORS", value: "true" },
+      { key: "BRANDING_APP_NAME", value: "Acme Chat" },
+    ]);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    const keys = res.body.map((s: { key: string }) => s.key);
+    expect(keys).not.toContain("SHOW_SERVER_ERRORS");
+  });
+});

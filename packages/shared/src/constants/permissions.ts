@@ -302,6 +302,8 @@ export const SETTINGS_SUBSECTION_PERMISSIONS: Record<string, PermissionName[]> =
   // Phase 282 (D-09): the admin env editor and runtime-parameters panels.
   "configurazione-env": ["admin:settings"],
   "parametri-runtime": ["admin:settings"],
+  // Phase 290 (DIAG-01, D-02): the admin diagnostics settings panel.
+  diagnostica: ["admin:settings"],
   resetDb: ["admin:settings"],
   // team
   agencyUsers: ["agency:users:manage"],
@@ -352,6 +354,7 @@ export const SETTINGS_SUBSECTION_PARENT: Record<string, string> = {
   images: "advanced",
   "configurazione-env": "advanced",
   "parametri-runtime": "advanced",
+  diagnostica: "advanced",
   resetDb: "advanced",
   agencyUsers: "team",
   // The appearance tab IS its own section (single-component tab). It was the
@@ -413,6 +416,7 @@ export const SETTINGS_SUBSECTION_MODIFY_DOMAIN: Record<string, string> = {
   images: "advanced",
   "configurazione-env": "advanced",
   "parametri-runtime": "advanced",
+  diagnostica: "advanced",
   resetDb: "advanced",
   agencyUsers: "",
 } as const;
@@ -892,6 +896,11 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // effective default { requirement: "optional", roleIds: [] }. Deliberately
   // NOT in NON_ADMIN_SETTINGS_READ_KEYS — admins only.
   MFA_POLICY: "",
+  // Phase 290 (DIAG-01, D-01/D-02) — global-only, admin-only diagnostics flag.
+  // Non-empty "false" default: the seeded/DB row is the source and it shadows
+  // any process.env.SHOW_SERVER_ERRORS override (DB > ENV). Deliberately NOT
+  // in NON_ADMIN_SETTINGS_READ_KEYS — admins only.
+  SHOW_SERVER_ERRORS: "false",
   // Phase 280 (DLP-01, D-01) — global selectable DLP analysis model. The empty
   // string is the same load-bearing sentinel (MFA_POLICY / ADMIN_PRIVACY_MODE
   // precedent): getSetting's global path evaluates `dbValue || (hasEnvOverride

@@ -18,6 +18,7 @@ import {
   OCR_CUSTOM_INSTRUCTIONS_MAX,
   isRuntimeSettingKey,
   parseUnmaskRetentionDays,
+  resolveShowServerErrors,
   validateRuntimeSettingValue,
 } from "@simmetric-chat/shared";
 import { encrypt } from "./encryptionService";
@@ -845,6 +846,21 @@ async function updateSettingsInner(
       continue;
     }
 
+    // Phase 290 (DIAG-01, D-01/D-02): the global server-error diagnostics flag
+    // has a DEDICATED write surface (PUT /api/system/settings/server-errors)
+    // whose strict global-only schema owns its contract. bulkSetConfigSchema
+    // already rejects the key at the route boundary; this branch is DEFENCE IN
+    // DEPTH for any service caller that bypasses the route schema, so the
+    // dedicated route stays the sole write path.
+    if (config.key === "SHOW_SERVER_ERRORS") {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected server error diagnostics outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/server-errors",
+      });
+      continue;
+    }
+
     // Phase 280 (DLP-01, D-01, T-280-12): the global DLP analysis model has a
     // DEDICATED write surface (PUT /api/system/settings/dlp-model) whose strict
     // global-only schema, resolvability and cloud opt-in checks own its
@@ -1132,6 +1148,18 @@ export async function resolveSelfRegistrationPolicy(): Promise<SelfRegistrationP
 /** Phase 288 (D-01): the single boolean consumed by POST /register and auth-config. */
 export async function resolveSelfRegistrationOpen(): Promise<boolean> {
   return (await resolveSelfRegistrationPolicy()).open;
+}
+
+/**
+ * Phase 290 (DIAG-01, D-02): the single per-request resolver for
+ * SHOW_SERVER_ERRORS. It reads the global row through getSetting and applies
+ * the shared truth table (resolveShowServerErrors) — never a second inline
+ * parse and never a client-provided flag. Default-off: the seeded "false"
+ * CONFIG_DEFAULTS value resolves false.
+ */
+export async function isShowServerErrorsEnabled(): Promise<boolean> {
+  const entry = await getSetting("SHOW_SERVER_ERRORS");
+  return resolveShowServerErrors(entry.value);
 }
 
 /** CLOUD-05/D-13: DB-only helper retained for test compatibility (not the policy resolver). */

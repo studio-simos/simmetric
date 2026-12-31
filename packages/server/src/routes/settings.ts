@@ -26,6 +26,7 @@ import {
   languagePolicySchema,
   avatarCapSchema,
   adminPrivacySettingSchema,
+  showServerErrorsSettingSchema,
   mfaPolicySchema,
   imageSettingsSchema,
   NON_ADMIN_SETTINGS_READ_KEYS,
@@ -583,6 +584,52 @@ router.put("/admin-privacy", requireAdmin, async (req: Request, res: Response) =
       organizationId: null,
     });
     res.json({ mode: parsed.data.mode });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// PUT /api/system/settings/server-errors — dedicated admin write surface for
+// the global SHOW_SERVER_ERRORS diagnostics flag (Phase 290, DIAG-01,
+// D-01/D-02). The body is the WHOLE setting ({ enabled: boolean }); the key is
+// global-only, so an organizationId body key (rejected by the strict schema)
+// or an organizationId query param is an explicit 400. The write persists the
+// global row (organizationId null) as "true"/"false", invalidates the config
+// cache, emits a key-name-only config.updated audit row (never the value), and
+// the 200 echoes { enabled }. The generic bulk PUT is NOT a second write path:
+// bulkSetConfigSchema rejects the key and updateSettings rejects it again for
+// any service caller (defence in depth — T-290-04).
+router.put("/server-errors", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract: an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the server errors setting",
+      });
+      return;
+    }
+    const parsed = showServerErrorsSettingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid server errors setting",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    await upsertSystemConfigRow(prisma, {
+      key: "SHOW_SERVER_ERRORS",
+      value: String(parsed.data.enabled),
+    });
+    await invalidateGlobalConfigCache("SHOW_SERVER_ERRORS");
+    await logEvent("system_config", "SHOW_SERVER_ERRORS", "config.updated", req.userId ?? null, {
+      key: "SHOW_SERVER_ERRORS",
+      organizationId: null,
+    });
+    res.json({ enabled: parsed.data.enabled });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
