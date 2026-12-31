@@ -738,6 +738,12 @@ describe("chat DLP safe degradation — vault, scanner and RAG failures (291-03)
     const metadata = JSON.parse(assistantRow!.metadata ?? "{}") as Record<string, unknown>;
     expect(metadata).not.toHaveProperty("secretDestination");
     expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+    // WR-01: the done payload reconciles the displayed text to the redacted
+    // canonical so the client never keeps the streamed [SECRET_N] placeholder.
+    const done = sseEvents(raw).find((frame) => frame.event === "done")
+      ?.data as { content?: string } | undefined;
+    expect(done?.content).toBe("[REDACTED]");
+    expect(JSON.stringify(done)).not.toContain("[SECRET_");
     expect(vaultWarns().length).toBeGreaterThan(0);
     assertStageHygiene(SECRET_VALUE);
   });

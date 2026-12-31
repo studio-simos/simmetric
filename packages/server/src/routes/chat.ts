@@ -1226,6 +1226,11 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
   let persistAssistantCanonicalFn: (() => Promise<{ id: string } | null>) | null = null;
   let flushContentOnAbortFn: (() => void) | null = null;
   let assistantPersisted = false;
+  // Phase 291 (code-review WR-01): hoisted so the vault-failure catch can
+  // redact the per-request display text alongside the canonical, and the done
+  // payload can reconcile the streamed text when a vault fallback redacted it.
+  let finalForUserStream: string | null = null;
+  let assistantRedactedAfterVaultFailure = false;
   const abortController = new AbortController();
   req.on("close", () => {
     clientDisconnected = true;
@@ -1763,10 +1768,15 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
               boundary: describeBoundaryError("dlp.vault", err),
               stage: "dlp.vault",
             });
-            fullResponse = redactChatSecretPlaceholders(
-              fullResponse,
-              vaultEntries.map((entry) => entry.placeholder),
-            );
+            const placeholders = vaultEntries.map((entry) => entry.placeholder);
+            fullResponse = redactChatSecretPlaceholders(fullResponse, placeholders);
+            // WR-01: the display/recomposed text must be redacted too — the
+            // done payload prefers it over the streamed tokens.
+            finalForUserStream =
+              finalForUserStream === null
+                ? fullResponse
+                : redactChatSecretPlaceholders(finalForUserStream, placeholders);
+            assistantRedactedAfterVaultFailure = true;
             assistantSecretEntries = [];
             created = await prisma.chatMessage.create({
               data: {
@@ -1995,7 +2005,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // a chat-source request (zero cost on every other chat).
     const dlpRecomposeEnabled = dlpScanEnabled && !isWidgetSource
       && ((result.sources?.length ?? 0) > 0 || effectiveDocumentIds.length > 0);
-    let finalForUser = fullResponse;
+    finalForUserStream = fullResponse;
     if (dlpRecomposeEnabled) {
       const recomposed = await withDlpStage("dlp.recompose", () =>
         recomposeForUserWithReport(fullResponse, {
@@ -2011,7 +2021,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           model: effectiveModel || activeChat.model,
         }),
       );
-      finalForUser = recomposed.text;
+      finalForUserStream = recomposed.text;
       // Phase 248 (UNMASK-03): one event per successful unmask — after
       // re-composition, before the masked canonical is persisted below. The
       // seam never blocks the reply (fail-open, D-04).
@@ -2191,7 +2201,13 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // ignore the field (doneReason convention) and the frontend falls
       // back to streamingContentRef byte-identically (Pitfall 9).
       // Canonical persistence stays MASKED (A4) — this field is per-request.
-      content: finalForUser !== fullResponse ? finalForUser : undefined,
+      // WR-01: also send the redacted display text after a vault-failure
+      // fallback so the client replaces the streamed [SECRET_N] placeholders.
+      content:
+        assistantRedactedAfterVaultFailure ||
+        (finalForUserStream !== null && finalForUserStream !== fullResponse)
+          ? (finalForUserStream ?? fullResponse)
+          : undefined,
       // Pipeline info — describes what tools were called and whether sources
       // were found. Used by the frontend to show the user how the answer was
       // produced.
