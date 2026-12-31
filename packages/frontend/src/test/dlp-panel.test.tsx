@@ -177,15 +177,18 @@ it("mostra la sezione del modello di analisi DLP prima della scansione documenti
   expect(wrapper?.nextElementSibling).toHaveClass("border-t", "pt-5");
 });
 
-it("«false» spegne la scansione, qualsiasi altro valore la lascia attiva", async () => {
-  renderPanel({
-    entries: [
-      { key: "DLP_ENABLED", value: "false", readOnly: false },
-      { key: "DLP_BYPASS_ROLES", value: "[]", readOnly: false },
-    ],
-  });
-  expect(await screen.findByRole("switch", { name: "Scansione DLP attiva" })).not.toBeChecked();
-});
+it.each(["false", "FALSE", "0", "no", "off", "", "   "])(
+  "la truth table condivisa spegne la scansione per «%j»",
+  async (value) => {
+    renderPanel({
+      entries: [
+        { key: "DLP_ENABLED", value, readOnly: false },
+        { key: "DLP_BYPASS_ROLES", value: "[]", readOnly: false },
+      ],
+    });
+    expect(await screen.findByRole("switch", { name: "Scansione DLP attiva" })).not.toBeChecked();
+  },
+);
 
 it("spegnere scrive subito la chiave DLP_ENABLED", async () => {
   renderPanel();
@@ -194,6 +197,21 @@ it("spegnere scrive subito la chiave DLP_ENABLED", async () => {
   await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Impostazione DLP salvata."));
   expect(JSON.parse(String(puts()[0]?.[1].body))).toEqual({
     configs: [{ key: "DLP_ENABLED", value: "false" }],
+  });
+});
+
+it("accendere scrive subito la chiave DLP_ENABLED con «true»", async () => {
+  renderPanel({
+    entries: [
+      { key: "DLP_ENABLED", value: "false", readOnly: false },
+      { key: "DLP_BYPASS_ROLES", value: "[]", readOnly: false },
+    ],
+  });
+  fireEvent.click(await screen.findByRole("switch", { name: "Scansione DLP attiva" }));
+
+  await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Impostazione DLP salvata."));
+  expect(JSON.parse(String(puts()[0]?.[1].body))).toEqual({
+    configs: [{ key: "DLP_ENABLED", value: "true" }],
   });
 });
 
@@ -322,15 +340,18 @@ it("un 5xx di gateway è un esito sconosciuto, non un rifiuto certo", async () =
   );
 });
 
-it("un valore diverso da «false» lascia la scansione attiva", async () => {
-  renderPanel({
-    entries: [
-      { key: "DLP_ENABLED", value: "1", readOnly: false },
-      { key: "DLP_BYPASS_ROLES", value: "[]", readOnly: false },
-    ],
-  });
-  expect(await screen.findByRole("switch", { name: "Scansione DLP attiva" })).toBeChecked();
-});
+it.each(["true", "1", "yes", "TRUE", "on", "garbage"])(
+  "la truth table condivisa accende la scansione per «%j»",
+  async (value) => {
+    renderPanel({
+      entries: [
+        { key: "DLP_ENABLED", value, readOnly: false },
+        { key: "DLP_BYPASS_ROLES", value: "[]", readOnly: false },
+      ],
+    });
+    expect(await screen.findByRole("switch", { name: "Scansione DLP attiva" })).toBeChecked();
+  },
+);
 
 it("una nuova selezione sostituisce l'elenco ruoli corrotto", async () => {
   renderPanel({
