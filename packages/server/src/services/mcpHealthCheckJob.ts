@@ -25,6 +25,8 @@ import { Client, SSEClientTransport } from "@modelcontextprotocol/client";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
+import { logMcpEvent } from "./mcpLastErrorService";
+import { sanitizeMcpFailure } from "./mcpErrorClassifier";
 
 // Phase 185 D-09: jobs run OUTSIDE the request ALS — org is resolved FROM THE
 // ROW (never the ambient tenant-context read); ambient reads in jobs are bugs (Pitfall 8).
@@ -230,7 +232,26 @@ export async function runHealthCheckCycle(): Promise<{
         });
         healthy++;
       } else {
-        // Retry-exhausted failure: apply staleness transitions
+        // Retry-exhausted failure: apply staleness transitions.
+        // Phase 290 (DIAG-02, D-07/D-09): persist ONLY the classified sanitized
+        // phrase (lastHealthError is readable by any authenticated user) and
+        // log metadata-only fields — never the raw transport message.
+        const { lastError, classification } = sanitizeMcpFailure(
+          retryResult.lastError ?? "ping failed",
+          { url: conn.url },
+        );
+        logMcpEvent(
+          "mcp.health_check",
+          {
+            connectionId: conn.id,
+            name: conn.name,
+            phase: "health_check",
+            hostPath: classification.hostPath,
+            code: classification.code,
+            category: classification.category,
+          },
+          "warn",
+        );
         const newFailures = currentFailures + 1;
 
         if (currentFailures === 0) {
@@ -240,7 +261,7 @@ export async function runHealthCheckCycle(): Promise<{
             data: {
               healthStatus: "stale",
               lastHealthCheck: now,
-              lastHealthError: retryResult.lastError,
+              lastHealthError: lastError,
               consecutiveFailures: 1,
             },
           });
@@ -251,7 +272,7 @@ export async function runHealthCheckCycle(): Promise<{
             where: { id: conn.catalogEntryId },
             data: {
               lastHealthCheck: now,
-              lastHealthError: retryResult.lastError,
+              lastHealthError: lastError,
               consecutiveFailures: 2,
             },
           });
@@ -263,7 +284,7 @@ export async function runHealthCheckCycle(): Promise<{
             data: {
               healthStatus: "down",
               lastHealthCheck: now,
-              lastHealthError: retryResult.lastError,
+              lastHealthError: lastError,
               consecutiveFailures: newFailures,
             },
           });
@@ -271,13 +292,21 @@ export async function runHealthCheckCycle(): Promise<{
         }
       }
     } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-      // Per-connection try/catch: a single bad entry does not abort the cycle
-      logger.error("[mcp-health] Failed to health-check connection", {
-        connectionId: conn.id,
-        connectionName: conn.name,
-        error: message,
-      });
+      // Per-connection try/catch: a single bad entry does not abort the cycle.
+      // Phase 290 (D-09): metadata-only failure log — never err.message.
+      const { classification } = sanitizeMcpFailure(err, { url: conn.url });
+      logMcpEvent(
+        "mcp.health_check",
+        {
+          connectionId: conn.id,
+          name: conn.name,
+          phase: "health_check",
+          hostPath: classification.hostPath,
+          code: classification.code,
+          category: classification.category,
+        },
+        "warn",
+      );
     }
   }
 

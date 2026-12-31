@@ -44,6 +44,8 @@ import {
   withMcpRefreshLock,
 } from "./mcpRefreshCoordination";
 import { OAUTH_EXPIRING_WINDOW_MS } from "./mcpOauthStatus";
+import { logMcpEvent } from "./mcpLastErrorService";
+import { sanitizeMcpFailure, sanitizeUrlForLog } from "./mcpErrorClassifier";
 
 // Phase 195 (D-12): queue name (hyphen legal per the jobQueue charset regex
 // /^[a-zA-Z0-9_.\-/]+$/ — NEVER colons, Pitfall 7); cron expression is the
@@ -90,6 +92,7 @@ async function refreshConnection(row: {
   oauthProvider: string | null;
   oauthScopes: string | null;
   credentialsEncrypted: string | null;
+  url?: string | null;
 }): Promise<RefreshOutcome> {
   try {
     return await withMcpRefreshLock(row.id, () => refreshConnectionLocked(row));
@@ -112,6 +115,7 @@ async function refreshConnectionLocked(row: {
   oauthProvider: string | null;
   oauthScopes: string | null;
   credentialsEncrypted: string | null;
+  url?: string | null;
 }): Promise<RefreshOutcome> {
   // The row as it stands NOW; the one handed to this cycle was read before the
   // lease was taken.
@@ -154,11 +158,24 @@ async function refreshConnectionLocked(row: {
   // Every status write below is a compare-and-set on the blob this attempt
   // read: a peer that stored a fresher blob meanwhile must not be marked
   // errored, or overwritten, by a stale racer.
-  const markError = (oauthError: string) =>
-    prisma.mCPConnection.updateMany({
-      where: { id: row.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
-      data: { oauthStatus: "error", oauthError },
+  // Phase 290 (DIAG-02, D-08/D-09): a refresh failure also writes the
+  // classified, sanitized lastError fields under the SAME where CAS.
+  const markError = (oauthError: string) => {
+    const { lastError } = sanitizeMcpFailure(oauthError, {
+      code: "oauth_refresh_failed",
+      url: row.url ?? null,
     });
+    return prisma.mCPConnection.updateMany({
+      where: { id: row.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
+      data: {
+        oauthStatus: "error",
+        oauthError,
+        lastError,
+        lastErrorCode: "oauth_refresh_failed",
+        lastErrorAt: new Date(),
+      },
+    });
+  };
 
   // Provider def + client must exist (D-06 gate).
   const def = providerId ? resolveProvider(providerId) : null;
@@ -203,7 +220,19 @@ async function refreshConnectionLocked(row: {
     // counter; the stale token keeps the tool path alive until it 401s.
     // Log provider + status only (T-195-05 — never token material).
     await markError(result.errorDescription);
-    logger.error("[mcp-oauth-refresh] refresh failed", { connectionId: row.id, provider: providerId });
+    // Phase 290 (D-09): metadata-only failure log — never the provider message.
+    logMcpEvent(
+      "mcp.refresh",
+      {
+        connectionId: row.id,
+        provider: providerId,
+        phase: "refresh",
+        hostPath: sanitizeUrlForLog(row.url ?? null),
+        code: "oauth_refresh_failed",
+        category: "oauth",
+      },
+      "warn",
+    );
     return "failed";
   }
 

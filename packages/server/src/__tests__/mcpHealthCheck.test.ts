@@ -370,6 +370,49 @@ describe("mcpHealthCheckJob", () => {
         expect.objectContaining({ data: expect.objectContaining({ healthStatus: "healthy" }) }),
       );
     });
+
+    // ─── Phase 290 (DIAG-02, D-07/D-09): sanitized health reporting ──────
+
+    it("failure cycles persist a sanitized lastHealthError and log metadata only", async () => {
+      mockConnect.mockRejectedValue(
+        new Error(
+          "connect ECONNREFUSED 10.0.0.5:5432?token=SECRET_QUERY_290 Authorization: Bearer SECRET_BEARER_290",
+        ),
+      );
+      mockPrisma.mCPConnection.findMany.mockResolvedValue([
+        { id: "c1", name: "conn1", url: "http://localhost:3001/sse", headers: null, catalogEntryId: "entry1" },
+      ]);
+      mockPrisma.mcpCatalogEntry.findUnique.mockResolvedValue({
+        id: "entry1", consecutiveFailures: 0, healthStatus: "healthy",
+      });
+
+      jest.useFakeTimers();
+      const cyclePromise = runHealthCheckCycle();
+      await jest.advanceTimersByTimeAsync(3000);
+      await cyclePromise;
+      jest.useRealTimers();
+
+      const updateArgs = mockPrisma.mcpCatalogEntry.update.mock.calls[0][0];
+      expect(updateArgs.data).toMatchObject({
+        healthStatus: "stale",
+        consecutiveFailures: 1,
+        lastHealthError: "Connection refused",
+      });
+      const persisted = JSON.stringify(updateArgs.data);
+      expect(persisted).not.toContain("SECRET_");
+      expect(persisted).not.toContain("10.0.0.5");
+      expect(persisted).not.toContain("?token");
+
+      const serializedLogs = JSON.stringify([
+        ...mockedLogger.info.mock.calls,
+        ...mockedLogger.warn.mock.calls,
+        ...mockedLogger.error.mock.calls,
+      ]);
+      expect(serializedLogs).toContain("mcp.health_check");
+      expect(serializedLogs).not.toContain("SECRET_");
+      expect(serializedLogs).not.toContain("10.0.0.5");
+      expect(serializedLogs).not.toContain("?token");
+    });
   });
 });
 

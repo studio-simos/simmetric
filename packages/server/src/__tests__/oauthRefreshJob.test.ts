@@ -390,6 +390,25 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
         data: expect.objectContaining({ oauthStatus: "error", oauthError: "provider rejected the grant" }),
       })
     );
+    // Phase 290 (D-08): the CAS failure write also carries the classified
+    // lastError fields alongside oauthStatus=error.
+    const badWrite = mockedUpdateMany.mock.calls.find(
+      (call: unknown[]) => (call[0] as { where: { id: string } }).where.id === "conn-bad",
+    );
+    const badData = (badWrite![0] as { data: Record<string, unknown> }).data;
+    expect(badData).toMatchObject({
+      oauthStatus: "error",
+      oauthError: "provider rejected the grant",
+      lastErrorCode: "oauth_refresh_failed",
+      lastError: "OAuth token refresh failed",
+      lastErrorAt: expect.any(Date),
+    });
+    // The where CAS is unchanged (blob + not-pending guard).
+    expect((badWrite![0] as { where: unknown }).where).toEqual({
+      id: "conn-bad",
+      credentialsEncrypted: "iv:tag:ct",
+      oauthStatus: { not: "pending" },
+    });
     // The good row still refreshed (cycle did not abort).
     expect(mockedConnect).toHaveBeenCalledWith("conn-good");
   });
@@ -407,7 +426,12 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     expect(mockedUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: "conn-expiring" }),
-        data: expect.objectContaining({ oauthStatus: "error" }),
+        data: expect.objectContaining({
+          oauthStatus: "error",
+          lastErrorCode: "oauth_refresh_failed",
+          lastError: "OAuth token refresh failed",
+          lastErrorAt: expect.any(Date),
+        }),
       })
     );
     expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -423,9 +447,42 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 1 });
     expect(mockedUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ oauthStatus: "error", oauthError: "provider client not configured" }),
+        data: expect.objectContaining({
+          oauthStatus: "error",
+          oauthError: "provider client not configured",
+          lastErrorCode: "oauth_refresh_failed",
+          lastError: "OAuth token refresh failed",
+          lastErrorAt: expect.any(Date),
+        }),
       })
     );
     expect(mockedRefresh).not.toHaveBeenCalled();
+  });
+
+  it("refresh failure logs metadata only (no provider message, query or token) with host+path", async () => {
+    mockedRefresh.mockResolvedValueOnce({
+      ok: false,
+      errorDescription: "provider rejected the grant SECRET_PROVIDER_MSG",
+    });
+    mockedFindMany.mockResolvedValue([
+      expiringRow({
+        id: "conn-meta",
+        url: "https://user:pw@mcp.example.com/token?client_secret=SECRET_QUERY_290",
+      }),
+    ]);
+
+    const summary = await runOAuthRefreshCycle();
+
+    expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 1 });
+    const serializedLogs = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serializedLogs).not.toContain("SECRET_PROVIDER_MSG");
+    expect(serializedLogs).not.toContain("SECRET_QUERY_290");
+    expect(serializedLogs).not.toContain("user:pw");
+    expect(serializedLogs).toContain("https://mcp.example.com/token");
+    expect(serializedLogs).toContain("oauth_refresh_failed");
   });
 });
