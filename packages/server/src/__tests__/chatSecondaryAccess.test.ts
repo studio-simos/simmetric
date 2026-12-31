@@ -37,6 +37,9 @@ jest.mock("../utils/logger", () => ({
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
   getSetting: jest.fn(),
+  // Phase 291 (291-04): routes/chatCrud.ts computes the SHOW_SERVER_ERRORS
+  // edit gate per request; default-off keeps the legacy edit body.
+  isShowServerErrorsEnabled: jest.fn(async () => false),
 }));
 
 type TestActor = { id: string; user: Record<string, unknown> };

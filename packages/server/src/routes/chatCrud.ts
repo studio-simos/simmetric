@@ -18,7 +18,17 @@ import { linkArchive } from "../services/chatArchiveService";
 import { resolveAccessContext, canAccessChat } from "../services/accessService";
 import { indexChatMessageVector } from "../services/chatSearchService";
 import { parseMetadata } from "../utils/parseMetadata";
-import { sendInternalServerError } from "../utils/httpError";
+import { sendError, sendInternalServerError } from "../utils/httpError";
+import { logger } from "../utils/logger";
+import { describeBoundaryError } from "../utils/boundaryError";
+import {
+  classifyChatError,
+  withChatErrorDetail,
+  type ChatErrorDetailGate,
+} from "../services/chatErrorClassifier";
+import { withDlpStage, getDlpStage, stageOfError } from "../services/dlpStage";
+import { redactChatSecretPlaceholders } from "../services/chatSecretService";
+import { isShowServerErrorsEnabled } from "../services/systemConfigService";
 // Phase 281 (DLP-02, D-05/D-12): the edit route is a canonical write path —
 // mask the edited content with the same active-pattern masking core before
 // persistence and keep ChatSecret vault rows consistent transactionally.
@@ -245,17 +255,40 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
   const messageId = req.params.messageId as string;
   const workspaceId = req.params.workspaceId as string;
 
+  // Phase 291 (DLP-02, D-09): read SHOW_SERVER_ERRORS once per request. Widget
+  // requests never read the setting and never enable additive detail.
+  const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+  const showServerErrors = isWidgetSource
+    ? false
+    : await isShowServerErrorsEnabled().catch(() => false);
+  const gate: ChatErrorDetailGate = {
+    enabled: showServerErrors,
+    isWidgetSource,
+  };
+
   try {
     const parsed = editMessageSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      res.status(400).json(
+        withChatErrorDetail(
+          { error: "Invalid request body", details: parsed.error.flatten().fieldErrors },
+          classifyChatError(parsed.error, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
     const validated = parsed.data;
 
     const chat = await findAccessibleChat(req, chatId, workspaceId);
     if (!chat) {
-      res.status(404).json({ error: "Chat not found" });
+      res.status(404).json(
+        withChatErrorDetail(
+          { error: "Chat not found" },
+          classifyChatError(null, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
 
@@ -268,11 +301,23 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
     // cross-org edits the chat's own tenant and never an unrelated message.
     const chatOrganizationId = chat.organizationId || req.organizationId!;
     if (!message || message.chatId !== chatId || message.organizationId !== chatOrganizationId) {
-      res.status(404).json({ error: "Message not found" });
+      res.status(404).json(
+        withChatErrorDetail(
+          { error: "Message not found" },
+          classifyChatError(null, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
     if (message.role !== "user") {
-      res.status(400).json({ error: "Only user messages can be edited" });
+      res.status(400).json(
+        withChatErrorDetail(
+          { error: "Only user messages can be edited" },
+          classifyChatError(null, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
 
@@ -300,13 +345,17 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
     let nextContent: string;
     let entries: ChatSecretEntry[] = [];
     if (dlpScanEnabled) {
-      const patterns = await resolveActiveScanPatterns();
-      const allocator = createSecretAllocator({
-        patterns,
-        reservedText: validated.content,
-      });
-      const masked = maskChatSecrets(validated.content, patterns, allocator, {
-        allowVault: vaultEligible,
+      // Phase 291 (DLP-01, D-03): pattern resolution and masking are the
+      // dlp.scanner stage so a residual throw is classified dlp_blocked.
+      const masked = await withDlpStage("dlp.scanner", async () => {
+        const patterns = await resolveActiveScanPatterns();
+        const allocator = createSecretAllocator({
+          patterns,
+          reservedText: validated.content,
+        });
+        return maskChatSecrets(validated.content, patterns, allocator, {
+          allowVault: vaultEligible,
+        });
       });
       nextContent = masked.maskedText;
       entries = vaultEligible ? masked.entries : [];
@@ -337,41 +386,81 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
       nextMetadata = remaining;
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const row = await tx.chatMessage.update({
-        where: { id: messageId },
-        data: {
-          content: nextContent,
-          ...(nextMetadata !== undefined
-            ? {
-                metadata:
-                  Object.keys(nextMetadata).length > 0
-                    ? JSON.stringify(nextMetadata)
-                    : null,
-              }
-            : {}),
-          updatedAt: new Date(),
-        },
-      });
-      await tx.chatSecret.deleteMany({ where: { messageId } });
-      if (entries.length > 0) {
-        await tx.chatSecret.createMany({
-          data: entries.map((entry) => ({
-            // WR-01: stamp the chat's owning org, matching every other vault
-            // write site (tenantDataPurger deletes chat_secret by org).
-            organizationId: chatOrganizationId,
-            workspaceId,
-            chatId,
-            messageId,
-            placeholder: entry.placeholder,
-            patternType: entry.patternType,
-            originalEncrypted: encryptionService.encrypt(entry.original),
-            occurrences: entry.occurrences,
-          })),
+    const persistEdit = () =>
+      prisma.$transaction(async (tx) => {
+        const row = await tx.chatMessage.update({
+          where: { id: messageId },
+          data: {
+            content: nextContent,
+            ...(nextMetadata !== undefined
+              ? {
+                  metadata:
+                    Object.keys(nextMetadata).length > 0
+                      ? JSON.stringify(nextMetadata)
+                      : null,
+                }
+              : {}),
+            updatedAt: new Date(),
+          },
         });
-      }
-      return row;
-    });
+        await tx.chatSecret.deleteMany({ where: { messageId } });
+        if (entries.length > 0) {
+          await tx.chatSecret.createMany({
+            data: entries.map((entry) => ({
+              // WR-01: stamp the chat's owning org, matching every other vault
+              // write site (tenantDataPurger deletes chat_secret by org).
+              organizationId: chatOrganizationId,
+              workspaceId,
+              chatId,
+              messageId,
+              placeholder: entry.placeholder,
+              patternType: entry.patternType,
+              originalEncrypted: encryptionService.encrypt(entry.original),
+              occurrences: entry.occurrences,
+            })),
+          });
+        }
+        return row;
+      });
+
+    let updated: Awaited<ReturnType<typeof persistEdit>>;
+    try {
+      updated = await withDlpStage("dlp.vault", persistEdit);
+    } catch (err: unknown) {
+      if (entries.length === 0) throw err;
+      // Phase 291 (DLP-01, D-05): a vault write failure must never persist an
+      // unrevealable [SECRET_N] placeholder without rows nor block the edit.
+      // Degrade to a [REDACTED] canonical, clear stale vault rows, drop the
+      // destination metadata and log metadata-only with stage dlp.vault.
+      logger.warn("[chat-crud] DLP vault write failed — falling back to [REDACTED]", {
+        requestId: req.requestId,
+        boundary: describeBoundaryError("dlp.vault", err),
+        stage: "dlp.vault",
+      });
+      const fallbackContent = redactChatSecretPlaceholders(
+        nextContent,
+        entries.map((entry) => entry.placeholder),
+      );
+      const fallbackMetadata = { ...existingMetadata };
+      delete fallbackMetadata[CHAT_SECRET_DESTINATION_METADATA_KEY];
+      updated = await withDlpStage("dlp.vault", () =>
+        prisma.$transaction(async (tx) => {
+          const row = await tx.chatMessage.update({
+            where: { id: messageId },
+            data: {
+              content: fallbackContent,
+              metadata:
+                Object.keys(fallbackMetadata).length > 0
+                  ? JSON.stringify(fallbackMetadata)
+                  : null,
+              updatedAt: new Date(),
+            },
+          });
+          await tx.chatSecret.deleteMany({ where: { messageId } });
+          return row;
+        }),
+      );
+    }
     // Phase 276 (SEARCH-01, D-02): the only content-changing update reindexes.
     await indexChatMessageVector(updated.id);
 
@@ -383,10 +472,33 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
     });
   } catch (err: unknown) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: "Invalid request body", details: err.flatten().fieldErrors });
+      res.status(400).json(
+        withChatErrorDetail(
+          { error: "Invalid request body", details: err.flatten().fieldErrors },
+          classifyChatError(err, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
-    sendInternalServerError(res, err);
+    const stage = stageOfError(err);
+    const classified = classifyChatError(
+      err,
+      getDlpStage(err) ? { code: "dlp_blocked" } : { code: "internal_error" },
+    );
+    logger.error("[chat-crud] Edit error", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+      stage,
+    });
+    sendError(
+      res,
+      500,
+      "internal_error",
+      "Internal server error",
+      undefined,
+      withChatErrorDetail({}, classified, gate) as Record<string, unknown>,
+    );
   }
 });
 
