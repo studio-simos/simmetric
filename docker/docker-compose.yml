@@ -116,6 +116,12 @@ services:
       - COLLECTOR_URL=http://collector:3210
       - COLLECTOR_PORT=3210
       - WIDGET_SERVICE_URL=http://widget:3211
+      # Literal internal URL to the optional searxng service (same convention as
+      # COLLECTOR_URL / WIDGET_SERVICE_URL above). Never a `${SEARXNG_URL:-}`
+      # passthrough: compose renders that as "" and overrides env_file /
+      # SystemConfig. The server does NOT depends_on searxng — SearXNG stays
+      # optional infrastructure, reached only over the compose network.
+      - SEARXNG_URL=http://searxng:8080
       # Closed by default, matching docker/Dockerfile and .env.example; an
       # explicit ALLOW_REGISTRATION overrides it.
       - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-false}
@@ -430,33 +436,47 @@ services:
     restart: unless-stopped
 
   # ─── searXNG (Self-hosted Metasearch — optional web-search backend) ──
-  # Added 2026-09-09 as pure optional infrastructure: NOTHING depends on it
-  # and it depends on nothing — wire it into server env only in a future task
-  # if web-search tooling needs it (redis/qdrant pattern).
+  # Optional web-search backend reached only over the internal compose
+  # network: the server carries the literal SEARXNG_URL=http://searxng:8080
+  # above. Compose startup order stays independent — the server does NOT
+  # depends_on searxng — so SearXNG remains optional infrastructure.
+  # Configuration is VERSIONED in this repo: docker/searxng/settings.yml and
+  # docker/searxng/limiter.toml are bind-mounted read-only under /etc/searxng
+  # (reproducible across redeploy/upgrade — no manual copy, no docker cp).
+  # JSON API (/search?format=json) is enabled in search.formats; ahmia/torch
+  # (onion) engines are inactive. server.secret_key holds a non-secret
+  # placeholder overridden by SEARXNG_SECRET when that variable is present
+  # (see the environment block below); no real secret is committed.
   # Pinned `YYYY.M.D-<sha>` release tag — never :latest (pinned-tag
-  # convention, minio/pgvector precedent).
-  # The image entrypoint auto-provisions /etc/searxng/settings.yml from the
-  # image template (random secret key) on first boot when the file is
-  # absent — no settings file ships with the repo.
-  # JSON API (/search?format=json) is 403 by default (template formats =
-  # html only); operators enable it by placing their own settings.yml (with
-  # `formats: [html, json]`) in the searxng-config volume — the entrypoint
-  # never overwrites an existing file.
+  # convention, minio/pgvector precedent). Re-verify the tag on Docker Hub
+  # when upgrading.
   # Healthcheck: unlike ollama/qdrant (no curl/wget in those images), the
   # searxng Alpine image SHIPS wget at /usr/sbin/wget, and /healthz returns
-  # 200 once granian is up — probe verified inside the 2026.9.8-3fdc6d753
-  # image.
+  # 200 once granian is up — probe verified inside the pinned image.
   # Data note: the image's data path is /var/cache/searxng (env
-  # __SEARXNG_DATA_PATH) — cache volume lives there, config volume at
-  # /etc/searxng (env __SEARXNG_CONFIG_PATH).
+  # __SEARXNG_DATA_PATH) — cache volume lives there.
+  # Exposure: expose "8080" ONLY — never publish a host port or a public
+  # domain/VirtualHost (internal-only instance).
   searxng:
-    image: searxng/searxng:2026.9.8-3fdc6d753
+    image: searxng/searxng:2026.12.29-66aa12c6f
     container_name: simmetric-chat-searxng
     expose:
       - "8080"
     volumes:
-      - searxng-config:/etc/searxng
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./searxng/limiter.toml:/etc/searxng/limiter.toml:ro
       - searxng-data:/var/cache/searxng
+    environment:
+      # SEARXNG_SECRET is SearXNG's native override of server.secret_key,
+      # applied on variable PRESENCE (not truthiness). Bare list item: when
+      # the variable is UNSET compose renders it absent/null so the non-secret
+      # placeholder in ./searxng/settings.yml stays in effect; ANY defined
+      # value — including an empty string from `SEARXNG_SECRET=` in the shell
+      # or .env — is passed through and overrides server.secret_key, so always
+      # define it non-empty (openssl rand -hex 32). Do NOT rewrite this as the
+      # `${SEARXNG_SECRET:-}` passthrough form: that renders an explicit empty
+      # string even when unset and would override the placeholder with ''.
+      - SEARXNG_SECRET
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/healthz"]
       interval: 30s
@@ -611,6 +631,10 @@ volumes:
   llmster-data:
   redis-data:
   minio-data:
+  # Legacy SearXNG config volume — no longer mounted for config (config now
+  # ships in docker/searxng/ as read-only bind mounts). Kept declared so a
+  # pre-existing operator volume is preserved untouched rather than silently
+  # deleted; note that `docker compose down -v` still removes it.
   searxng-config:
   searxng-data:
   # Phase 223: Milvus standalone internals — milvus + etcd + a DEDICATED

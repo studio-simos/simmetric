@@ -1,0 +1,23 @@
+# SearXNG bot-detection defaults, versioned alongside settings.yml and
+# bind-mounted READ-ONLY at /etc/searxng/limiter.toml.
+# INACTIVE while server.limiter is false in settings.yml (the limiter needs a
+# Valkey database, which this stack does not run). Kept explicit so switching
+# server.limiter to true has a documented baseline instead of the image's
+# implicit defaults.
+
+[botdetection]
+ipv4_prefix = 32
+ipv6_prefix = 48
+trusted_proxies = [
+  '127.0.0.0/8',
+  '::1',
+]
+
+[botdetection.ip_limit]
+filter_link_local = false
+link_token = false
+
+[botdetection.ip_lists]
+block_ip = []
+pass_ip = []
+pass_searxng_org = true
