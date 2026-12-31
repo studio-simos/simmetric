@@ -9,7 +9,7 @@ import { AlertCircle, Check, Copy, Paperclip, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ChatMessage } from "@/lib/chat-types";
+import { isChatErrorCode, type ChatMessage } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
 import { ChatCitations } from "./chat-citations";
 import { ChatCostBadge } from "./chat-cost-badge";
@@ -178,6 +178,12 @@ export function ChatMessageItem({
 
   const streaming = message.status === "streaming";
   const time = formatTime(message.createdAt, i18n.resolvedLanguage ?? i18n.language);
+  // Phase 290 (D-04/D-06): only a closed-enum code may drive a translation
+  // key; the raw server detail is never rendered.
+  const errorCopy =
+    message.errorDetail?.code && isChatErrorCode(message.errorDetail.code)
+      ? t(`chat.errorCode.${message.errorDetail.code}`, { defaultValue: t("chat.error") })
+      : t("chat.error");
 
   return (
     <div
@@ -223,7 +229,7 @@ export function ChatMessageItem({
         {message.status === "error" ? (
           <div className="flex items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span className="flex-1">{t("chat.error")}</span>
+            <span className="min-w-0 flex-1 break-words">{errorCopy}</span>
             {onRetry ? (
               <button
                 type="button"
