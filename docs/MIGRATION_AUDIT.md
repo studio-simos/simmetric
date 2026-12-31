@@ -1,6 +1,6 @@
 ## Migration Audit Report
 
-**Total:** 72 migrations · **Additive:** 72 · **Destructive:** 0
+**Total:** 73 migrations · **Additive:** 73 · **Destructive:** 0
 
 | Migration | Date | Type | Operations |
 |-----------|------|------|------------|
@@ -76,3 +76,4 @@
 | 20261223120000_totp_core | 2026-12-23 | additive | none |
 | 20261224120000_chat_secrets | 2026-12-24 | additive | none |
 | 20261228120000_ldap_group_sync | 2026-12-28 | additive | none |
+| 20261231120000_mcp_connection_last_error | 2026-12-31 | additive | none |

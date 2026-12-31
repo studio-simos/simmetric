@@ -13,6 +13,15 @@ jest.mock("../utils/prisma", () => {
   return { __esModule: true, default: createMockPrisma().prisma };
 });
 
+jest.mock("../utils/logger", () => ({
+  logger: {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  },
+}));
+
 jest.mock("@modelcontextprotocol/client", () => ({
   Client: jest.fn().mockImplementation(() => ({
     connect: jest.fn(),
@@ -92,6 +101,7 @@ import { registerSkill, unregisterSkillsForConnection, getAllBuiltinSkills } fro
 import { decryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
 import { resolveProvider, hasClientConfigured, resolveClientCredentials } from "../services/oauthProviderRegistry";
 import { encrypt } from "../services/encryptionService";
+import { logger } from "../utils/logger";
 
 const mockedDecryptTokenBlob = decryptTokenBlob as jest.Mock;
 const mockedRefreshAccessToken = refreshAccessToken as jest.Mock;
@@ -1578,5 +1588,147 @@ describe("initializeMCPConnections — unauthorized OAuth skip (D-11/D-13)", () 
       (call: unknown[]) => (call[0] as { where: { id: string } }).where.id
     );
     expect(findUniqueIds.sort()).toEqual(["init-270-oauth-ok", "init-270-static-ok"]);
+  });
+});
+
+// ─── Phase 290 (DIAG-02, D-07/D-08/D-09): persisted last error + log redaction ───
+
+describe("Phase 290 — connect failure persists sanitized lastError (D-08)", () => {
+  const CONN_ID = "conn-290-fail-1";
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  afterEach(() => {
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  it("persists lastError/lastErrorCode/lastErrorAt and sets connectionErrors to the sanitized phrase", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: CONN_ID,
+      name: "Failing MCP",
+      url: "https://user:pw@mcp-server.example.com/mcp?token=SECRET_QUERY_290",
+      transportType: "sse",
+      enabled: true,
+      headers: "{}",
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error(
+          "Error POSTing to endpoint (HTTP 401): <html>SECRET_BODY_290</html> Authorization: Bearer SECRET_BEARER_290",
+        );
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await connectMCPServer(CONN_ID);
+
+    expect(result.tools).toEqual([]);
+    expect(result.code).toBe("http_401");
+    expect(result.hintKey).toBe("settings.mcp.errorHint.http_401");
+    expect(result.lastError).toBe("HTTP 401 — authentication required");
+
+    const updateMany = prisma.mCPConnection.updateMany as jest.Mock;
+    const persisted = updateMany.mock.calls.find(
+      (call: unknown[]) =>
+        (call[0] as { data?: { lastErrorCode?: unknown } }).data?.lastErrorCode === "http_401",
+    );
+    expect(persisted).toBeTruthy();
+    expect(persisted![0]).toMatchObject({
+      where: { id: CONN_ID },
+      data: {
+        lastError: "HTTP 401 — authentication required",
+        lastErrorCode: "http_401",
+        lastErrorAt: expect.any(Date),
+      },
+    });
+
+    // connectionErrors holds the sanitized phrase (observed through the status map).
+    __setActiveConnectionForTest(CONN_ID, {
+      tools: [],
+      connected: false,
+      scope: { workspaceId: "ws-290", projectId: null },
+    });
+    const status = getConnectionStatuses().get(CONN_ID);
+    expect(status?.lastError).toBe("HTTP 401 — authentication required");
+    expect(status?.lastError).not.toContain("SECRET_");
+
+    // Logger spy: no Authorization/Bearer/token/query/body sentinel anywhere.
+    const serialized = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serialized).not.toContain("SECRET_");
+    expect(serialized).not.toContain("Authorization");
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("token=");
+    expect(serialized).not.toContain("?token");
+  });
+});
+
+describe("Phase 290 — successful connect clears lastError fields (D-08)", () => {
+  const CONN_ID = "conn-290-ok-1";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  afterEach(() => {
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  it("updates lastSyncAt and nulls lastError/lastErrorCode/lastErrorAt, clearing connectionErrors", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: CONN_ID,
+      name: "Healthy MCP",
+      url: "http://mcp-server.example.com/sse",
+      transportType: "sse",
+      enabled: true,
+      headers: "{}",
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({});
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => Promise.resolve()),
+      listTools: jest.fn(() => Promise.resolve({ tools: [{ name: "tool1", description: "d" }] })),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await connectMCPServer(CONN_ID);
+
+    expect(result.tools).toHaveLength(1);
+    const updateCall = (prisma.mCPConnection.update as jest.Mock).mock.calls.find(
+      (call: unknown[]) => (call[0] as { where: { id: string } }).where.id === CONN_ID,
+    );
+    expect(updateCall).toBeTruthy();
+    expect(updateCall![0]).toMatchObject({
+      where: { id: CONN_ID },
+      data: {
+        lastSyncAt: expect.any(Date),
+        lastError: null,
+        lastErrorCode: null,
+        lastErrorAt: null,
+      },
+    });
+    expect(getConnectionStatuses().get(CONN_ID)?.lastError).toBeNull();
   });
 });

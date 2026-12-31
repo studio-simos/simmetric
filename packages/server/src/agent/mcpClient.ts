@@ -53,6 +53,8 @@ import {
 } from "../services/oauthProviderRegistry";
 import { isOAuthAuthorizedRow } from "../services/mcpOauthStatus";
 import { encryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
+import { logMcpEvent, recordMcpConnectionFailure } from "../services/mcpLastErrorService";
+import { sanitizeUrlForLog, type McpErrorCode } from "../services/mcpErrorClassifier";
 // Type-only: the probe path's pinned fetch (quick 261117-smc). The live
 // connection path never receives one — no runtime dependency is created.
 import type { McpProbeFetch } from "../services/mcpProbe";
@@ -687,7 +689,12 @@ async function refreshConnectionTokenLocked(
  * a redundant connect when an existing healthy connection is already cached —
  * 2x call = 1 connect under the mutex (T-63-leak mitigation).
  */
-export async function connectMCPServer(connectionId: string): Promise<{ tools: DiscoveredTool[] }> {
+export async function connectMCPServer(connectionId: string): Promise<{
+  tools: DiscoveredTool[];
+  code?: McpErrorCode;
+  hintKey?: string;
+  lastError?: string;
+}> {
   // MCP-03 ensureConnected: if a healthy connection is already cached, return its
   // tools without re-connecting. Read the cached state OUTSIDE the lock — the
   // lock below still serializes any caller that actually needs to connect.
@@ -697,6 +704,7 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
   }
 
   return withConnectionLock(connectionId, async () => {
+    const startedAt = Date.now();
     // Re-check inside the lock: a concurrent caller may have just connected.
     const recached = activeConnections.get(connectionId);
     if (recached && recached.connected && !recached.lastError) {
@@ -708,7 +716,7 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
     });
 
     if (!connection || !connection.enabled) {
-      logger.warn(`[mcp-client] Connection ${connectionId} not found or disabled`);
+      logMcpEvent("mcp.connect", { connectionId, phase: "connect", code: "unknown", category: "unknown" }, "warn");
       return { tools: [] };
     }
 
@@ -720,7 +728,21 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
     const hdr = resolveConnectionHeaders(connection);
     if (!hdr.ok) {
       // Error already surfaced to connectionErrors + activeConnections.delete; not swallowed.
-      return { tools: [] };
+      // Phase 290 (D-08): persist the classified/sanitized last error and
+      // replace the in-memory raw error with the fixed safe phrase.
+      const { classification, lastError } = await recordMcpConnectionFailure(
+        connectionId,
+        hdr.error,
+        {
+          url: connection.url,
+          name: connection.name,
+          transport: connection.transportType,
+          phase: "connect",
+          durationMs: Date.now() - startedAt,
+        },
+      );
+      connectionErrors.set(connectionId, lastError);
+      return { tools: [], code: classification.code, hintKey: classification.hintKey, lastError };
     }
     const parsedHeaders = hdr.headers;
 
@@ -862,20 +884,44 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
         source: connection.source ?? null,
       });
 
-      // Update last sync time
+      // Update last sync time + clear the persisted last failure (D-08).
       await prisma.mCPConnection.update({
         where: { id: connectionId },
-        data: { lastSyncAt: new Date() },
+        data: {
+          lastSyncAt: new Date(),
+          lastError: null,
+          lastErrorCode: null,
+          lastErrorAt: null,
+        },
       });
 
-      logger.info(`[mcp-client] Connected to ${connection.name} via ${effectiveTransport}, discovered ${tools.length} tools`);
+      logMcpEvent("mcp.connect", {
+        connectionId,
+        name: connection.name,
+        transport: effectiveTransport,
+        phase: "connect",
+        hostPath: sanitizeUrlForLog(connection.url),
+        toolCount: tools.length,
+        durationMs: Date.now() - startedAt,
+      });
       return { tools };
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      logger.error(`[mcp-client] Failed to connect to ${connection.name}: ${errMsg}`);
+      // Phase 290 (D-07/D-08/D-09): classify + sanitize; never log or persist
+      // err.message (the SDK embeds the upstream response body in it).
+      const { classification, lastError } = await recordMcpConnectionFailure(
+        connectionId,
+        err,
+        {
+          url: connection.url,
+          name: connection.name,
+          transport: connection.transportType,
+          phase: "connect",
+          durationMs: Date.now() - startedAt,
+        },
+      );
       activeConnections.delete(connectionId);
-      connectionErrors.set(connectionId, errMsg);
-      return { tools: [] };
+      connectionErrors.set(connectionId, lastError);
+      return { tools: [], code: classification.code, hintKey: classification.hintKey, lastError };
     }
   });
 }
