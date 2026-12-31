@@ -1222,6 +1222,228 @@ describe("McpConnectionsPage", () => {
     resolveReconnect(ok({ success: true, toolCount: 3 }));
     await waitFor(() => expect(button).toBeEnabled());
   });
+
+  it("con codice ma senza messaggio mostra solo l'hint", async () => {
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: null,
+        lastErrorCode: "dns",
+        lastErrorAt: null,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getAllByText(
+        "Non è stato possibile risolvere il nome host. Controlla l'indirizzo del server.",
+      ),
+    ).toHaveLength(1);
+    expect(within(row).queryByText(/Ultimo errore/)).toBeNull();
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("senza codice mostra solo la riga tecnica distruttiva e nessun timestamp", async () => {
+    setup();
+    const row = await card("Wiki");
+    const technical = within(row).getByText("Ultimo errore: Connection refused");
+    expect(technical.className).toContain("text-destructive");
+    expect(technical.className).toContain("break-words");
+    expect(technical.className).not.toContain("text-muted-foreground");
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("con lastErrorAt invalido omette l'elemento time", async () => {
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "timeout",
+        lastErrorAt: "not-a-date",
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getByText(
+        "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(row).getByText(/Ultimo errore: Connection refused/)).toBeInTheDocument();
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("con lastErrorCode sconosciuto normalizzato a null mostra solo la riga tecnica", async () => {
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "made_up_code",
+        lastErrorAt: null,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    const technical = within(row).getByText("Ultimo errore: Connection refused");
+    expect(technical.className).toContain("text-destructive");
+    expect(within(row).queryByText(/made_up_code/)).toBeNull();
+    expect(within(row).queryByText(/errorHint/)).toBeNull();
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("rende un solo blocco diagnostica per riga con hint e riga tecnica", async () => {
+    const at = "2026-12-15T12:00:00.000Z";
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "connect_refused",
+        lastErrorAt: at,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getAllByText(
+        "Connessione rifiutata. Verifica che il server sia attivo e che la porta sia raggiungibile.",
+      ),
+    ).toHaveLength(1);
+    expect(within(row).getAllByText(/Ultimo errore: Connection refused/)).toHaveLength(1);
+    expect(row.querySelectorAll("time")).toHaveLength(1);
+  });
+
+  it("cliccare Reconnect chiama l'endpoint, mostra reconnected e rilegge gli status", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c1/reconnect" && init.method === "POST") {
+        return Promise.resolve(ok({ success: true, toolCount: 2 }));
+      }
+      return undefined;
+    });
+    const row = await card("Documenti");
+    fireEvent.click(within(row).getByRole("button", { name: "Riconnetti Documenti" }));
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Connessione ristabilita."));
+    await waitFor(() => {
+      const statusCalls = fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === "/api/mcp-connections/statuses",
+      );
+      expect(statusCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("un Reconnect fallito con code mostra l'hint localizzato, mai il messaggio grezzo", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c1/reconnect" && init.method === "POST") {
+        return Promise.resolve(
+          ok({ success: false, code: "connect_refused", error: "RAW-RECONNECT-ERROR" }),
+        );
+      }
+      return undefined;
+    });
+    const row = await card("Documenti");
+    fireEvent.click(within(row).getByRole("button", { name: "Riconnetti Documenti" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Connessione rifiutata. Verifica che il server sia attivo e che la porta sia raggiungibile.",
+      ),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-RECONNECT-ERROR");
+  });
+
+  it("un Reconnect fallito senza code usa reconnectFailed", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c1/reconnect" && init.method === "POST") {
+        return Promise.resolve(ok({ success: false, error: "RAW-RECONNECT-ERROR" }));
+      }
+      return undefined;
+    });
+    const row = await card("Documenti");
+    fireEvent.click(within(row).getByRole("button", { name: "Riconnetti Documenti" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Impossibile riconnettere la connessione."),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-RECONNECT-ERROR");
+  });
+
+  it("un Reconnect con errore HTTP e code chiuso mostra l'hint, altrimenti reconnectFailed", async () => {
+    connections = [
+      { ...defaultConnections()[0]!, id: "c-http-code", name: "Http Code" },
+      { ...defaultConnections()[0]!, id: "c-http-409", name: "Http 409" },
+    ];
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c-http-code/reconnect" && init.method === "POST") {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          statusText: "Error",
+          json: async () => ({ error: { code: "timeout", message: "RAW-HTTP-ERROR" } }),
+        } as Response);
+      }
+      if (url === "/api/mcp-connections/c-http-409/reconnect" && init.method === "POST") {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          statusText: "Conflict",
+          json: async () => ({ error: "Connection is disabled" }),
+        } as Response);
+      }
+      return undefined;
+    });
+
+    fireEvent.click(
+      within(await card("Http Code")).getByRole("button", { name: "Riconnetti Http Code" }),
+    );
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+      ),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-HTTP-ERROR");
+
+    fireEvent.click(
+      within(await card("Http 409")).getByRole("button", { name: "Riconnetti Http 409" }),
+    );
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Impossibile riconnettere la connessione."),
+    );
+  });
+
+  it("mantiene le classi di wrapping e il nome accessibile univoco per riga", async () => {
+    connections = [
+      { ...defaultConnections()[0]!, id: "c-alfa", name: "Alfa" },
+      {
+        ...defaultConnections()[0]!,
+        id: "c-beta",
+        name: "Beta",
+        lastError: "A very long sanitized connection error message that must wrap",
+        lastErrorCode: "timeout",
+        lastErrorAt: "2026-12-15T12:00:00.000Z",
+      },
+    ];
+    setup();
+
+    const alfa = await card("Alfa");
+    const beta = await card("Beta");
+    const alfaButton = within(alfa).getByRole("button", { name: "Riconnetti Alfa" });
+    const betaButton = within(beta).getByRole("button", { name: "Riconnetti Beta" });
+    expect(alfaButton).not.toBe(betaButton);
+    expect(alfaButton.parentElement?.className).toContain("flex-wrap");
+    expect(betaButton.parentElement?.className).toContain("flex-wrap");
+    expect(beta.querySelector("p.mt-1.break-all")?.className).toContain("break-all");
+
+    const hint = within(beta).getByText(
+      "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+    );
+    expect(hint.className).toContain("break-words");
+    const technical = within(beta).getByText(/Ultimo errore:/);
+    expect(technical.className).toContain("break-words");
+  });
 });
 
 it("filtra sul workspace attivo e nomina le destinazioni eliminate quando mostra tutti", async () => {
