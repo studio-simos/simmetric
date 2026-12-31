@@ -1638,7 +1638,6 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // so a scanner failure degrades to [REDACTED] instead of failing the turn.
     let contentScanner: StreamingSecretScanner | null = null;
     let thinkingScanner: StreamingSecretScanner | null = null;
-    let dlpScannerFailed = false;
     if (dlpScanEnabled) {
       const onScannerError = (phase: "create" | "push" | "flush", err: unknown): void => {
         logger.warn("[agent/stream] DLP scanner degraded — emitting [REDACTED]", {
@@ -1668,7 +1667,6 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       } catch (err: unknown) {
         // Scanner setup failed: the onToken/onThinking no-scanner arms emit
         // [REDACTED] (never raw) while DLP is on, and the turn keeps going.
-        dlpScannerFailed = true;
         contentScanner = null;
         thinkingScanner = null;
         onScannerError("create", err);
@@ -1860,7 +1858,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           return;
         }
         // DLP on but no live thinking scanner (setup failure): never emit raw.
-        if (dlpScannerFailed && include_thinking === true && !clientDisconnected) {
+        if (include_thinking === true && !clientDisconnected) {
           sendSSE("thinking", { content: "[REDACTED]" });
         }
         return;

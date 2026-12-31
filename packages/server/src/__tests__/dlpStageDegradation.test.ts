@@ -837,16 +837,23 @@ describe("chat DLP safe degradation — vault, scanner and RAG failures (291-03)
 
   it("scanner setup failure emits [REDACTED] tokens instead of raw with a stage dlp.scanner warn", async () => {
     mockResolveActiveScanPatterns.mockRejectedValue(new Error("pattern load failed"));
-    mockStream({ tokens: [SECRET_VALUE], response: SECRET_VALUE });
+    mockStream({ tokens: [SECRET_VALUE], thinking: [SECRET_VALUE], response: SECRET_VALUE });
 
     const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
       message: "hello",
+      include_thinking: true,
     });
 
     expect(sseEvents(raw).some((frame) => frame.event === "error")).toBe(false);
     expect(sseEvents(raw).some((frame) => frame.event === "done")).toBe(true);
     expect(raw).not.toContain(SECRET_VALUE);
     expect(tokenTextOf(raw)).toBe("[REDACTED]");
+    // IN-03: the no-scanner thinking arm relies on the null scanner alone.
+    const thinkingText = sseEvents(raw)
+      .filter((frame) => frame.event === "thinking")
+      .map((frame) => String((frame.data as { content?: unknown })?.content ?? frame.data))
+      .join("");
+    expect(thinkingText).toBe("[REDACTED]");
     expect(scannerWarns().length).toBeGreaterThan(0);
     assertStageHygiene(SECRET_VALUE);
   });
