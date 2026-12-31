@@ -68,7 +68,7 @@ export function PwaUpdateBanner() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pt-3">
+    <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-3">
       <div
         role="status"
         aria-live="polite"

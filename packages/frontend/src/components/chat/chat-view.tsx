@@ -24,12 +24,12 @@ import { ProviderStatusBanner } from "@/components/chat/provider-status-banner";
 import { OfflineNotice } from "@/components/pwa/offline-notice";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Composer } from "@/components/chat/composer";
 import { ImageRequestCard } from "@/components/chat/image-request-card";
 import { useChatImageGroups } from "@/components/chat/image-request-cards";
 import { ModelSelector } from "@/components/chat/model-selector";
 import { PlanBanner } from "@/components/chat/plan-banner";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutoLoadOnVisible } from "@/hooks/use-auto-load-on-visible";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
@@ -130,15 +130,19 @@ function Header({
   consoleSlot: ReactNode;
 }) {
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-      <SidebarTrigger className="h-9 w-9 text-muted-foreground hover:text-foreground" />
+    <PageHeader
+      sticky={false}
+      triggerClassName="h-9 w-9 text-muted-foreground hover:text-foreground"
+      actions={
+        <>
+          {consoleSlot}
+          <CompareButton />
+          <PageActions className="ml-0" />
+        </>
+      }
+    >
       <PageBreadcrumbs items={items} />
-      <div className="ml-auto flex items-center gap-1">
-        {consoleSlot}
-        <CompareButton />
-        <PageActions className="ml-0" />
-      </div>
-    </header>
+    </PageHeader>
   );
 }
 
@@ -856,7 +860,7 @@ export function ChatView({
       : [{ label: t("chat.overview.title"), to: "/chats" }, { label: chat?.name ?? appName }];
 
   return (
-    <div className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       <Header
         items={breadcrumbItems}
         consoleSlot={
@@ -876,7 +880,7 @@ export function ChatView({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="relative flex flex-1 flex-col overflow-y-auto"
+        className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
         {loading ? (
           <LoadingState />
@@ -969,7 +973,7 @@ export function ChatView({
         )}
       </div>
       {!loading && !notFound && !loadError ? (
-        <div className="shrink-0">
+        <div className="shrink-0 pb-[env(safe-area-inset-bottom)]">
           <ProviderStatusBanner show={noProvider} />
           <NoWorkspaceBanner show={workspacesQuery.isSuccess && workspaceId === null} />
           <OfflineNotice />

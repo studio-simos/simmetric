@@ -51,7 +51,7 @@ function AuthSkeleton({ label }: { label: string }) {
  */
 export function AuthGate() {
   return (
-    <SidebarProvider>
+    <SidebarProvider className="min-h-0 flex-1">
       <AuthGateContent />
     </SidebarProvider>
   );

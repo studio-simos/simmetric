@@ -241,7 +241,7 @@ function RootComponent() {
             visible on every route; it renders only for a waiting worker.
             It participates in layout BEFORE the full-height chrome — a
             sibling after AuthGate would land below the 100dvh fold. */}
-        <div className="flex min-h-dvh flex-col">
+        <div className="flex h-dvh flex-col overflow-hidden">
           <PwaUpdateBanner />
           <AuthGate />
         </div>

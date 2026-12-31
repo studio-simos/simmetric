@@ -8,9 +8,9 @@ import { createFileRoute, Outlet, useParams } from "@tanstack/react-router";
 import { ChevronRight, Menu, SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { requestT } from "@/lib/request-i18n";
@@ -57,18 +57,16 @@ export function SettingsLayout() {
       : undefined;
 
   return (
-    <div className="flex h-dvh flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <SettingsDocumentTitle slug={params.section} />
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+      <PageHeader sticky={false} actions={<PageActions />}>
         <PageBreadcrumbs
           items={[
             { label: t("settings.title"), to: "/settings" },
             ...(currentLabel ? [{ label: currentLabel }] : []),
           ]}
         />
-        <PageActions />
-      </header>
+      </PageHeader>
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* Mobile: slide-out menu from the left */}
         <div className="shrink-0 border-b px-3 pb-3 md:hidden">
