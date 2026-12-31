@@ -58,7 +58,14 @@ import { getAndClearDlpMatches, getDlpBypassRoles, countByType, type DlpMatchCou
 // Phase 221 (D-06): the per-run privacy summary consumed ONCE at stream end —
 // each provider-call row (client-wrapper/dispatch) already fed the Map.
 import { getAndClearPrivacyRunSummary, mergePrivacyIntoLatestUserMessage } from "../services/privacyLedgerService";
-import { getSetting } from "../services/systemConfigService";
+import { getSetting, isShowServerErrorsEnabled } from "../services/systemConfigService";
+import {
+  classifyChatError,
+  withChatErrorDetail,
+  type ClassifiedChatError,
+  type ChatErrorDetailGate,
+} from "../services/chatErrorClassifier";
+import { describeBoundaryError } from "../utils/boundaryError";
 import { runInlet, runOutlet } from "../filters/filterChain";
 // Phase 276 (SEARCH-01, D-02): single write-side helper for ChatMessage.searchVectorMulti.
 import { indexChatMessageVector } from "../services/chatSearchService";
@@ -94,7 +101,7 @@ import {
   requestActiveRunAbort,
   unregisterActiveRun,
 } from "../services/activeRunRegistry";
-import { sendError, sendInternalServerError } from "../utils/httpError";
+import { sendError } from "../utils/httpError";
 
 // Phase 154 (CSW-02): chat route file map — each sub-file owns one domain.
 // chat.ts ← chatCrud.ts — rename/move/edit-message/link-archive mutations on chats.
@@ -107,6 +114,47 @@ import { sendError, sendInternalServerError } from "../utils/httpError";
 
 // Token usage threshold for push notifications
 const TOKEN_THRESHOLD = 100000;
+
+/**
+ * Phase 290 (DIAG-01, D-02/D-03): read SHOW_SERVER_ERRORS once per request.
+ * Widget requests never read the setting and never enable additive detail; a
+ * failing config read fails closed to the default-off legacy payload.
+ */
+async function resolveShowServerErrors(isWidgetSource: boolean): Promise<boolean> {
+  if (isWidgetSource) return false;
+  try {
+    return await isShowServerErrorsEnabled();
+  } catch {
+    return false;
+  }
+}
+
+function chatErrorGate(enabled: boolean, isWidgetSource: boolean): ChatErrorDetailGate {
+  return { enabled, isWidgetSource };
+}
+
+/** Top-level additive fields for canonical `sendError` chat envelopes. */
+function chatCanonicalErrorExtra(
+  classification: ClassifiedChatError,
+  gate: ChatErrorDetailGate,
+): Record<string, unknown> {
+  return withChatErrorDetail({}, classification, gate);
+}
+
+function chatInternalErrorResponse(
+  res: Response,
+  classification: ClassifiedChatError,
+  gate: ChatErrorDetailGate,
+): void {
+  sendError(
+    res,
+    500,
+    "internal_error",
+    "Internal server error",
+    undefined,
+    chatCanonicalErrorExtra(classification, gate),
+  );
+}
 
 const router = Router();
 router.use(authMiddleware);
@@ -380,10 +428,19 @@ async function resolveSkillCallForAgent(
 // POST /api/workspaces/:workspaceId/chat — send a message and get agent response
 router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
+  const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+  const showServerErrors = await resolveShowServerErrors(isWidgetSource);
+  const gate = chatErrorGate(showServerErrors, isWidgetSource);
 
   const parsed = chatRequestSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    res.status(400).json(
+      withChatErrorDetail(
+        { error: "Invalid request body", details: parsed.error.flatten().fieldErrors },
+        classifyChatError(parsed.error, { code: "invalid_request" }),
+        gate,
+      ),
+    );
     return;
   }
   const { message, chatId, ragContext, providerId, model, attachedDocumentId, attachedDocumentIds } = parsed.data;
@@ -403,7 +460,13 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       organizationId: req.organizationId,
     });
     if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
-      res.status(404).json({ error: "Workspace not found" });
+      res.status(404).json(
+        withChatErrorDetail(
+          { error: "Workspace not found" },
+          classifyChatError(null, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
 
@@ -415,7 +478,14 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     if (chatId) {
       const existingChat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
       if (!existingChat || !(await canAccessChat(ctx, existingChat, workspaceId))) {
-        sendError(res, 404, "chat_not_found", "Chat not found");
+        sendError(
+          res,
+          404,
+          "chat_not_found",
+          "Chat not found",
+          undefined,
+          chatCanonicalErrorExtra(classifyChatError(null, { code: "invalid_request" }), gate),
+        );
         return;
       }
       chat = existingChat;
@@ -472,7 +542,6 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // (never the raw message). Vault eligibility requires DLP scanning on,
     // a non-widget JWT turn, the explicit chat owner and a local non-:cloud
     // destination resolved through the turn chain.
-    const isWidgetSource = Boolean(req.headers["x-widget-id"]);
     const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
     const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
     const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
@@ -603,7 +672,13 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       const resolved = await resolveSkillCallForAgent(skillCall, workspaceId, req.userId!, dlpScanEnabled);
       if (resolved.error) {
         // D-09 explicit-invocation arm: chat-level error notice, never a 500.
-        res.status(400).json({ error: resolved.error });
+        res.status(400).json(
+          withChatErrorDetail(
+            { error: resolved.error },
+            classifyChatError(resolved.error, { code: "skill_not_found" }),
+            gate,
+          ),
+        );
         return;
       }
       skillCallForAgent = resolved.skillCall;
@@ -804,8 +879,12 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       res.status(err.status).json(err.payload);
       return;
     }
-    logger.error("[agent] Error:", { error: (err instanceof Error ? err.message : String(err)) });
-    sendInternalServerError(res, err);
+    const classified = classifyChatError(err);
+    logger.error("[agent] Error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+    });
+    chatInternalErrorResponse(res, classified, gate);
   }
 });
 
@@ -825,7 +904,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
  *       - `plan` — Structured plan from the planning phase (plan mode only, emitted before `token`). Data: `{ "goal": "...", "steps": [{ "step": 1, "action": "...", "tool": "..." | null }] }`.
  *       - `citations` — RAG source citations. Data: `{ "sources": [...] }`.
  *       - `done` — Stream complete. Data: `{ chatId, messageId, iterations, tokenUsage }`.
- *       - `error` — Agent execution error. Data: `{ "error": "..." }`.
+ *       - `error` — Agent execution error. Data: `{ "error": "..." }`. When SHOW_SERVER_ERRORS is on and the request is not from the widget, additive top-level `code` (closed 11-code chat taxonomy) and `detail` (fixed sanitized phrase) are included.
  *     security: [{ bearerAuth: [] }, { apiKeyAuth: [] }]
  *     parameters:
  *       - { name: workspaceId, in: path, required: true, schema: { type: string } }
@@ -857,6 +936,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
 // handler with the widget-service account as the acting user.
 router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
+  const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+  const showServerErrors = await resolveShowServerErrors(isWidgetSource);
+  const gate = chatErrorGate(showServerErrors, isWidgetSource);
   try {
     // Phase 274 (D-07): privacy-aware workspace write gate — JWT entry point
     // ONLY (never inside the shared handleChatStream core, which the
@@ -867,7 +949,13 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (r
       organizationId: req.organizationId,
     });
     if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
-      res.status(404).json({ error: "Workspace not found" });
+      res.status(404).json(
+        withChatErrorDetail(
+          { error: "Workspace not found" },
+          classifyChatError(null, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
     // 260815-k5s: thread the body's archiveId (selected before the first
@@ -887,9 +975,15 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (r
       undefined,
       undefined,
       ctx,
+      gate,
     );
   } catch (err: unknown) {
-    sendInternalServerError(res, err);
+    const classified = classifyChatError(err);
+    logger.error("[agent/stream] Route error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+    });
+    chatInternalErrorResponse(res, classified, gate);
   }
 });
 
@@ -906,10 +1000,24 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (r
  *   WidgetWorkspace rows (IDOR-safe — never client-supplied)
  */
 export async function handleChatStream(req: Request, res: Response, workspaceId: string, archiveId?: string | null, locale?: string, widgetModel?: { providerId?: string | null; model?: string | null; systemPrompt?: string | null; systemPromptIsCustom?: boolean }, chatName?: string, // Quick 261020-gf5: the per-widget cost-attribution override (the widget row's costAttributionUserId — threaded from the internal route, never client-influenced; the JWT route never sends it).
- widgetCostAttributionUserId?: string | null, accessCtx?: AccessContext): Promise<void> {
+ widgetCostAttributionUserId?: string | null, accessCtx?: AccessContext, errorGate?: ChatErrorDetailGate): Promise<void> {
+  // Phase 290 (DIAG-01, D-02/D-03): compute the widget/setting gate once per
+  // request before the body parse so every pre-SSE HTTP arm and SSE error arm
+  // shares it. The JWT wrapper passes its already-read gate so the setting is
+  // read exactly once per request.
+  const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+  const gate: ChatErrorDetailGate =
+    errorGate ?? chatErrorGate(await resolveShowServerErrors(isWidgetSource), isWidgetSource);
+
   const parsed = chatRequestSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    res.status(400).json(
+      withChatErrorDetail(
+        { error: "Invalid request body", details: parsed.error.flatten().fieldErrors },
+        classifyChatError(parsed.error, { code: "invalid_request" }),
+        gate,
+      ),
+    );
     return;
   }
   const { message, chatId, ragContext, disableRagSearch, providerId, model, attachedDocumentId, attachedDocumentIds, isRegeneration, include_thinking } = parsed.data;
@@ -964,7 +1072,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         Boolean(widgetSessionIdHeader) &&
         (chat as { widgetSessionId?: string | null } | null)?.widgetSessionId !== widgetSessionIdHeader;
       if (!chat || !(await canAccessChat(ctx, chat, workspaceId)) || sessionMismatch) {
-        sendError(res, 404, "chat_not_found", "Chat not found");
+        sendError(
+          res,
+          404,
+          "chat_not_found",
+          "Chat not found",
+          undefined,
+          chatCanonicalErrorExtra(classifyChatError(null, { code: "invalid_request" }), gate),
+        );
         return;
       }
     }
@@ -986,12 +1101,24 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         orderBy: { updatedAt: "desc" },
       });
       if (chat && !(await canAccessChat(ctx, chat, workspaceId))) {
-        sendError(res, 404, "chat_not_found", "Chat not found");
+        sendError(
+          res,
+          404,
+          "chat_not_found",
+          "Chat not found",
+          undefined,
+          chatCanonicalErrorExtra(classifyChatError(null, { code: "invalid_request" }), gate),
+        );
         return;
       }
     }
   } catch (err: unknown) {
-    sendInternalServerError(res, err);
+    const classified = classifyChatError(err);
+    logger.error("[agent/stream] Chat lookup error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+    });
+    chatInternalErrorResponse(res, classified, gate);
     return;
   }
 
@@ -1168,7 +1295,6 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // the path, not a widget header). Tags dlp.rag_context_match and the
     // end-of-run dlp.output_match metadata + inlet FilterContext so the
     // audit row's `source` key distinguishes chat from widget events.
-    const isWidgetSource = Boolean(req.headers["x-widget-id"]);
     const dlpSource: "chat" | "widget" = isWidgetSource ? "widget" : "chat";
 
     // 260829-n95: role NAMES (from req.user — the widget route's
@@ -1316,7 +1442,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         // D-09 explicit-invocation arm: SSE error event carrying the slug,
         // stream closed gracefully the same way existing error terminations
         // do — never a 500, never silent.
-        sendSSE("error", { error: resolved.error });
+        sendSSE(
+          "error",
+          withChatErrorDetail(
+            { error: resolved.error },
+            classifyChatError(resolved.error, { code: "skill_not_found" }),
+            gate,
+          ),
+        );
         if (!clientDisconnected) {
           try {
             res.end();
@@ -1463,7 +1596,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         assistantMessage = created;
         assistantPersisted = true;
       } catch (err: unknown) {
-        logger.warn("[agent/stream] Failed to save assistant message: " + (err instanceof Error ? err.message : String(err)));
+        logger.warn("[agent/stream] Failed to save assistant message", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("persist_assistant", err),
+        });
         return assistantMessage;
       }
       // Phase 276 (SEARCH-01, D-02): index the stored canonical content. A
@@ -1471,7 +1607,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       try {
         await indexChatMessageVector(created.id);
       } catch (err: unknown) {
-        logger.warn("[agent/stream] Failed to index assistant message: " + (err instanceof Error ? err.message : String(err)));
+        logger.warn("[agent/stream] Failed to index assistant message", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("index_assistant", err),
+        });
       }
       return assistantMessage;
     };
@@ -1747,7 +1886,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // D-04 breaker trip: surface the failure to the user as an SSE error event.
       // No assistant chatMessage.create — hallucinated tool-call content is not persisted.
       if (!clientDisconnected) {
-        sendSSE("error", { error: "Il modello ha tentato tool inesistenti ripetutamente" });
+        sendSSE(
+          "error",
+          withChatErrorDetail(
+            { error: "Il modello ha tentato tool inesistenti ripetutamente" },
+            classifyChatError(undefined, { code: "tool_loop" }),
+            gate,
+          ),
+        );
       }
     }
 
@@ -1882,7 +2028,11 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       }
     }
   } catch (err: unknown) {
-    logger.error("[agent/stream] Error:", { error: (err instanceof Error ? err.message : String(err)), stack: (err instanceof Error ? err.stack : undefined) });
+    const classified = classifyChatError(err);
+    logger.error("[agent/stream] Error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+    });
 
     // Phase 281 (D-09): an abort/error after partial tokens must still persist
     // the masked canonical assistant row and its vault rows before the error
@@ -1893,10 +2043,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         flushContentOnAbortFn?.();
         await persistAssistantCanonicalFn();
       } catch (persistErr: unknown) {
-        logger.warn(
-          "[agent/stream] Failed to persist partial assistant message: " +
-            (persistErr instanceof Error ? persistErr.message : String(persistErr)),
-        );
+        logger.warn("[agent/stream] Failed to persist partial assistant message", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("persist_partial_assistant", persistErr),
+        });
       }
     }
 
@@ -1915,7 +2065,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           // the real error is already in the server log above; the client gets
           // a generic message instead of internal text. The structured
           // QuotaError payload above is intentional and unaffected.
-          sendSSE("error", { error: "Agent execution failed" });
+          sendSSE(
+            "error",
+            withChatErrorDetail({ error: "Agent execution failed" }, classified, gate),
+          );
           res.end();
         }
       } catch {
