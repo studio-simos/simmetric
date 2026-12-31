@@ -68,6 +68,12 @@ import {
 } from "../services/chatErrorClassifier";
 import { describeBoundaryError } from "../utils/boundaryError";
 import { runInlet, runOutlet } from "../filters/filterChain";
+import {
+  withDlpStage,
+  runDlpStage,
+  getDlpStage,
+  stageOfError,
+} from "../services/dlpStage";
 // Phase 276 (SEARCH-01, D-02): single write-side helper for ChatMessage.searchVectorMulti.
 import { indexChatMessageVector } from "../services/chatSearchService";
 
@@ -570,21 +576,23 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // evaluate DLP_BYPASS_ROLES (spec §2.2).
     // Phase 281 (D-01/D-05): the RAW message enters the vault-aware masker;
     // `processedMessage` is the only text persisted or handed to the model.
-    const inletCtx = await runInlet({
-      message,
-      chatId: chat.id,
-      workspaceId,
-      userId: req.userId!,
-      role: "user",
-      metadata: {},
-      streaming: false,
-      // 260829-ms8: JWT route — always "chat" (widget never enters here).
-      source: "chat",
-      // 260829-n95: role names for the DLP bypass check — from the same
-      // req.user payload authMiddleware already resolved (getUserWithRoles).
-      userRoles: userRoleNames,
-      chatSecretVault: { allowVault: vaultEligible, reservedText: message },
-    });
+    const inletCtx = await withDlpStage("dlp.inlet", () =>
+      runInlet({
+        message,
+        chatId: chat.id,
+        workspaceId,
+        userId: req.userId!,
+        role: "user",
+        metadata: {},
+        streaming: false,
+        // 260829-ms8: JWT route — always "chat" (widget never enters here).
+        source: "chat",
+        // 260829-n95: role names for the DLP bypass check — from the same
+        // req.user payload authMiddleware already resolved (getUserWithRoles).
+        userRoles: userRoleNames,
+        chatSecretVault: { allowVault: vaultEligible, reservedText: message },
+      }),
+    );
     const processedMessage = inletCtx.message;
     const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
       ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
@@ -621,11 +629,13 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     };
     // WR-05: the user row and its vault rows commit atomically.
     const userMessage = userSecretEntries.length > 0
-      ? await prisma.$transaction(async (tx) => {
-          const created = await tx.chatMessage.create({ data: userMessageData });
-          await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
-          return created;
-        })
+      ? await withDlpStage("dlp.vault", () =>
+          prisma.$transaction(async (tx) => {
+            const created = await tx.chatMessage.create({ data: userMessageData });
+            await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
+            return created;
+          }),
+        )
       : await prisma.chatMessage.create({ data: userMessageData });
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(userMessage.id);
@@ -751,18 +761,20 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       && ((result.sources?.length ?? 0) > 0 || effectiveDocumentIds.length > 0);
     let finalForUserNs = finalResponse;
     if (dlpRecomposeEnabledNs) {
-      const recomposed = await recomposeForUserWithReport(finalResponse, {
-        citedDocumentIds: extractCitedDocumentIds(result.sources),
-        attachedDocumentIds: effectiveDocumentIds,
-        userId: req.userId!,
-        workspaceId,
-        chatId: chat.id,
-        user: req.user,
-        isWidgetSource: false,
-        // WR-02: same effective turn selection as the vault-eligibility gate.
-        providerId: providerId || chat.providerId,
-        model: model || chat.model,
-      });
+      const recomposed = await withDlpStage("dlp.recompose", () =>
+        recomposeForUserWithReport(finalResponse, {
+          citedDocumentIds: extractCitedDocumentIds(result.sources),
+          attachedDocumentIds: effectiveDocumentIds,
+          userId: req.userId!,
+          workspaceId,
+          chatId: chat.id,
+          user: req.user,
+          isWidgetSource: false,
+          // WR-02: same effective turn selection as the vault-eligibility gate.
+          providerId: providerId || chat.providerId,
+          model: model || chat.model,
+        }),
+      );
       finalForUserNs = recomposed.text;
       // Phase 248 (UNMASK-03): one event per successful unmask — written after
       // re-composition and BEFORE persistence; the persisted canonical below
@@ -812,11 +824,13 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault rows commit
     // atomically now that the message id can be allocated inside the transaction.
     const assistantMessage = assistantSecretEntries.length > 0
-      ? await prisma.$transaction(async (tx) => {
-          const created = await tx.chatMessage.create({ data: assistantMessageData });
-          await writeChatSecretsInTx(tx, created.id, assistantSecretScope, assistantSecretEntries);
-          return created;
-        })
+      ? await withDlpStage("dlp.vault", () =>
+          prisma.$transaction(async (tx) => {
+            const created = await tx.chatMessage.create({ data: assistantMessageData });
+            await writeChatSecretsInTx(tx, created.id, assistantSecretScope, assistantSecretEntries);
+            return created;
+          }),
+        )
       : await prisma.chatMessage.create({ data: assistantMessageData });
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(assistantMessage.id);
@@ -880,10 +894,15 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       res.status(err.status).json(err.payload);
       return;
     }
-    const classified = classifyChatError(err);
+    const stage = stageOfError(err);
+    const classified = classifyChatError(
+      err,
+      getDlpStage(err) ? { code: "dlp_blocked" } : undefined,
+    );
     logger.error("[agent] Error:", {
       requestId: req.requestId,
       boundary: describeBoundaryError(classified.code, err),
+      stage,
     });
     chatInternalErrorResponse(res, classified, gate);
   }
@@ -983,6 +1002,7 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (r
     logger.error("[agent/stream] Route error:", {
       requestId: req.requestId,
       boundary: describeBoundaryError(classified.code, err),
+      stage: stageOfError(err),
     });
     chatInternalErrorResponse(res, classified, gate);
   }
@@ -1118,6 +1138,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     logger.error("[agent/stream] Chat lookup error:", {
       requestId: req.requestId,
       boundary: describeBoundaryError(classified.code, err),
+      stage: stageOfError(err),
     });
     chatInternalErrorResponse(res, classified, gate);
     return;
@@ -1330,20 +1351,22 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // spec §2.2 + §4.6) when DLP_BYPASS_ROLES intersects.
     // Phase 281 (D-01/D-05): the RAW message enters the vault-aware masker;
     // `processedMessage` is the only text persisted or handed to the model.
-    const inletCtx = await runInlet({
-      message,
-      chatId: chat.id,
-      workspaceId,
-      userId: req.userId!,
-      role: "user",
-      metadata: {},
-      streaming: true,
-      // 260829-ms8: DLP audit source tag — inlet (dlp.input_match) reads it.
-      source: dlpSource,
-      // 260829-n95: role names for the DLP bypass check (spec §2.2).
-      userRoles: userRoleNames,
-      chatSecretVault: { allowVault: vaultEligible, reservedText: message },
-    });
+    const inletCtx = await withDlpStage("dlp.inlet", () =>
+      runInlet({
+        message,
+        chatId: chat.id,
+        workspaceId,
+        userId: req.userId!,
+        role: "user",
+        metadata: {},
+        streaming: true,
+        // 260829-ms8: DLP audit source tag — inlet (dlp.input_match) reads it.
+        source: dlpSource,
+        // 260829-n95: role names for the DLP bypass check (spec §2.2).
+        userRoles: userRoleNames,
+        chatSecretVault: { allowVault: vaultEligible, reservedText: message },
+      }),
+    );
     const processedMessage = inletCtx.message;
     const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
       ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
@@ -1383,11 +1406,13 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       };
       // Phase 281 (D-03/D-09, WR-05): user row + vault rows commit atomically.
       const userMessage = userSecretEntries.length > 0
-        ? await prisma.$transaction(async (tx) => {
-            const created = await tx.chatMessage.create({ data: userMessageData });
-            await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
-            return created;
-          })
+        ? await withDlpStage("dlp.vault", () =>
+            prisma.$transaction(async (tx) => {
+              const created = await tx.chatMessage.create({ data: userMessageData });
+              await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
+              return created;
+            }),
+          )
         : await prisma.chatMessage.create({ data: userMessageData });
       // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
       await indexChatMessageVector(userMessage.id);
@@ -1472,7 +1497,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // 260829-ony: DB-backed patterns via scanContentAsync (built-in fallback
     // on DB failure — spec §2.4).
     if (dlpScanEnabled && effectiveRagContext && typeof effectiveRagContext === "string" && effectiveRagContext.trim()) {
-      const ragScan = await scanContentAsync(effectiveRagContext);
+      const ragScan = await withDlpStage("dlp.scanner", () =>
+        scanContentAsync(effectiveRagContext),
+      );
       if (ragScan.hasMatch) {
         const matchTypes = [...new Set(ragScan.matches.map(m => m.type))];
         await logEvent("dlp", chat.id, "dlp.rag_context_match", req.userId!, { matchTypes, source: dlpSource });
@@ -1487,16 +1514,18 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     let contentScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
     let thinkingScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
     if (dlpScanEnabled) {
-      const activePatterns = await resolveActiveScanPatterns();
-      contentScanner = createStreamingSecretScanner({
-        patterns: activePatterns,
-        allowVault: vaultEligible,
-        reservedText: message + "\n" + processedMessage,
-      });
-      thinkingScanner = createStreamingSecretScanner({
-        patterns: activePatterns,
-        allowVault: false,
-        reservedText: "",
+      await withDlpStage("dlp.scanner", async () => {
+        const activePatterns = await resolveActiveScanPatterns();
+        contentScanner = createStreamingSecretScanner({
+          patterns: activePatterns,
+          allowVault: vaultEligible,
+          reservedText: message + "\n" + processedMessage,
+        });
+        thinkingScanner = createStreamingSecretScanner({
+          patterns: activePatterns,
+          allowVault: false,
+          reservedText: "",
+        });
       });
     }
     let dlpHadMatch = false;
@@ -1533,7 +1562,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const flushContentScanner = (): string => {
       if (scannersFlushed || !contentScanner) return "";
       scannersFlushed = true;
-      const flush = contentScanner.flush();
+      const flush = runDlpStage("dlp.scanner", () => contentScanner.flush());
       if (flush.matches.length > 0) dlpHadMatch = true;
       recordDlpMatches(flush.matches);
       assistantSecretEntries = contentScanner.entries();
@@ -1600,6 +1629,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         logger.warn("[agent/stream] Failed to save assistant message", {
           requestId: req.requestId,
           boundary: describeBoundaryError("persist_assistant", err),
+          stage: vaultEntries.length > 0 ? "dlp.vault" : "agent",
         });
         return assistantMessage;
       }
@@ -1649,7 +1679,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         }
         return;
       }
-      const step = thinkingScanner.push(thinking);
+      const step = runDlpStage("dlp.scanner", () => thinkingScanner.push(thinking));
       if (step.matches.length > 0) dlpHadMatch = true;
       recordDlpMatches(step.matches);
       if (step.safePrefix && include_thinking === true && !clientDisconnected) {
@@ -1745,7 +1775,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           if (!clientDisconnected) sendSSE("token", token);
           return;
         }
-        const step = contentScanner.push(token);
+        const step = runDlpStage("dlp.scanner", () => contentScanner.push(token));
         if (step.matches.length > 0) dlpHadMatch = true;
         recordDlpMatches(step.matches);
         if (step.safePrefix && !clientDisconnected) {
@@ -1768,7 +1798,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // never allocates a vault placeholder (allowVault=false -> [REDACTED]) and
     // is emitted ONLY when `include_thinking === true` (opt-in gate, Pitfall 4).
     if (dlpScanEnabled && thinkingScanner) {
-      const thinkingFlush = thinkingScanner.flush();
+      const thinkingFlush = runDlpStage("dlp.scanner", () => thinkingScanner.flush());
       if (thinkingFlush.matches.length > 0) dlpHadMatch = true;
       recordDlpMatches(thinkingFlush.matches);
       if (thinkingFlush.text && include_thinking === true && !clientDisconnected) {
@@ -1797,18 +1827,20 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       && ((result.sources?.length ?? 0) > 0 || effectiveDocumentIds.length > 0);
     let finalForUser = fullResponse;
     if (dlpRecomposeEnabled) {
-      const recomposed = await recomposeForUserWithReport(fullResponse, {
-        citedDocumentIds: extractCitedDocumentIds(result.sources),
-        attachedDocumentIds: effectiveDocumentIds,
-        userId: req.userId!,
-        workspaceId,
-        chatId: chat.id,
-        user: req.user,
-        isWidgetSource,
-        // WR-02: same effective turn selection as the vault-eligibility gate.
-        providerId: effectiveProviderId || chat.providerId,
-        model: effectiveModel || chat.model,
-      });
+      const recomposed = await withDlpStage("dlp.recompose", () =>
+        recomposeForUserWithReport(fullResponse, {
+          citedDocumentIds: extractCitedDocumentIds(result.sources),
+          attachedDocumentIds: effectiveDocumentIds,
+          userId: req.userId!,
+          workspaceId,
+          chatId: chat.id,
+          user: req.user,
+          isWidgetSource,
+          // WR-02: same effective turn selection as the vault-eligibility gate.
+          providerId: effectiveProviderId || chat.providerId,
+          model: effectiveModel || chat.model,
+        }),
+      );
       finalForUser = recomposed.text;
       // Phase 248 (UNMASK-03): one event per successful unmask — after
       // re-composition, before the masked canonical is persisted below. The
@@ -2029,10 +2061,15 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       }
     }
   } catch (err: unknown) {
-    const classified = classifyChatError(err);
+    const stage = stageOfError(err);
+    const classified = classifyChatError(
+      err,
+      getDlpStage(err) ? { code: "dlp_blocked" } : undefined,
+    );
     logger.error("[agent/stream] Error:", {
       requestId: req.requestId,
       boundary: describeBoundaryError(classified.code, err),
+      stage,
     });
 
     // Phase 281 (D-09): an abort/error after partial tokens must still persist
@@ -2047,6 +2084,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         logger.warn("[agent/stream] Failed to persist partial assistant message", {
           requestId: req.requestId,
           boundary: describeBoundaryError("persist_partial_assistant", persistErr),
+          stage: getDlpStage(persistErr) ?? "dlp.vault",
         });
       }
     }

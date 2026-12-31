@@ -1,0 +1,626 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 291 (DLP-01, D-03/D-04/D-05/D-09) — chat DLP stage diagnostics and
+ * safe degradation.
+ *
+ * Pins:
+ *  - the closed CHAT_DLP_STAGES vocabulary and tag/get/stage/with/run helpers
+ *    (including non-object thrown values);
+ *  - a residual DLP-stage throw reaching the chat catch logs stage + requestId
+ *    + boundary (never the error message/secret) and classifies as dlp_blocked
+ *    only when SHOW_SERVER_ERRORS is on and the request is non-widget;
+ *  - off/widget stay byte-identical generic; a non-DLP throw logs stage agent;
+ *  - every stage value in logger metadata belongs to CHAT_DLP_STAGES.
+ */
+import "./helpers/setupEnv";
+
+jest.mock("../utils/logger", () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+jest.mock("../utils/prisma", () => {
+  const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  return { __esModule: true, default: createMockPrisma().prisma };
+});
+
+jest.mock("../config/env", () => ({
+  getEnv: jest.fn(() => ({
+    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+    NODE_ENV: "test",
+    SERVER_PORT: 3000,
+    SESSION_EXPIRY: 86400000,
+    ALLOW_REGISTRATION: true,
+  })),
+}));
+
+jest.mock("../services/licenseService", () => ({
+  initLicense: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  getLicenseInfo: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  isFeatureEnabled: jest.fn(() => true),
+  getFeatureLimit: jest.fn(() => Infinity),
+}));
+
+jest.mock("../agent/orchestrator", () => ({
+  runAgent: jest.fn(),
+  runAgentStreaming: jest.fn(),
+}));
+
+jest.mock("../agent/builtinSkills", () => ({}));
+jest.mock("../services/templateService", () => ({
+  seedTemplates: jest.fn(),
+  resolveSystemPrompt: jest.fn(),
+  resolveSkills: jest.fn(),
+  getTemplateForWorkspace: jest.fn(),
+}));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
+  isShowServerErrorsEnabled: jest.fn(async () => false),
+}));
+
+const mockGetActiveCompiledPatterns = jest.fn();
+jest.mock("../services/dlpPatternService", () => {
+  const actual = jest.requireActual("../services/dlpPatternService");
+  return {
+    ...actual,
+    getActiveCompiledPatterns: (...args: unknown[]) =>
+      mockGetActiveCompiledPatterns(...args),
+    logDbFallback: jest.fn(),
+  };
+});
+
+const mockScanContentAsync = jest.fn();
+const mockResolveActiveScanPatterns = jest.fn();
+jest.mock("../services/dlpFilter", () => {
+  const actual = jest.requireActual("../services/dlpFilter");
+  return {
+    ...actual,
+    scanContentAsync: (...args: unknown[]) => mockScanContentAsync(...args),
+    resolveActiveScanPatterns: (...args: unknown[]) =>
+      mockResolveActiveScanPatterns(...args),
+  };
+});
+
+jest.mock("../filters/plugins/dlp", () => {
+  const actual = jest.requireActual("../filters/plugins/dlp");
+  return {
+    ...actual,
+    getAndClearDlpMatches: jest.fn().mockReturnValue([]),
+    addDlpMatches: jest.fn(),
+  };
+});
+
+const mockRunInlet = jest.fn();
+jest.mock("../filters/filterChain", () => {
+  const actual = jest.requireActual("../filters/filterChain");
+  return {
+    ...actual,
+    runInlet: (...args: unknown[]) => mockRunInlet(...args),
+  };
+});
+
+const mockCreateStreamingSecretScanner = jest.fn();
+jest.mock("../services/chatMaskingService", () => {
+  const actual = jest.requireActual("../services/chatMaskingService");
+  return {
+    ...actual,
+    createStreamingSecretScanner: (...args: unknown[]) =>
+      mockCreateStreamingSecretScanner(...args),
+  };
+});
+
+const mockWriteChatSecretsInTx = jest.fn();
+jest.mock("../services/chatSecretService", () => {
+  const actual = jest.requireActual("../services/chatSecretService");
+  return {
+    ...actual,
+    writeChatSecretsInTx: (...args: unknown[]) => mockWriteChatSecretsInTx(...args),
+  };
+});
+
+const mockRecomposeForUserWithReport = jest.fn();
+jest.mock("../services/dlpRecomposeService", () => {
+  const actual = jest.requireActual("../services/dlpRecomposeService");
+  return {
+    ...actual,
+    recomposeForUserWithReport: (...args: unknown[]) =>
+      mockRecomposeForUserWithReport(...args),
+  };
+});
+
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return { ...actual, isChatDestinationLocal: jest.fn() };
+});
+
+jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
+jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../services/wikiLinkService", () => ({
+  resolveWikilinks: jest.fn().mockResolvedValue([]),
+  extractWikilinkSlugs: jest.fn().mockReturnValue([]),
+}));
+jest.mock("../services/widgetAnalyticsService", () => ({
+  recordWidgetEvent: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("../services/postProcessingService", () => ({
+  generateAutoTitle: jest.fn().mockResolvedValue(undefined),
+  generateTagsAndFollowUps: jest.fn().mockResolvedValue(undefined),
+  generateBatchedTitleTagsAndFollowUps: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("../routes/push", () => {
+  const express = jest.requireActual("express");
+  return {
+    __esModule: true,
+    default: express.Router(),
+    sendPushNotification: jest.fn().mockResolvedValue(undefined),
+  };
+});
+
+let jwtUser: Record<string, unknown> = { roles: [] };
+jest.mock("../middleware/auth", () => ({
+  authMiddleware: (req: any, _res: any, next: any) => {
+    if (!req.headers.authorization?.startsWith("Bearer ")) {
+      _res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    req.userId = "admin-001";
+    req.user = jwtUser;
+    next();
+  },
+  apiKeyMiddleware: (req: any, _res: any, next: any) => {
+    req.userId = "service-account-001";
+    req.user = jwtUser;
+    next();
+  },
+}));
+jest.mock("../middleware/rbac", () => ({
+  requirePermission: () => (_req: any, _res: any, next: any) => next(),
+  requireAdmin: (_req: any, _res: any, next: any) => next(),
+  requireProjectAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
+}));
+
+import http from "http";
+import request from "supertest";
+import { createApp } from "../index";
+import prisma from "../utils/prisma";
+import { runAgent, runAgentStreaming } from "../agent/orchestrator";
+import { getSetting, isShowServerErrorsEnabled } from "../services/systemConfigService";
+import { isChatDestinationLocal } from "../services/chatDestinationService";
+import { logger } from "../utils/logger";
+import { generateTestToken } from "./helpers/mockAuth";
+import { registerFilter } from "../filters/filterRegistry";
+import { dlpPlugin } from "../filters/plugins/dlp";
+import {
+  CHAT_DLP_STAGES,
+  tagDlpStage,
+  getDlpStage,
+  stageOfError,
+  withDlpStage,
+  runDlpStage,
+} from "../services/dlpStage";
+
+const mockLogger = logger as unknown as {
+  info: jest.Mock;
+  warn: jest.Mock;
+  error: jest.Mock;
+  debug: jest.Mock;
+};
+
+const app = createApp();
+registerFilter(dlpPlugin);
+
+const WORKSPACE_ID = "00000000-0000-0000-0000-000000000020";
+const ORG_ID = "00000000-0000-0000-0000-000000000000";
+const CHAT_ID = "123e4567-e89b-42d3-a456-426614174000";
+const USER_MSG_ID = "user-msg-1";
+const ASSISTANT_MSG_ID = "assistant-msg-1";
+const SENTINEL = "SENT-SECRET-7f3a@example.invalid Bearer s3cr3t-token";
+const CLEAN_ANSWER = "Risposta pulita senza dati sensibili.";
+
+function builtinPatterns() {
+  const { DLP_PATTERNS } = jest.requireActual("../services/dlpFilter");
+  return (DLP_PATTERNS as Array<{ type: string; regex: RegExp; enabled?: boolean }>)
+    .filter((p) => p.enabled !== false)
+    .map((p) => ({ type: p.type, regex: new RegExp(p.regex.source, p.regex.flags) }));
+}
+
+function setConfig(dlpEnabled: string, bypassRoles = "[]", extra: Record<string, string> = {}) {
+  (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
+    value:
+      key === "ADMIN_PRIVACY_MODE"
+        ? "explicit"
+        : key === "DLP_ENABLED"
+          ? dlpEnabled
+          : key === "DLP_BYPASS_ROLES"
+            ? bypassRoles
+            : (extra[key] ?? "false"),
+  }));
+}
+
+function setShowServerErrors(enabled: boolean) {
+  (isShowServerErrorsEnabled as jest.Mock).mockResolvedValue(enabled);
+}
+
+function seedPrisma() {
+  const chat = {
+    id: CHAT_ID,
+    workspaceId: WORKSPACE_ID,
+    organizationId: ORG_ID,
+    providerId: null,
+    model: "",
+    name: "New Chat",
+    createdBy: "admin-001",
+    deletedAt: null,
+  };
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chat);
+  (prisma.chat.create as jest.Mock).mockResolvedValue(chat);
+  (prisma.chat.update as jest.Mock).mockResolvedValue(chat);
+  (prisma.chatMessage.create as jest.Mock).mockImplementation(
+    async ({ data }: { data: { role: string } }) => ({
+      id: data.role === "user" ? USER_MSG_ID : ASSISTANT_MSG_ID,
+    }),
+  );
+  (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+    organizationId: ORG_ID,
+    userId: "widget-org-owner",
+  });
+  (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+    organizationId: ORG_ID,
+    project: { createdBy: "widget-org-owner" },
+  });
+  (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+    organizationId: ORG_ID,
+  });
+  (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+    tokenQuotaLimit: null,
+    tokenQuotaUnlimited: true,
+    storageQuotaGb: null,
+    storageQuotaUnlimited: true,
+  });
+  (prisma.quotaReset.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
+    _sum: { totalTokens: 0 },
+  });
+  return chat;
+}
+
+function postSSE(
+  path: string,
+  token: string,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, () => {
+      const { port } = server.address() as { port: number };
+      const payload = JSON.stringify(body);
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Authorization: `Bearer ${token}`,
+            ...extraHeaders,
+          },
+        },
+        (res) => {
+          res.setEncoding("utf8");
+          let data = "";
+          res.on("data", (chunk) => { data += chunk; });
+          res.on("end", () => { server.close(); resolve(data); });
+        },
+      );
+      req.on("error", (err) => { server.close(); reject(err); });
+      req.write(payload);
+      req.end();
+    });
+    server.on("error", reject);
+  });
+}
+
+function sseEvents(raw: string): Array<{ event: string; data: unknown }> {
+  const events: Array<{ event: string; data: unknown }> = [];
+  for (const block of raw.split("\n\n")) {
+    const lines = block.trim().split("\n");
+    const eventLine = lines.find((line) => line.startsWith("event: "));
+    const dataLine = lines.find((line) => line.startsWith("data: "));
+    if (!eventLine || !dataLine) continue;
+    const event = eventLine.slice("event: ".length);
+    const rawData = dataLine.slice("data: ".length);
+    let data: unknown = rawData;
+    try {
+      data = JSON.parse(rawData);
+    } catch {
+      // keep raw string
+    }
+    events.push({ event, data });
+  }
+  return events;
+}
+
+function errorEventData(raw: string): Record<string, unknown> {
+  const events = sseEvents(raw).filter((entry) => entry.event === "error");
+  expect(events.length).toBeGreaterThan(0);
+  return events[events.length - 1]!.data as Record<string, unknown>;
+}
+
+function mockStream(options: {
+  tokens?: string[];
+  thinking?: string[];
+  response?: string;
+  sources?: unknown[];
+  throwAfter?: Error;
+}) {
+  const tokens = options.tokens ?? [CLEAN_ANSWER];
+  const response = options.response ?? tokens.join("");
+  (runAgentStreaming as jest.Mock).mockImplementation(
+    async (
+      _p: unknown,
+      onToken: (t: string) => void,
+      _status?: unknown,
+      _signal?: unknown,
+      _event?: unknown,
+      _plan?: unknown,
+      onThinking?: (t: string) => void,
+    ) => {
+      for (const token of tokens) onToken(token);
+      for (const thought of options.thinking ?? []) onThinking?.(thought);
+      if (options.throwAfter) throw options.throwAfter;
+      return {
+        response,
+        sources: options.sources ?? [],
+        toolCalls: [],
+        iterations: 1,
+        tokenUsage: null,
+        resolvedModel: "gemma:latest",
+        providerType: "ollama",
+        cost: null,
+      };
+    },
+  );
+}
+
+function storedRows() {
+  return (prisma.chatMessage.create as jest.Mock).mock.calls.map(
+    (call) =>
+      (call[0] as { data: { role: string; content: string; metadata?: string | null } })
+        .data,
+  );
+}
+
+function assertStageHygiene(sentinel: string): void {
+  const calls = [
+    ...mockLogger.error.mock.calls,
+    ...mockLogger.warn.mock.calls,
+    ...mockLogger.info.mock.calls,
+    ...mockLogger.debug.mock.calls,
+  ];
+  for (const call of calls) {
+    const meta = call[1] as { stage?: unknown } | undefined;
+    if (meta && typeof meta === "object" && "stage" in meta) {
+      expect(CHAT_DLP_STAGES as readonly unknown[]).toContain(meta.stage);
+    }
+  }
+  expect(JSON.stringify(calls)).not.toContain(sentinel);
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jwtUser = {
+    id: "admin-001",
+    roles: [{ role: { name: "member", permissions: [] } }],
+  };
+  setConfig("true");
+  setShowServerErrors(false);
+  (isChatDestinationLocal as jest.Mock).mockResolvedValue(true);
+  mockGetActiveCompiledPatterns.mockResolvedValue(builtinPatterns());
+  const actualFilter = jest.requireActual("../services/dlpFilter");
+  mockScanContentAsync.mockImplementation((...args: unknown[]) =>
+    actualFilter.scanContentAsync(...args),
+  );
+  mockResolveActiveScanPatterns.mockImplementation((...args: unknown[]) =>
+    actualFilter.resolveActiveScanPatterns(...args),
+  );
+  mockRunInlet.mockImplementation(
+    (...args: unknown[]) =>
+      (jest.requireActual("../filters/filterChain").runInlet as (...a: unknown[]) => unknown)(
+        ...args,
+      ),
+  );
+  mockCreateStreamingSecretScanner.mockImplementation(
+    (...args: unknown[]) =>
+      (
+        jest.requireActual("../services/chatMaskingService")
+          .createStreamingSecretScanner as (...a: unknown[]) => unknown
+      )(...args),
+  );
+  mockWriteChatSecretsInTx.mockImplementation(
+    (...args: unknown[]) =>
+      (
+        jest.requireActual("../services/chatSecretService")
+          .writeChatSecretsInTx as (...a: unknown[]) => unknown
+      )(...args),
+  );
+  mockRecomposeForUserWithReport.mockImplementation((text: string) =>
+    Promise.resolve({ text, report: null }),
+  );
+  seedPrisma();
+});
+
+describe("dlpStage — closed vocabulary and tagging helpers (291-03)", () => {
+  it.each(CHAT_DLP_STAGES)(
+    "round-trips stage %s through tag/get/stage/with/run",
+    async (stage) => {
+      const err = new Error("tagged failure");
+      expect(tagDlpStage(stage, err)).toBe(err);
+      expect(getDlpStage(err)).toBe(stage);
+      expect(stageOfError(err)).toBe(stage);
+
+      const syncErr = new Error("sync failure");
+      try {
+        runDlpStage(stage, () => {
+          throw syncErr;
+        });
+        throw new Error("expected runDlpStage to throw");
+      } catch (caught) {
+        expect(caught).toBe(syncErr);
+        expect(getDlpStage(caught)).toBe(stage);
+      }
+
+      const asyncErr = new Error("async failure");
+      try {
+        await withDlpStage(stage, async () => {
+          throw asyncErr;
+        });
+        throw new Error("expected withDlpStage to reject");
+      } catch (caught) {
+        expect(caught).toBe(asyncErr);
+        expect(getDlpStage(caught)).toBe(stage);
+      }
+
+      // Non-object thrown values cannot be tagged: stage falls back to agent.
+      const primitive = "boom-primitive";
+      expect(tagDlpStage(stage, primitive)).toBe(primitive);
+      expect(getDlpStage(primitive)).toBeUndefined();
+      expect(stageOfError(primitive)).toBe("agent");
+      let threwPrimitive: unknown;
+      try {
+        await withDlpStage(stage, async () => {
+          throw primitive;
+        });
+      } catch (caught) {
+        threwPrimitive = caught;
+      }
+      expect(threwPrimitive).toBe(primitive);
+      expect(stageOfError(threwPrimitive)).toBe("agent");
+    },
+  );
+
+  it("returns agent for untagged and non-object errors", () => {
+    expect(getDlpStage(new Error("untagged"))).toBeUndefined();
+    expect(stageOfError(new Error("untagged"))).toBe("agent");
+    expect(getDlpStage(null)).toBeUndefined();
+    expect(getDlpStage(undefined)).toBeUndefined();
+    expect(getDlpStage(42)).toBeUndefined();
+    expect(stageOfError("plain")).toBe("agent");
+    expect([...CHAT_DLP_STAGES]).toEqual([
+      "dlp.inlet",
+      "dlp.scanner",
+      "dlp.vault",
+      "dlp.recompose",
+      "agent",
+    ]);
+  });
+});
+
+describe("chat DLP stage diagnostics and dlp_blocked classification (291-03)", () => {
+  const token = generateTestToken("admin-001");
+
+  it.each([
+    [true, {
+      error: "Agent execution failed",
+      code: "dlp_blocked",
+      detail: "Blocked by data loss prevention",
+    }],
+    [false, { error: "Agent execution failed" }],
+  ] as const)(
+    "recompose rejection with SHOW_SERVER_ERRORS=%s logs dlp.recompose and gates code/detail",
+    async (showErrors, expectedPayload) => {
+      setShowServerErrors(showErrors);
+      mockStream({ tokens: ["parziale"], sources: [{ documentId: "doc-1" }] });
+      mockRecomposeForUserWithReport.mockRejectedValueOnce(new Error(SENTINEL));
+
+      const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+        message: "hello",
+      });
+
+      expect(errorEventData(raw)).toEqual(expectedPayload);
+      expect(raw).not.toContain("SENT-SECRET");
+      expect(raw).not.toContain("s3cr3t-token");
+
+      const errorCalls = mockLogger.error.mock.calls.filter(
+        (call) => call[0] === "[agent/stream] Error:",
+      );
+      expect(errorCalls).toHaveLength(1);
+      const meta = errorCalls[0]![1] as {
+        requestId?: unknown;
+        boundary?: unknown;
+        stage?: unknown;
+        error?: unknown;
+      };
+      expect(typeof meta.requestId).toBe("string");
+      expect(meta.stage).toBe("dlp.recompose");
+      expect(String(meta.boundary)).toMatch(/^code=dlp_blocked class=Error$/);
+      expect(meta.error).toBeUndefined();
+      assertStageHygiene(SENTINEL);
+    },
+  );
+
+  it("widget request stays generic even with SHOW_SERVER_ERRORS on and logs stage", async () => {
+    setShowServerErrors(true);
+    mockRunInlet.mockRejectedValueOnce(new Error(SENTINEL));
+
+    const raw = await postSSE(
+      `/api/workspaces/${WORKSPACE_ID}/chat/stream`,
+      token,
+      { message: "hello" },
+      { "X-Widget-Id": "widget-001" },
+    );
+
+    expect(errorEventData(raw)).toEqual({ error: "Agent execution failed" });
+    expect(raw).not.toContain("SENT-SECRET");
+    expect(isShowServerErrorsEnabled).not.toHaveBeenCalled();
+
+    const errorCalls = mockLogger.error.mock.calls.filter(
+      (call) => call[0] === "[agent/stream] Error:",
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect((errorCalls[0]![1] as { stage?: unknown }).stage).toBe("dlp.inlet");
+    assertStageHygiene(SENTINEL);
+  });
+
+  it("a non-DLP throw logs stage agent and keeps internal_error classification", async () => {
+    setShowServerErrors(true);
+    mockStream({ throwAfter: new Error(SENTINEL) });
+
+    const raw = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: "hello",
+    });
+
+    expect(errorEventData(raw)).toEqual({
+      error: "Agent execution failed",
+      code: "internal_error",
+      detail: "Internal error",
+    });
+
+    const errorCalls = mockLogger.error.mock.calls.filter(
+      (call) => call[0] === "[agent/stream] Error:",
+    );
+    expect(errorCalls).toHaveLength(1);
+    const meta = errorCalls[0]![1] as { stage?: unknown; boundary?: unknown };
+    expect(meta.stage).toBe("agent");
+    expect(String(meta.boundary)).toMatch(/^code=internal_error class=Error$/);
+    assertStageHygiene(SENTINEL);
+  });
+});
