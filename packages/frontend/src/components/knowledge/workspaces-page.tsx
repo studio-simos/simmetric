@@ -9,10 +9,15 @@ import { FolderKanban, Pencil, Plus, Settings2, Trash2, Users } from "lucide-rea
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
 import { useMe } from "@/queries/use-auth";
 import { useProjects } from "@/queries/use-projects";
 import { useWorkspaces } from "@/queries/use-workspaces";
@@ -29,6 +34,7 @@ export function WorkspacesPage() {
   const projectsQuery = useProjects();
   const workspacesQuery = useWorkspaces();
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const [projectRename, setProjectRename] = useState<Project | null>(null);
   const [projectDelete, setProjectDelete] = useState<Project | null>(null);
   const [workspaceRename, setWorkspaceRename] = useState<WorkspaceSummary | null>(null);
@@ -48,12 +54,15 @@ export function WorkspacesPage() {
     workspaces.filter((workspace) => workspace.projectId === projectId).length;
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
-        <PageBreadcrumbs items={[{ label: t("knowledge.workspaces.title") }]} />
-        <PageActions />
-      </header>
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
+        <PageBreadcrumbs
+          items={[
+            breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+            { label: t("knowledge.workspaces.title") },
+          ]}
+        />
+      </PageHeader>
 
       <div className="mx-auto w-full max-w-5xl space-y-8 px-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("knowledge.workspaces.subtitle")}</p>

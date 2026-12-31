@@ -10,8 +10,8 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { PageActions } from "@/components/layout/page-actions";
+import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
@@ -25,17 +25,15 @@ import { DocumentRestrictedBadge } from "./document-restricted-badge";
 function ViewerShell({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <Button asChild variant="ghost" size="sm">
           <Link to="/documents">
             <ArrowLeft className="mr-1 h-4 w-4" />
             {t("knowledge.document.back")}
           </Link>
         </Button>
-        <PageActions />
-      </header>
+      </PageHeader>
       <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">{children}</div>
     </div>
   );

@@ -16,6 +16,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { ApiError } from "@/lib/api";
 import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
+import {
   EMPTY_WORKSPACE_FORM,
   buildTemplateBody,
   buildWorkspaceCreateBody,
@@ -51,6 +56,7 @@ export function WorkspaceCreatePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const projectsQuery = useProjects();
   const createWorkspace = useCreateWorkspace();
   const createTemplate = useCreateTemplate();
@@ -301,7 +307,8 @@ export function WorkspaceCreatePage() {
   return (
     <FormPage
       items={[
-        { label: t("knowledge.workspaces.title"), to: "/workspaces" },
+        breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+        breadcrumbLink(breadcrumbTargets.workspaces, t, reach),
         { label: t("knowledge.workspaces.createWorkspace.title") },
       ]}
       title={t("knowledge.workspaces.createWorkspace.title")}

@@ -12,7 +12,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -335,6 +335,24 @@ it("navigates from the list to the create page", async () => {
 
   fireEvent.click(await screen.findByRole("button", { name: "Nuovo workspace" }));
   await waitFor(() => expect(router.state.location.pathname).toBe("/workspaces/new"));
+});
+
+it("la creazione mostra Wiki come testo negato e il link ai workspace", async () => {
+  renderCreatePage();
+  const nav = await screen.findByRole("navigation", { name: "Percorso di navigazione" });
+
+  await waitFor(() =>
+    expect(within(nav).queryByRole("link", { name: "Wiki" })).toBeNull(),
+  );
+  expect(within(nav).getByText("Wiki")).toBeInTheDocument();
+  expect(within(nav).getByRole("link", { name: "Workspace" })).toHaveAttribute(
+    "href",
+    "/workspaces",
+  );
+  expect(screen.getByRole("heading", { name: "Nuovo workspace" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 });
 
 it("navigates from the list to the edit page", async () => {

@@ -13,6 +13,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError } from "@/lib/api";
+import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
 import { useMe } from "@/queries/use-auth";
 import { useCreateProject } from "@/queries/use-projects";
 
@@ -21,6 +26,7 @@ export function ProjectCreatePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const createProject = useCreateProject();
   const canCreate = (me.data?.permissions ?? []).includes("project:create");
   const [name, setName] = useState("");
@@ -28,7 +34,8 @@ export function ProjectCreatePage() {
   const [error, setError] = useState<string | null>(null);
 
   const items = [
-    { label: t("knowledge.workspaces.title"), to: "/workspaces" as const },
+    breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+    breadcrumbLink(breadcrumbTargets.workspaces, t, reach),
     { label: t("knowledge.workspaces.createProject.title") },
   ];
 

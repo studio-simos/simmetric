@@ -120,7 +120,7 @@ export function breadcrumbLink(
   if (!isBreadcrumbTargetReachable(target, reachability)) return { label };
   return {
     label,
-    to: target.to,
+    ...(target.to === undefined ? {} : { to: target.to }),
     ...(options?.params === undefined ? {} : { params: options.params }),
   };
 }
