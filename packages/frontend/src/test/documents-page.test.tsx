@@ -16,6 +16,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
+import { i18n } from "@/i18n";
 import { DocumentsPage } from "@/components/knowledge/documents-page";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
@@ -448,5 +449,56 @@ describe("DocumentsPage", () => {
     await waitFor(() => expect(copyButton).toBeEnabled());
     fireEvent.click(copyButton);
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+// jsdom non calcola il layout Tailwind: questo blocco fissa il contratto di
+// classi dell'header compatto. Il controllo a 320px in un browser reale su
+// /documents (nessuno scroll orizzontale, PageActions visibile) resta una
+// verifica umana perché nel repo non esiste un harness di layout Playwright
+// (vedi 289-VALIDATION.md, Manual-Only Verifications).
+describe("DocumentsPage header a 320px (contratto classi)", () => {
+  const ADMIN_UPLOAD_PERMISSIONS = ["admin:settings", "document:read", "document:write"];
+
+  it("compatta l'actions cluster mantenendo PageActions visibili", async () => {
+    renderPage({
+      permissions: ADMIN_UPLOAD_PERMISSIONS,
+      sections: ["documents", "uploads"],
+    });
+
+    await screen.findByText("Manuale.pdf");
+    const uploadCta = await screen.findByTestId("documents-upload-cta");
+
+    const header = document.querySelector("header");
+    if (header === null) throw new Error("PageHeader did not render a <header>");
+    const actions = header.children[header.children.length - 1] as HTMLElement;
+    expect(actions).toHaveClass("shrink-0", "ml-auto");
+
+    const languagePrefix = `${i18n.t("common.language")}: `;
+    const themePrefix = i18n.t("common.themeCurrent").split("{{name}}")[0] ?? "";
+    const languageTrigger = within(actions).getByRole("button", {
+      name: (accessibleName) => accessibleName.startsWith(languagePrefix),
+    });
+    const themeTrigger = within(actions).getByRole("button", {
+      name: (accessibleName) => accessibleName.startsWith(themePrefix),
+    });
+    expect(languageTrigger).toBeInTheDocument();
+    expect(themeTrigger).toBeInTheDocument();
+
+    const switchLabel = screen.getByText("Mostra tutti i workspace");
+    expect(switchLabel).toHaveClass("sr-only", "sm:not-sr-only");
+    expect(screen.getByLabelText("Mostra tutti i workspace")).toBeInTheDocument();
+
+    expect(uploadCta).toHaveAttribute("href", "/uploads");
+    const uploadIcon = uploadCta.querySelector("svg");
+    expect(uploadIcon).toHaveClass("sm:hidden");
+    const uploadText = uploadCta.querySelector("span");
+    expect(uploadText).toHaveClass("sr-only", "sm:not-sr-only");
+    expect(uploadText).toHaveTextContent("Carica file");
+
+    const breadcrumbNav = within(header).getByRole("navigation");
+    expect(breadcrumbNav).toHaveClass("min-w-0");
+    const heading = within(header).getByRole("heading", { name: "Documenti" });
+    expect(heading).toHaveClass("min-w-0", "truncate");
   });
 });
