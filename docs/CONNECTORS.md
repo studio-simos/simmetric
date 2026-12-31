@@ -251,7 +251,9 @@ version control. The single exhaustive env documentation lives in the root
    (`authorized`/`expiring`/`error`), **Retry** (`error`, or a stale
    `pending`), and **Revoke** (`authorized`/`expiring`/`pending`/`error`,
    with a confirmation dialog) require `mcp:oauth:manage`. **Test** probes the
-   connection through `POST /api/mcp-connections/:connectionId/test`. Readiness
+   connection through `POST /api/mcp-connections/:connectionId/test`;
+   **Reconnect** (offered only for enabled, authorized/expiring rows) calls
+   `POST /api/mcp-connections/:connectionId/reconnect`. Readiness
    comes from `GET /api/mcp-connections/oauth/providers`; when a provider is
    not configured, Connect/Reauthorize/Retry is disabled with a visible
    explanation instead of a dead button.
@@ -268,6 +270,14 @@ version control. The single exhaustive env documentation lives in the root
 8. **Marketplace OAuth installs** create a row with `oauthStatus="none"`
    ("needs Connect"); `pending` is only set while a real authorization flow is
    in progress via `oauth/start`.
+
+### Connection diagnostics and Reconnect
+
+MCP connection failures expose a typed, metadata-only diagnostic surface:
+
+- **Persisted last error**: connect, test and reconnect failures write the additive `lastError` (short sanitized text), `lastErrorCode` (closed code set) and `lastErrorAt` (timestamp) fields; a successful connect clears them. `GET /api/mcp-connections/statuses` returns them sanitized along with a derived `hintKey` for localized UI hints. Raw exception messages, upstream response bodies, headers and tokens are never stored or returned.
+- **Metadata-only logs**: structured MCP events record the event name, `connectionId`, connection name, transport, phase, sanitized host+path (no query string or userinfo), HTTP status/method when present, `code`/`category` and `durationMs` — never headers, tokens, secrets or upstream bodies.
+- **Reconnect**: `POST /api/mcp-connections/:connectionId/reconnect` reconnects through the stored connection (cross-organization or unknown ids answer `404`; a disabled connection or non-authorized OAuth row answers `409`). Automatic reconnects run on the existing pg-boss `reaper_mcp` five-minute cron only for enabled, authorized and refreshable connections — no new timer.
 
 ### Desktop posture
 
@@ -374,10 +384,11 @@ the consent screen's audience and the user-count ceiling.
 ### Known quirk
 
 On OAuth connection rows the MCP-transport `mcpClient` reconnect attempts
-log a benign `Failed to connect` line after a successful Connect (OAuth
-connections have no MCP-transport URL to dial; OAuth state is available from
-the status API, not from a badge in this UI version). This is a known
-first-party-tools quirk, not an error.
+emit a benign, metadata-only reconnect event (event name, connection id/name,
+transport, host+path and code/category — no raw error text or body) after a
+successful Connect (OAuth connections have no MCP-transport URL to dial; OAuth
+state is available from the status API, not from a badge in this UI version).
+This is a known first-party-tools quirk, not an error.
 
 ---
 

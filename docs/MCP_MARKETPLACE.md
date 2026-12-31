@@ -133,9 +133,9 @@ Navigate to **Tools → Platform → MCP connections** — the standalone route 
 | **Name** | The connection's display name |
 | **URL** | The server URL |
 | **Transport** | Transport type: SSE (`sse`) or streamable HTTP (`streamable-http`) — these are the only two transport types offered in the UI (stdio is excluded from the UI) |
-| **Status** | A text badge showing the translated live status (`Connected`, `Connecting…`, `Disconnected`, `Error`), using `variant="default"` when connected and `variant="outline"` otherwise. When the connection reports one, a `Last error: ...` line in destructive text appears beneath the row. |
+| **Status** | A text badge showing the translated live status (`Connected`, `Connecting…`, `Disconnected`, `Error`), using `variant="default"` when connected and `variant="outline"` otherwise. When the connection reports one, a diagnostics block appears beneath the row: a localized hint derived from the classified `lastErrorCode`, the sanitized `lastError` technical line and a timestamp (`lastErrorAt`). |
 | **Enabled** | Toggle switch to enable or disable the connection |
-| **Actions** | Test, Edit, Delete buttons |
+| **Actions** | Test, Reconnect (shown only for enabled, authorized/expiring OAuth rows), Edit, Delete buttons |
 
 ### Enabling and Disabling
 
@@ -148,13 +148,25 @@ Toggle the switch next to a connection to enable or disable it:
 Connection status is not polled on a timer: the shared query has a 15-second `staleTime` and re-reads when the page mounts. Status meanings:
 - **Connected**: Connection is active and tools are available.
 - **Disconnected**: Connection is disabled or never successfully connected.
-- **Error**: Connection attempt failed; the badge reads "Error" like any other status (there is no red dot and no tooltip). When the API reports one, the row's `Last error: ...` line carries the specific message; otherwise run the Test action.
+- **Error**: Connection attempt failed; the badge reads "Error" like any other status (there is no red dot and no tooltip). When the API reports one, the row's diagnostics block shows a localized hint by classified error code, the sanitized last error and its timestamp; otherwise run the Test action.
+
+The last error is **sanitized** and **persisted across restarts**: connect, test and reconnect failures write the additive `lastError`, `lastErrorCode` and `lastErrorAt` fields, and a successful connect clears them. `GET /api/mcp-connections/statuses` returns them sanitized together with a derived `hintKey`; raw exception text, upstream response bodies, tokens and headers are never stored or displayed.
 
 ### Testing a Connection
 
 Click the **Test** text link button next to a connection. The system disconnects, reconnects, and reports the result:
-- **Success**: A toast reports "{{count}} tools available" (or "Connection succeeded" when the server does not report a count).
-- **Failure**: A toast shows the server's error message, or "Connection failed" when none is returned. The test has a 10-second timeout.
+- **Success**: A toast reports "{{count}} tools available" (or "Connection succeeded" when the server does not report a count). A connection that exposes **zero tools** is a success with an `empty_tools` warning, so an empty tool list is not mistaken for a healthy integration.
+- **Failure**: A toast shows a localized classified hint for the error code (with a generic "Connection failed" fallback), never the raw server `result.error`; the sanitized error is also persisted to the row diagnostics. The test has a 10-second timeout.
+
+### Reconnecting a Connection
+
+The **Reconnect** action calls `POST /api/mcp-connections/:connectionId/reconnect`. It is offered only for enabled connections and for authorized or expiring OAuth rows (a disabled row or a non-authorized OAuth row is rejected with `409`). The server reconnects through the stored connection configuration, returns the same classified result as Test and invalidates the connection queries so the row reflects the fresh status and last error.
+
+Automatic reconnects run on the existing pg-boss `reaper_mcp` five-minute cron — there is no separate timer. The reconnect sweep considers only **enabled** connections that are **authorized** and, for OAuth, refreshable (a provider with `refreshable: false` is skipped); it never retries disabled, pending or revoked rows, and reuses the existing per-connection coordination lock so it does not race an explicit refresh or connect.
+
+### Understanding "Error POSTing to endpoint (HTTP ...)"
+
+The MCP SDK's Streamable HTTP transport can surface a message such as `Error POSTing to endpoint (HTTP 401)`. This is a generic transport failure, not a diagnosis: it can mean a missing or wrong authentication header, a wrong path or transport type (for example `/sse` vs Streamable HTTP), or a server/network refusal. The raw upstream response body is never displayed or stored — the connection diagnostics show only the classified sanitized error (`http_401`, `http_404`, `http_5xx`, `tls`, `timeout`, …) and its localized hint, which points to the likely cause.
 
 Testing is useful for verifying that a server is reachable and has the expected tools.
 
