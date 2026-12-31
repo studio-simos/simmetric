@@ -56,6 +56,9 @@ interface PollToken {
   attempts: number;
 }
 
+/** Where an errored entry failed — drives what retry must do (WR-03). */
+type AttachmentErrorSource = "upload" | "poll" | "server";
+
 /**
  * Storage only ever holds id-bearing, non-cancelled entries (a draft cannot
  * resume an upload, and a cancelled document must not resurrect on reload).
@@ -95,6 +98,8 @@ export function useChatAttachment(
   const uploadsRef = useRef<Map<string, AbortController>>(new Map());
   /** Original File per entry key, retained so a failed upload can be retried. */
   const filesRef = useRef<Map<string, File>>(new Map());
+  /** Why an entry last errored — disambiguates re-poll vs re-upload (WR-03). */
+  const errorSourceRef = useRef<Map<string, AttachmentErrorSource>>(new Map());
   /** One poll token per document id. */
   const pollsRef = useRef<Map<string, PollToken>>(new Map());
   /** Bumped on every scope switch/unmount: a stale callback does nothing. */
@@ -153,6 +158,7 @@ export function useChatAttachment(
       pollsRef.current.set(documentId, token);
 
       const giveUp = (): void => {
+        errorSourceRef.current.set(entryKey, "poll");
         updateEntry(entryKey, {
           status: "error",
           error: tRef.current("chat.attachment.processingTimeout"),
@@ -183,6 +189,7 @@ export function useChatAttachment(
             return;
           }
           if (response.status === "failed") {
+            errorSourceRef.current.set(entryKey, "server");
             updateEntry(entryKey, {
               status: "error",
               error: tRef.current("chat.attachment.failed"),
@@ -268,6 +275,7 @@ export function useChatAttachment(
       const generation = generationRef.current;
       const controller = new AbortController();
       uploadsRef.current.set(entryKey, controller);
+      errorSourceRef.current.delete(entryKey);
       updateEntry(entryKey, { status: "uploading", progress: 0, error: null });
 
       void (async () => {
@@ -307,6 +315,7 @@ export function useChatAttachment(
           }
           if (controller.signal.aborted || generation !== generationRef.current) return;
           if (failure instanceof DOMException && failure.name === "AbortError") return;
+          errorSourceRef.current.set(entryKey, "upload");
           updateEntry(entryKey, {
             status: "error",
             error:
@@ -357,14 +366,25 @@ export function useChatAttachment(
 
       const attachmentKey: AttachmentKey = { workspaceId, chatId };
       const retained = filesRef.current.get(key);
-      if (retained && (entry.status === "error" || (entry.status === "uploading" && !entry.id))) {
-        // Re-upload the retained File under the same entry key (no duplicate).
+      const errorSource = errorSourceRef.current.get(key);
+      // WR-03: an entry with no server id failed during upload — re-upload
+      // the retained File under the same entry key. A server-reported
+      // ingestion failure is terminal, so a retained original is re-uploaded
+      // as well. Any other error with a document id (poll timeout, transient
+      // poll failure) re-polls the existing document instead of restarting
+      // ingestion from zero and orphaning the original row.
+      const reupload =
+        retained !== undefined &&
+        (entry.id === null || (entry.status === "error" && errorSource === "server"));
+      if (reupload) {
         uploadsRef.current.get(key)?.abort();
         uploadsRef.current.delete(key);
+        errorSourceRef.current.delete(key);
         startUpload(key, retained, attachmentKey);
         return;
       }
       if (entry.id) {
+        errorSourceRef.current.delete(key);
         updateEntry(key, { status: "processing", error: null });
         poll(entry.id, entry.key, attachmentKey);
       }
@@ -377,6 +397,7 @@ export function useChatAttachment(
       const entry = documentsRef.current.find((doc) => doc.key === key);
       if (!entry) return;
       filesRef.current.delete(key);
+      errorSourceRef.current.delete(key);
 
       const abortLocal = (): void => {
         uploadsRef.current.get(key)?.abort();
@@ -449,6 +470,7 @@ export function useChatAttachment(
                   error: null,
                 });
               } else if (response.status === "failed") {
+                errorSourceRef.current.set(key, "server");
                 updateEntry(key, {
                   status: "error",
                   error: tRef.current("chat.attachment.failed"),
