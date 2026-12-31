@@ -1447,7 +1447,7 @@ export const BASELINE_SNAPSHOT: Record<string, { count: number; sha256: string }
   "routes/push.ts": { count: 4, sha256: "591d0e550a66083054416b85b782d9e8caf4330ab0a4ef68041c09448de365ff" },
   "routes/quota.ts": { count: 6, sha256: "f71e494c456eb7520498aa84218fee083ec10a5ef92f25ebfb36e706374c18d9" },
   "routes/roles.ts": { count: 11, sha256: "60682f1f8c583e9b345a15123fc2c7c4bd02f8ff8cbe36aaf87d3f8ac1751379" },
-  "routes/settings.ts": { count: 9, sha256: "cbceceb1133829ff1c4c5fbece7b2e135e0b839e328239aadfd34d835e12747c" },
+  "routes/settings.ts": { count: 10, sha256: "27ff9a1bbd21c78de27ad82277bfc890fbe6694a46d6e2da4e5b205ea8666d11" },
   "routes/skills.ts": { count: 7, sha256: "ce484df23c2a1fa9dcc8732693c867d50ac15a441d194078c2d9a8bf36eae01f" },
   "routes/synthesis.ts": { count: 9, sha256: "d79f9c1b0a9a108f9542a57819a926d10baf6b1247f2b3746691a3f07eece364" },
   "routes/system.ts": { count: 11, sha256: "54f11fd4aa0f7b33ed4c7fe1accdcbdf6e06878fa5fdf7284a093cb2d37d5a01" },
