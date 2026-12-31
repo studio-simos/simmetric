@@ -47,3 +47,26 @@ it("links intermediate segments when they have a target", async () => {
   expect(await screen.findByRole("link", { name: "Widget" })).toHaveAttribute("href", "/widgets");
   expect(screen.getByRole("navigation", { name: "Percorso di navigazione" })).toBeInTheDocument();
 });
+
+it("truncates intermediates and keeps separators fixed for 320px", async () => {
+  await renderTrail([{ label: "Widget", to: "/widgets" }, { label: "Nuovo" }]);
+  const link = await screen.findByRole("link", { name: "Widget" });
+  expect(link).toHaveClass("min-w-0", "truncate");
+  expect(link).not.toHaveClass("shrink-0");
+
+  const separators = screen.getAllByText("/");
+  expect(separators).toHaveLength(2);
+  for (const separator of separators) {
+    expect(separator).toHaveClass("shrink-0");
+  }
+
+  const heading = screen.getByRole("heading", { name: "Nuovo" });
+  expect(heading).toHaveClass("min-w-0", "truncate");
+});
+
+it("truncates a non-clickable intermediate", async () => {
+  await renderTrail([{ label: "Skills" }, { label: "Nuova skill" }]);
+  const label = await screen.findByText("Skills");
+  expect(label).toHaveClass("min-w-0", "truncate");
+  expect(label).not.toHaveClass("shrink-0");
+});

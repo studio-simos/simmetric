@@ -44,24 +44,24 @@ export function PageBreadcrumbs({ items }: { items: BreadcrumbItem[] }): ReactNo
         return (
           <Fragment key={index}>
             {index > 0 ? (
-              <span aria-hidden="true" className="text-muted-foreground">
+              <span aria-hidden="true" className="shrink-0 text-muted-foreground">
                 /
               </span>
             ) : null}
             {current ? (
-              <h1 aria-current="page" className="truncate font-semibold">
+              <h1 aria-current="page" className="min-w-0 truncate font-semibold">
                 {item.label}
               </h1>
             ) : item.to ? (
               <Link
                 to={item.to}
                 {...(item.params === undefined ? {} : { params: item.params })}
-                className="shrink-0 text-muted-foreground hover:text-foreground"
+                className="min-w-0 truncate text-muted-foreground hover:text-foreground"
               >
                 {item.label}
               </Link>
             ) : (
-              <span className="shrink-0 text-muted-foreground">{item.label}</span>
+              <span className="min-w-0 truncate text-muted-foreground">{item.label}</span>
             )}
           </Fragment>
         );
