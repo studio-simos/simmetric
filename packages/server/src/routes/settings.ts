@@ -5,6 +5,9 @@
 
 import { Router, type Request, type Response } from "express";
 import { timingSafeEqual } from "crypto";
+import { Agent } from "node:http";
+import { Agent as HttpsAgent } from "node:https";
+import axios from "axios";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
@@ -32,6 +35,7 @@ import {
   NON_ADMIN_SETTINGS_READ_KEYS,
   orgIdQuerySchema,
   vectorDbTestSchema,
+  webSearchTestSchema,
   dlpModelSettingSchema,
 } from "@simmetric-chat/shared";
 import { sendTestEmail } from "../services/mailService";
@@ -48,6 +52,14 @@ import {
   type ResolvedDlpModel,
 } from "../services/dlpModelService";
 import { isImageEgressBlocked } from "../services/images/egressGuard";
+import { normalizeSearxngUrl, SEARXNG_TIMEOUT_MS } from "../services/webSearchUrl";
+import {
+  classifyWebSearchResponse,
+  classifyWebSearchError,
+  WEB_SEARCH_DETAIL,
+  type WebSearchTestResult,
+} from "../services/webSearchErrorClassifier";
+import { assertSafeProbeUrl, createPinnedLookup } from "../utils/ssrfGuard";
 
 const router = Router();
 
@@ -864,6 +876,89 @@ router.post("/vector-db-test", requireAdmin, async (req, res) => {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });
+  }
+});
+
+// POST /api/system/settings/web-search-test — requireAdmin-gated diagnostic
+// action (Phase 292, SEARCH-03, D-06/D-07/D-08). Tests a draft SearXNG URL
+// (test-before-save); an absent/empty draft resolves like the runtime
+// (SystemConfig searxng_url → env SEARXNG_URL). The endpoint is a diagnostic:
+// it is NOT gated by ALLOW_WEB_SEARCH and performs no config/cache/audit write.
+// 400 is reserved for schema-shape failures; every URL/network outcome answers
+// 200 with the closed { ok, code, status?, detail? } shape. `detail` is a fixed
+// phrase — never the upstream body, headers, key, query or userinfo.
+// SSRF guard allows loopback/private (the internal compose instance) while
+// cloud-metadata/link-local/ULA stay blocked; the validated IP is pinned via
+// createPinnedLookup so Host/TLS SNI keep the original hostname (D-07).
+router.post("/web-search-test", requireAdmin, async (req, res) => {
+  const parsed = webSearchTestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  // Draft test-before-save; empty/absent resolves as the runtime does.
+  const draftUrl = parsed.data.url?.trim() ?? "";
+  let rawUrl = draftUrl;
+  if (rawUrl === "") {
+    rawUrl = (await getSetting("searxng_url")).value || getEnv().SEARXNG_URL;
+  }
+
+  const normalized = normalizeSearxngUrl(rawUrl);
+  if (!normalized) {
+    const result: WebSearchTestResult = {
+      ok: false,
+      code: "invalid_url",
+      detail: WEB_SEARCH_DETAIL.invalid_url,
+    };
+    res.status(200).json(result);
+    return;
+  }
+
+  // SSRF validation + DNS pinning. The guard returns a URL whose hostname is
+  // the pinned IP; we only consume that IP and connect to the ORIGINAL
+  // normalized URL through a pinned lookup (Pitfall 6: keeps Host/SNI intact).
+  let pinnedIp: string;
+  try {
+    const safeUrl = await assertSafeProbeUrl(normalized.toString(), {
+      allowLoopback: true,
+      allowPrivate: true,
+    });
+    const hostname = safeUrl.hostname;
+    pinnedIp =
+      hostname.startsWith("[") && hostname.endsWith("]")
+        ? hostname.slice(1, -1)
+        : hostname;
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    const code = message === "Could not resolve hostname" ? "dns" : "invalid_url";
+    const result: WebSearchTestResult = {
+      ok: false,
+      code,
+      detail: WEB_SEARCH_DETAIL[code],
+    };
+    res.status(200).json(result);
+    return;
+  }
+
+  const lookup = createPinnedLookup(pinnedIp);
+  const isHttps = normalized.protocol === "https:";
+  const httpAgent = isHttps ? undefined : new Agent({ lookup });
+  const httpsAgent = isHttps ? new HttpsAgent({ lookup }) : undefined;
+
+  try {
+    const resp = await axios.get(normalized.toString(), {
+      params: { q: "simmetric-test", format: "json", pageno: 1 },
+      timeout: SEARXNG_TIMEOUT_MS,
+      validateStatus: () => true,
+      ...(httpAgent ? { httpAgent } : {}),
+      ...(httpsAgent ? { httpsAgent } : {}),
+    });
+    const result = classifyWebSearchResponse(resp.status, resp.data);
+    res.status(200).json(result);
+  } catch (err: unknown) {
+    const result = classifyWebSearchError(err);
+    res.status(200).json(result);
   }
 });
 

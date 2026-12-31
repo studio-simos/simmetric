@@ -68,7 +68,7 @@ export type {
 export { bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema, documentAclSchema, documentAclModeSchema, documentAclRoleSchema } from "./document.schema";
 export type { DocumentAclMode, DocumentAclRole, DocumentAclInput } from "./document.schema";
 
-export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, languagePolicySchema, avatarCapSchema, adminPrivacySettingSchema, adminPrivacyModeSchema, showServerErrorsSettingSchema, resolveShowServerErrors, resolveDlpEnabledValue } from "./config.schema";
+export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, webSearchTestSchema, languagePolicySchema, avatarCapSchema, adminPrivacySettingSchema, adminPrivacyModeSchema, showServerErrorsSettingSchema, resolveShowServerErrors, resolveDlpEnabledValue } from "./config.schema";
 export type { ConfigKey, SetConfigInput, LanguagePolicyInput, AvatarCapInput, AdminPrivacySettingInput, AdminPrivacyMode, ShowServerErrorsSettingInput } from "./config.schema";
 
 // Phase 279 (SEC-01..04) — core TOTP MFA request + policy contracts.

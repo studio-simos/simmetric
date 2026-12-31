@@ -27,6 +27,19 @@ export const vectorDbTestSchema = z.object({
 });
 
 /**
+ * Phase 292 (SEARCH-03, D-06) — body of POST /api/system/settings/web-search-test.
+ *
+ * A present non-empty `url` is tested as a draft (test-before-save, the
+ * vector-db-test/mail-test precedent); an absent or empty value resolves like
+ * the runtime (SystemConfig searxng_url then env SEARXNG_URL). 400 is reserved
+ * for schema-shape failures only; URL/scheme/credential/SSRF rejections answer
+ * 200 `{ ok: false, code: "invalid_url" }` (Open Question 2, resolved).
+ */
+export const webSearchTestSchema = z.object({
+  url: z.string().optional(),
+});
+
+/**
  * Phase 274 (D-07) — admin privacy mode skeleton. Semantics:
  *  - "full": admins keep the workspace bypass (legacy behavior).
  *  - "explicit" (default): admins access only workspaces they own or for which
