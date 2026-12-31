@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import { ApiError } from "@/lib/api";
+import { breadcrumbTargets } from "@/lib/breadcrumbs";
 import type { DocumentSummary } from "@/lib/document-types";
 import { useMenuSections, useMe } from "@/queries/use-auth";
 import { useArchives } from "@/queries/use-archives";
@@ -161,7 +162,7 @@ export function DocumentsPage() {
             ) : null}
             {canUpload && canRead ? (
               <Button asChild size="sm">
-                <Link to="/uploads" data-testid="documents-upload-cta">
+                <Link to={breadcrumbTargets.uploads.to} data-testid="documents-upload-cta">
                   <Upload className="sm:hidden" aria-hidden="true" />
                   <span className="sr-only sm:not-sr-only">
                     {t("knowledge.documents.upload")}
@@ -241,7 +242,7 @@ export function DocumentsPage() {
             <p className="text-sm text-muted-foreground">{t("knowledge.documents.empty")}</p>
             {canUpload ? (
               <Button asChild>
-                <Link to="/uploads" data-testid="documents-upload-cta-empty">
+                <Link to={breadcrumbTargets.uploads.to} data-testid="documents-upload-cta-empty">
                   {t("knowledge.documents.upload")}
                 </Link>
               </Button>

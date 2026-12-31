@@ -19,6 +19,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { ApiError } from "@/lib/api";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import { MCP_TRANSPORTS, type McpConnection, type McpTransport } from "@/lib/mcp-types";
 import { useMe } from "@/queries/use-auth";
 import {
@@ -70,6 +71,7 @@ function destinationOf(connection: McpConnection | null): string {
  */
 export function McpConnectionFormPage({ connectionId }: { connectionId?: string }): ReactNode {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const navigate = useNavigate();
   const me = useMe();
   const isEdit = connectionId !== undefined;
@@ -734,7 +736,7 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
   return (
     <FormPage
       items={[
-        { label: t("routeMeta.mcpConnections.title"), to: "/mcp-connections" },
+        breadcrumbLink(breadcrumbTargets.mcpConnections, t, reach),
         {
           label: isEdit
             ? (connection?.name ?? t("routeMeta.mcpConnectionEdit.title"))

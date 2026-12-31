@@ -13,6 +13,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import { breadcrumbTargets, isBreadcrumbTargetReachable } from "@/lib/breadcrumbs";
 import { mutationErrorMessage } from "@/lib/mutation-error";
 import type { DraftDestination } from "@/lib/upload-draft-types";
 import { resolveUploadGate } from "@/lib/upload-gate";
@@ -54,14 +55,15 @@ export function UploadsPage() {
   const meQuery = useMe();
   const menuSectionsQuery = useMenuSections();
   const menuSections = menuSectionsQuery.data?.menuSections;
+  const reach = { menuSections };
   const settingsQuery = useSystemSettings();
   const { workspaceId } = useCurrentWorkspace(workspacesQuery.data);
 
   const workspace = workspacesQuery.data?.find((item) => item.id === workspaceId) ?? null;
   const permissions = meQuery.data?.permissions ?? [];
   const isAdmin = permissions.includes("admin:settings");
-  const showDocumentsLink = !Array.isArray(menuSections) || menuSections.includes("documents");
-  const showWikiLink = !Array.isArray(menuSections) || menuSections.includes("knowledgeBase");
+  const showDocumentsLink = isBreadcrumbTargetReachable(breadcrumbTargets.documents, reach);
+  const showWikiLink = isBreadcrumbTargetReachable(breadcrumbTargets.wiki, reach);
   const canWrite = permissions.includes("document:write");
   const canArchive = permissions.includes("archive:write");
   const allowNonAdminUpload = settingsQuery.data?.find(
@@ -260,14 +262,14 @@ export function UploadsPage() {
           <div className="flex flex-wrap items-center gap-2">
             {showDocumentsLink ? (
               <Button asChild size="sm" variant="secondary">
-                <Link to="/documents" data-testid="uploads-documents-link">
+                <Link to={breadcrumbTargets.documents.to} data-testid="uploads-documents-link">
                   {t("knowledge.uploads.crossLink.documents")}
                 </Link>
               </Button>
             ) : null}
             {showWikiLink ? (
               <Button asChild size="sm" variant="secondary">
-                <Link to="/knowledge-base" data-testid="uploads-wiki-link">
+                <Link to={breadcrumbTargets.wiki.to} data-testid="uploads-wiki-link">
                   {t("knowledge.uploads.crossLink.wiki")}
                 </Link>
               </Button>

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
+import { breadcrumbTargets } from "@/lib/breadcrumbs";
 import { hasDlpPlaceholders, isTerminalStatus, type DocumentText } from "@/lib/document-types";
 import { useMe } from "@/queries/use-auth";
 import { useDocumentAcl, useDocumentText, useUpdateDocumentText } from "@/queries/use-documents";
@@ -28,7 +29,7 @@ function ViewerShell({ children }: { children: ReactNode }) {
     <div className="flex min-h-full flex-col">
       <PageHeader actions={<PageActions />}>
         <Button asChild variant="ghost" size="sm">
-          <Link to="/documents">
+          <Link to={breadcrumbTargets.documents.to}>
             <ArrowLeft className="mr-1 h-4 w-4" />
             {t("knowledge.document.back")}
           </Link>

@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import { MARKETPLACE_TRANSPORTS, VERIFICATION_TIERS } from "@/lib/marketplace-types";
 import type {
   CreateMarketplaceEntryInput,
@@ -48,6 +49,7 @@ const EMPTY: CreateMarketplaceEntryInput = {
  */
 export function MarketplaceCreatePage() {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const navigate = useNavigate();
   const me = useMe();
   const isAdmin = (me.data?.permissions ?? []).includes("admin:settings");
@@ -59,7 +61,7 @@ export function MarketplaceCreatePage() {
   const canSubmit = form.name.trim().length > 0 && form.url.trim().length > 0 && !create.isPending;
 
   const items = [
-    { label: t("marketplace.title"), to: "/mcp-marketplace" as const },
+    breadcrumbLink(breadcrumbTargets.marketplace, t, reach),
     { label: t("marketplace.create.title") },
   ];
 
