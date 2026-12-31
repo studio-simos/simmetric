@@ -36,6 +36,12 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
 import { isOAuthAuthorizedRow } from "./mcpOauthStatus";
+// Phase 290 (DIAG-02, D-09/D-11/D-12): metadata-only reconnect/probe logs and
+// persisted classified lastError* — no new timer, the pg-boss cron remains the
+// only driver.
+import { resolveProvider } from "./oauthProviderRegistry";
+import { classifyMcpError, sanitizeUrlForLog } from "./mcpErrorClassifier";
+import { recordMcpConnectionFailure, logMcpEvent } from "./mcpLastErrorService";
 
 // Phase 185 D-09: jobs run OUTSIDE the request ALS — org is resolved FROM THE
 // ROW (never the ambient tenant-context read); ambient reads in jobs are bugs (Pitfall 8).
@@ -82,6 +88,7 @@ export async function runReaperCycle(): Promise<{ probed: number; stale: number 
     // Without this, a skill's `execute` closure could fire a `callTool` on the
     // same Client while the reaper is mid-`listTools`, and the SDK Client is
     // not documented as safe for concurrent listTools + callTool.
+    const probeStartedAt = Date.now();
     try {
       const staleDetected = await withConnectionLock(id, async () => {
         // Re-check connected inside the lock: a concurrent disconnect may
@@ -98,10 +105,28 @@ export async function runReaperCycle(): Promise<{ probed: number; stale: number 
       });
 
       if (staleDetected) {
-        // Empty tool list — treat as stale per D-05.
-        logger.warn("[mcp-reaper] Empty tool list, disconnecting stale connection", {
-          connectionId: id,
+        // Empty tool list — treat as stale per D-05. Phase 290 (D-07/D-08):
+        // record the classified empty_tools failure before disconnecting.
+        await recordMcpConnectionFailure(id, new Error("empty tools"), {
+          code: "empty_tools",
+          phase: "probe",
+          name: state.connectionName,
+          transport: state.effectiveTransport,
+          durationMs: Date.now() - probeStartedAt,
         });
+        logMcpEvent(
+          "mcp.probe",
+          {
+            connectionId: id,
+            name: state.connectionName,
+            transport: state.effectiveTransport,
+            phase: "probe",
+            code: "empty_tools",
+            category: "empty",
+            durationMs: Date.now() - probeStartedAt,
+          },
+          "warn",
+        );
         await disconnectMCPServer(id);
         stale += 1;
       }
@@ -109,20 +134,46 @@ export async function runReaperCycle(): Promise<{ probed: number; stale: number 
     } catch (err: unknown) {
       // D-05: probe failure → disconnect delete-first. The mutex inside
       // disconnectMCPServer prevents a concurrent toggle from double-closing.
-      logger.warn("[mcp-reaper] Probe failed, disconnecting", {
-        connectionId: id,
-        error: err instanceof Error ? err.message : String(err),
+      // Phase 290 (D-07/D-08/D-09): classify/sanitize, persist the failure and
+      // log metadata only — never the raw err.message (body/token/query).
+      const durationMs = Date.now() - probeStartedAt;
+      const classification = classifyMcpError(err, { phase: "probe" });
+      await recordMcpConnectionFailure(id, err, {
+        phase: "probe",
+        name: state.connectionName,
+        transport: state.effectiveTransport,
+        durationMs,
       });
+      logMcpEvent(
+        "mcp.probe",
+        {
+          connectionId: id,
+          name: state.connectionName,
+          transport: state.effectiveTransport,
+          phase: "probe",
+          code: classification.code,
+          category: classification.category,
+          durationMs,
+        },
+        "warn",
+      );
       try {
         await disconnectMCPServer(id);
         stale += 1;
       } catch (disconnectErr: unknown) {
         // disconnectMCPServer swallows close errors internally, but guard the
         // call itself so the cycle never aborts on a single bad disconnect.
-        logger.warn("[mcp-reaper] disconnect after probe failure threw", {
-          connectionId: id,
-          error: disconnectErr instanceof Error ? disconnectErr.message : String(disconnectErr),
-        });
+        const disconnectClassification = classifyMcpError(disconnectErr, { phase: "probe" });
+        logMcpEvent(
+          "mcp.disconnect",
+          {
+            connectionId: id,
+            phase: "probe",
+            code: disconnectClassification.code,
+            category: disconnectClassification.category,
+          },
+          "warn",
+        );
       }
     }
   }
@@ -151,7 +202,17 @@ export async function runReaperCycle(): Promise<{ probed: number; stale: number 
 export async function runReconnectCycle(): Promise<{ candidates: number }> {
   const enabled = await prisma.mCPConnection.findMany({
     where: { enabled: true },
-    select: { id: true, name: true, authType: true, oauthStatus: true, credentialsEncrypted: true },
+    select: {
+      id: true,
+      name: true,
+      url: true,
+      transportType: true,
+      authType: true,
+      oauthStatus: true,
+      oauthProvider: true,
+      credentialsEncrypted: true,
+      tokenExpiresAt: true,
+    },
   });
 
   let candidates = 0;
@@ -159,25 +220,82 @@ export async function runReconnectCycle(): Promise<{ candidates: number }> {
     // Phase 270 (D-11/D-13): never probe an OAuth row that is not authorized
     // or has no stored blob — no reconnect attempt, no repeated error noise.
     if (!isOAuthAuthorizedRow(conn)) continue;
+    // Phase 290 (D-11): an OAuth row whose provider cannot refresh is skipped
+    // entirely — reconnect would only replay a dead/expired grant.
+    if (conn.authType === "oauth" && conn.oauthProvider) {
+      const def = resolveProvider(conn.oauthProvider);
+      if (def && def.refreshable === false) {
+        logger.info("[mcp-reaper] Skipping non-refreshable OAuth connection", {
+          event: "mcp.reconnect.skip",
+          connectionId: conn.id,
+          name: conn.name,
+          transport: conn.transportType,
+          phase: "reconnect",
+          hostPath: sanitizeUrlForLog(conn.url),
+          reason: "non_refreshable",
+        });
+        continue;
+      }
+    }
     const state = getActiveConnectionState(conn.id);
     if (state && state.connected) continue; // already healthy — skip
     candidates += 1;
+    const hostPath = sanitizeUrlForLog(conn.url);
     // Fire-and-forget: dead/slow hosts do not block the sweep or the next cycle.
     connectMCPServer(conn.id)
       .then((r) => {
         if (r.tools.length > 0) {
-          logger.info("[mcp-reaper] Reconnected MCP connection", {
+          logMcpEvent("mcp.reconnect", {
             connectionId: conn.id,
             name: conn.name,
-            tools: r.tools.length,
+            transport: conn.transportType,
+            phase: "reconnect",
+            hostPath,
+            toolCount: r.tools.length,
           });
+          return;
         }
+        // Empty result: carry the classified code when the connect returned one.
+        const classification = r.code
+          ? classifyMcpError(undefined, { phase: "reconnect", hostPath, code: r.code })
+          : null;
+        logMcpEvent(
+          "mcp.reconnect",
+          {
+            connectionId: conn.id,
+            name: conn.name,
+            transport: conn.transportType,
+            phase: "reconnect",
+            hostPath,
+            toolCount: 0,
+            code: classification?.code ?? null,
+            category: classification?.category ?? null,
+          },
+          "warn",
+        );
       })
-      .catch((err: unknown) => {
-        logger.warn("[mcp-reaper] Reconnect attempt failed", {
-          connectionId: conn.id,
+      .catch(async (err: unknown) => {
+        // Phase 290 (D-09): metadata-only — never the raw err.message.
+        const classification = classifyMcpError(err, { phase: "reconnect", hostPath });
+        logMcpEvent(
+          "mcp.reconnect",
+          {
+            connectionId: conn.id,
+            name: conn.name,
+            transport: conn.transportType,
+            phase: "reconnect",
+            hostPath,
+            code: classification.code,
+            category: classification.category,
+          },
+          "warn",
+        );
+        // Persist the defensive failure too (best-effort, never throws).
+        await recordMcpConnectionFailure(conn.id, err, {
+          url: conn.url,
           name: conn.name,
-          error: err instanceof Error ? err.message : String(err),
+          transport: conn.transportType,
+          phase: "reconnect",
         });
       });
   }
@@ -237,15 +355,21 @@ export async function initMCPReaperScheduler(): Promise<void> {
         try {
           await runReconnectCycle();
         } catch (err: unknown) {
+          const classification = classifyMcpError(err, { phase: "reconnect" });
           logger.warn("[mcp-reaper] Reconnect sweep failed", {
-            error: err instanceof Error ? err.message : String(err),
+            phase: "reconnect",
+            code: classification.code,
+            category: classification.category,
           });
         }
       } catch (err: unknown) {
         // Pitfall 3: log + resolve (success) — do NOT re-throw. Re-throwing
         // would make pg-boss retry the job and could cause a retry storm.
+        const classification = classifyMcpError(err, { phase: "probe" });
         logger.error("[mcp-reaper] Reaper cycle failed", {
-          error: err instanceof Error ? err.message : String(err),
+          phase: "probe",
+          code: classification.code,
+          category: classification.category,
         });
       }
     }
