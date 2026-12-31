@@ -589,8 +589,9 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   // ── Phase 292 (SEARCH-05, D-08/D-11/D-12) — shared failure log ──────────
 
   it("failure log: 403 emits warn metadata with host+path and no query/key, while the audit keeps the query and the sanitized phrase", async () => {
-    const err403 = new Error("Request failed with status code 403");
-    (err403 as any).response = { status: 403, data: { detail: "Bearer secret-token-123" } };
+    const err403 = Object.assign(new Error("Request failed with status code 403"), {
+      response: { status: 403, data: { detail: "Bearer secret-token-123" } },
+    });
     mockAxiosGet.mockRejectedValue(err403);
 
     const { query, params } = baseParams();
