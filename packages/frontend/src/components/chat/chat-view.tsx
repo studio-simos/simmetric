@@ -57,7 +57,12 @@ import {
   readArchiveDraft,
   writeArchiveDraft,
 } from "@/lib/chat-archive-storage";
-import type { ChatMessage, ChatSummary, MessageStatus } from "@/lib/chat-types";
+import {
+  isChatErrorCode,
+  type ChatMessage,
+  type ChatSummary,
+  type MessageStatus,
+} from "@/lib/chat-types";
 import { isChatMissing } from "@/lib/chat-view-state";
 import {
   isPrivacyTargetLive,
@@ -515,6 +520,12 @@ export function ChatView({
     setPendingPrompt((current) => (current === null ? null : t("chat.promptHidden")));
   }, [threadId, pendingPrompt, sendChat.isStreaming, sendChat.state.done, t]);
 
+  // Phase 290 (D-05/D-06): live-only classified error detail for a new-chat
+  // error bubble; only a closed-enum code is attached.
+  const localErrorDetail =
+    stream.error && stream.errorCode && isChatErrorCode(stream.errorCode)
+      ? { code: stream.errorCode, detail: stream.errorDetail }
+      : undefined;
   const localMessages: ChatMessage[] =
     threadId === undefined && pendingPrompt !== null
       ? [
@@ -547,6 +558,7 @@ export function ChatView({
                   content: stream.content,
                   createdAt: pendingCreatedAt,
                   status: localAssistantStatus,
+                  ...(localErrorDetail ? { errorDetail: localErrorDetail } : {}),
                 },
               ]
             : []),

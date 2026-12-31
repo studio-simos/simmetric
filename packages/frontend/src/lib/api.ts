@@ -36,6 +36,11 @@ export class ApiError extends Error {
   code: string | undefined;
   /** Server correlation id (echoes the X-Request-Id response header). */
   requestId: string | null | undefined;
+  /**
+   * Phase 290 (D-06): additive sanitized chat error detail carried from a
+   * pre-SSE chat error body. Optional so existing callers are unchanged.
+   */
+  detail: string | null | undefined;
 
   constructor(
     status: number,
@@ -43,6 +48,7 @@ export class ApiError extends Error {
     details?: unknown,
     code?: string,
     requestId?: string | null,
+    detail?: string | null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -50,6 +56,7 @@ export class ApiError extends Error {
     this.details = details;
     this.code = code;
     this.requestId = requestId;
+    this.detail = detail;
   }
 }
 

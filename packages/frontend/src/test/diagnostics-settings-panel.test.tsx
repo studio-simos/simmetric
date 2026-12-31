@@ -88,7 +88,12 @@ function stubFetch(overrides: Scenario = {}) {
         typeof (echo as { enabled?: unknown }).enabled === "boolean"
       ) {
         currentEntries = [
-          { key: "SHOW_SERVER_ERRORS", value: String((echo as { enabled: boolean }).enabled) },
+          {
+            key: "SHOW_SERVER_ERRORS",
+            value: String((echo as { enabled: boolean }).enabled),
+            readOnly: false,
+            envOverridden: false,
+          },
         ];
       }
       return Promise.resolve(json(echo));
@@ -246,7 +251,11 @@ describe("DiagnosticsPanel", () => {
   });
 
   it("nello stato attivo mostra onHint e il toggle è acceso", async () => {
-    stubFetch({ entries: [{ key: "SHOW_SERVER_ERRORS", value: "true" }] });
+    stubFetch({
+      entries: [
+        { key: "SHOW_SERVER_ERRORS", value: "true", readOnly: false, envOverridden: false },
+      ],
+    });
     renderPanel();
 
     const toggle = await screen.findByRole("switch", { name: TOGGLE_LABEL });
@@ -353,7 +362,11 @@ describe("DiagnosticsPanel", () => {
   });
 
   it("readOnly disabilita il toggle e mostra la nota", async () => {
-    stubFetch({ entries: [{ key: "SHOW_SERVER_ERRORS", value: "true", readOnly: true }] });
+    stubFetch({
+      entries: [
+        { key: "SHOW_SERVER_ERRORS", value: "true", readOnly: true, envOverridden: false },
+      ],
+    });
     renderPanel();
 
     const toggle = await screen.findByRole("switch", { name: TOGGLE_LABEL });

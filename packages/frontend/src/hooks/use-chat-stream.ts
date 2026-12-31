@@ -8,6 +8,7 @@ import { fetchEventSource } from "@microsoft/fetch-event-source";
 
 import { apiPost, API_BASE, ApiError } from "@/lib/api";
 import { clearToken, getToken } from "@/lib/auth-token";
+import { isChatErrorCode } from "@/lib/chat-types";
 import { beginStreamActivity } from "@/lib/stream-activity";
 import {
   buildStreamBody,
@@ -181,14 +182,36 @@ export function useChatStream({
             if (response.ok) return;
             if (response.status === 401) clearToken();
             const parsed: unknown = await response.json().catch(() => ({}));
-            const raw = (parsed as { error?: unknown }).error;
+            const body = (parsed ?? {}) as Record<string, unknown>;
+            const raw = body["error"];
             const message =
               raw !== null && typeof raw === "object"
                 ? ((raw as { message?: string }).message ?? response.statusText)
                 : typeof raw === "string"
                   ? raw
                   : response.statusText;
-            throw new ApiError(response.status, message || "Streaming failed");
+            // Phase 290 (D-06): additive code/detail. Prefer the top-level
+            // string pair; when only the canonical nested envelope is present,
+            // accept its code only when it matches the closed taxonomy.
+            const topCode = typeof body["code"] === "string" ? body["code"] : undefined;
+            const topDetail = typeof body["detail"] === "string" ? body["detail"] : undefined;
+            let code = topCode;
+            if (
+              code === undefined &&
+              raw !== null &&
+              typeof raw === "object" &&
+              isChatErrorCode((raw as { code?: unknown }).code)
+            ) {
+              code = (raw as { code: string }).code;
+            }
+            throw new ApiError(
+              response.status,
+              message || "Streaming failed",
+              undefined,
+              code,
+              undefined,
+              topDetail,
+            );
           },
           onmessage(message) {
             const event: StreamEvent = { event: message.event, data: message.data };
@@ -215,10 +238,19 @@ export function useChatStream({
             }
           },
           onerror(error) {
-            stateRef.current = {
-              ...stateRef.current,
-              error: error instanceof Error ? error.message : "Streaming failed",
-            };
+            const previous = stateRef.current;
+            const message = error instanceof Error ? error.message : "Streaming failed";
+            if (error instanceof ApiError) {
+              stateRef.current = {
+                ...previous,
+                error: message,
+                errorCode: isChatErrorCode(error.code) ? error.code : null,
+                errorDetail: error.detail ?? null,
+              };
+            } else {
+              // Keep the existing errorCode/errorDetail untouched.
+              stateRef.current = { ...previous, error: message };
+            }
             commit();
             // Throwing stops `fetchEventSource` from retrying the request.
             throw error;

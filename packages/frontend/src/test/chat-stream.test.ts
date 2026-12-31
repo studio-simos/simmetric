@@ -71,6 +71,26 @@ describe("reduceStreamEvent", () => {
   it("sets an error without throwing on junk", () => {
     const s = reduceStreamEvent(createStreamState("c1"), ev("error", { error: "boom" }));
     expect(s.error).toBe("boom");
+    expect(s.errorCode).toBeNull();
+    expect(s.errorDetail).toBeNull();
+  });
+
+  it("reads additive error code and detail while keeping the generic fallback", () => {
+    const initial = createStreamState("c1");
+    expect(initial.errorCode).toBeNull();
+    expect(initial.errorDetail).toBeNull();
+    const s = reduceStreamEvent(
+      initial,
+      ev("error", { error: "boom", code: "provider_unreachable", detail: "upstream down" }),
+    );
+    expect(s.error).toBe("boom");
+    expect(s.errorCode).toBe("provider_unreachable");
+    expect(s.errorDetail).toBe("upstream down");
+
+    const fallback = reduceStreamEvent(initial, ev("error", {}));
+    expect(fallback.error).toBe("Streaming failed");
+    expect(fallback.errorCode).toBeNull();
+    expect(fallback.errorDetail).toBeNull();
   });
 
   it("leaves unknown events untouched", () => {

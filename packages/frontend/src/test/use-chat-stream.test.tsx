@@ -187,6 +187,96 @@ describe("useChatStream", () => {
     expect(finalState.done).toMatchObject({ chatId: "c9", messageId: "m2" });
   });
 
+  it("preserves pre-SSE code and detail from the error body into the state", async () => {
+    let handlers: { onopen?: (response: Response) => Promise<void>; onerror?: (error: unknown) => void } =
+      {};
+    fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+      handlers = options as typeof handlers;
+    });
+    const { result } = renderHook(() => useChatStream({ workspaceId: "w1", chatId: "c1" }));
+    await act(async () => {
+      await result.current.send({ content: "x" });
+    });
+    let failure: unknown;
+    await act(async () => {
+      try {
+        await handlers.onopen?.({
+          ok: false,
+          status: 503,
+          statusText: "Service Unavailable",
+          json: async () => ({ error: "Agent execution failed", code: "provider_unreachable", detail: "upstream down" }),
+        } as Response);
+      } catch (error) {
+        failure = error;
+      }
+      try {
+        handlers.onerror?.(failure);
+      } catch {
+        // onerror rethrows to stop fetchEventSource retries.
+      }
+    });
+    expect(result.current.state.error).toBe("Agent execution failed");
+    expect(result.current.state.errorCode).toBe("provider_unreachable");
+    expect(result.current.state.errorDetail).toBe("upstream down");
+  });
+
+  it("accepts a nested canonical code only when it matches the closed taxonomy", async () => {
+    let handlers: { onopen?: (response: Response) => Promise<void>; onerror?: (error: unknown) => void } =
+      {};
+    fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+      handlers = options as typeof handlers;
+    });
+    const { result } = renderHook(() => useChatStream({ workspaceId: "w1", chatId: "c1" }));
+    await act(async () => {
+      await result.current.send({ content: "x" });
+    });
+    let failure: unknown;
+    await act(async () => {
+      try {
+        await handlers.onopen?.({
+          ok: false,
+          status: 500,
+          statusText: "Internal Server Error",
+          json: async () => ({ error: { code: "internal_error", message: "boom" } }),
+        } as Response);
+      } catch (error) {
+        failure = error;
+      }
+      try {
+        handlers.onerror?.(failure);
+      } catch {
+        // onerror rethrows to stop fetchEventSource retries.
+      }
+    });
+    expect(result.current.state.errorCode).toBe("internal_error");
+    expect(result.current.state.errorDetail).toBeNull();
+
+    // A nested code outside the closed taxonomy is never adopted.
+    let secondFailure: unknown;
+    const second = renderHook(() => useChatStream({ workspaceId: "w1", chatId: "c1" }));
+    await act(async () => {
+      await second.result.current.send({ content: "x" });
+    });
+    await act(async () => {
+      try {
+        await handlers.onopen?.({
+          ok: false,
+          status: 500,
+          statusText: "Internal Server Error",
+          json: async () => ({ error: { code: "SOME_UNKNOWN_CODE", message: "boom" } }),
+        } as Response);
+      } catch (error) {
+        secondFailure = error;
+      }
+      try {
+        handlers.onerror?.(secondFailure);
+      } catch {
+        // onerror rethrows to stop fetchEventSource retries.
+      }
+    });
+    expect(second.result.current.state.errorCode).toBeNull();
+  });
+
   it("clears the status message once the stream closes", async () => {
     let handlers: {
       onmessage?: (e: { event: string; data: string }) => void;

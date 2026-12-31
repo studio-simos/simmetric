@@ -9,12 +9,13 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useChatStream, type SendInput } from "@/hooks/use-chat-stream";
 import type { StoredAttachment } from "@/lib/chat-attachment-storage";
 import { readMessages, writeMessages } from "@/lib/chat-messages-cache";
-import type {
-  ChatMessage,
-  ChatSummary,
-  MessageMetadata,
-  MessageStatus,
-  ResolvedWikilink,
+import {
+  isChatErrorCode,
+  type ChatMessage,
+  type ChatSummary,
+  type MessageMetadata,
+  type MessageStatus,
+  type ResolvedWikilink,
 } from "@/lib/chat-types";
 import type { StreamState } from "@/lib/chat-stream";
 import { queryKeys } from "@/lib/query-keys";
@@ -102,6 +103,20 @@ function assistantStatus(state: StreamState): MessageStatus {
   return "streaming";
 }
 
+/**
+ * Phase 290 (D-05/D-06): attach the live-only classified error detail to the
+ * ChatMessage root only for a failed run carrying a closed-enum code. Never
+ * goes into `buildMetadata` (persisted metadata stays unchanged).
+ */
+function chatErrorDetail(
+  state: StreamState,
+): ChatMessage["errorDetail"] | undefined {
+  if (assistantStatus(state) !== "error") return undefined;
+  const code = state.errorCode;
+  if (code === null || code === "" || !isChatErrorCode(code)) return undefined;
+  return { code, detail: state.errorDetail };
+}
+
 function buildOptimisticUserMessage(
   id: string,
   content: string,
@@ -177,6 +192,7 @@ function replaceStreamingAssistant(
   const serverIndex = serverId !== null ? messages.findIndex((m) => m.id === serverId) : -1;
   const targetIndex = serverIndex >= 0 ? serverIndex : tempIndex;
   const metadata = buildMetadata(state);
+  const errorDetail = chatErrorDetail(state);
 
   const message: ChatMessage = {
     id,
@@ -188,6 +204,7 @@ function replaceStreamingAssistant(
         ? (messages[targetIndex]?.createdAt ?? new Date().toISOString())
         : new Date().toISOString(),
     ...(metadata ? { metadata } : {}),
+    ...(errorDetail ? { errorDetail } : {}),
   };
 
   let next: ChatMessage[];
@@ -338,6 +355,7 @@ export function seedAdoptedChatMessages(
     );
   }
   const metadata = buildMetadata(input.state);
+  const errorDetail = chatErrorDetail(input.state);
   const assistantMessage: ChatMessage = {
     id: input.state.done?.messageId ?? nextSeededAssistantId(),
     role: "assistant",
@@ -345,6 +363,7 @@ export function seedAdoptedChatMessages(
     status: assistantStatus(input.state),
     createdAt: input.createdAt,
     ...(metadata ? { metadata } : {}),
+    ...(errorDetail ? { errorDetail } : {}),
   };
   seeded.push(assistantMessage);
   writeMessages(client, workspaceId, chatId, seeded);

@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "@/lib/query-client";
-import { readMessages } from "@/lib/chat-messages-cache";
+import { readMessages, writeMessages } from "@/lib/chat-messages-cache";
 import { createStreamState, reduceStreamEvent } from "@/lib/chat-stream";
 import type { ChatMessage, ChatSummary } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
@@ -492,6 +492,115 @@ it("drops the raw optimistic user bubble and refetches when the stream errors (W
     queryKey: queryKeys.chats.messages("w1", "c1"),
   });
   invalidateSpy.mockRestore();
+});
+
+it("attaches the live-only errorDetail to the cached error message, never metadata (D-05)", async () => {
+  let handlers: {
+    onmessage?: (e: { event: string; data: string }) => void;
+    onclose?: () => void;
+  } = {};
+  fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+    handlers = options as typeof handlers;
+  });
+  const client = createQueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(() => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }), {
+    wrapper,
+  });
+  await act(async () => {
+    await result.current.send({ content: "Domanda" });
+  });
+  act(() => {
+    handlers.onmessage?.({
+      event: "error",
+      data: JSON.stringify({
+        error: "Agent execution failed",
+        code: "provider_unreachable",
+        detail: "upstream down",
+      }),
+    });
+    handlers.onclose?.();
+  });
+
+  const errorMessage = readMessages(client, "w1", "c1").find(
+    (message) => message.role === "assistant" && message.status === "error",
+  );
+  expect(errorMessage?.errorDetail).toEqual({
+    code: "provider_unreachable",
+    detail: "upstream down",
+  });
+  // The detail is live-only: never in persisted metadata or content.
+  const metadata = (errorMessage?.metadata ?? {}) as Record<string, unknown>;
+  expect("errorDetail" in metadata).toBe(false);
+  expect("errorCode" in metadata).toBe(false);
+  expect(JSON.stringify(metadata)).not.toContain("provider_unreachable");
+  expect(errorMessage?.content ?? "").not.toContain("upstream down");
+});
+
+it("only attaches errorDetail for a closed-enum code and seeds it on adopt", () => {
+  const client = createQueryClient();
+  const errorState = reduceStreamEvent(createStreamState("c9"), {
+    event: "error",
+    data: JSON.stringify({ error: "boom", code: "unknown_code", detail: "raw" }),
+  });
+  seedAdoptedChatMessages(client, "w1", "c9", {
+    createdAt: "2026-12-21T10:00:00.000Z",
+    state: errorState,
+  });
+  expect(readMessages(client, "w1", "c9").at(-1)?.errorDetail).toBeUndefined();
+
+  const validState = reduceStreamEvent(createStreamState("c10"), {
+    event: "error",
+    data: JSON.stringify({ error: "boom", code: "timeout", detail: "took too long" }),
+  });
+  seedAdoptedChatMessages(client, "w1", "c10", {
+    createdAt: "2026-12-21T10:00:00.000Z",
+    state: validState,
+  });
+  const seeded = readMessages(client, "w1", "c10").at(-1);
+  expect(seeded?.status).toBe("error");
+  expect(seeded?.errorDetail).toEqual({ code: "timeout", detail: "took too long" });
+  expect(
+    "errorDetail" in ((seeded?.metadata ?? {}) as Record<string, unknown>),
+  ).toBe(false);
+});
+
+it("a server refetch drops the client-only errorDetail (D-05)", async () => {
+  const client = createQueryClient();
+  const key = queryKeys.chats.messages("w1", "c1");
+  const serverRows: ChatMessage[] = [
+    { id: "u1", role: "user", content: "Domanda", createdAt: "2026-12-21T10:00:00.000Z" },
+    {
+      id: "m2",
+      role: "assistant",
+      content: "",
+      status: "error",
+      createdAt: "2026-12-21T10:00:01.000Z",
+    },
+  ];
+  await client.prefetchInfiniteQuery({
+    queryKey: key,
+    queryFn: async () => ({ items: serverRows, nextCursor: null }),
+    initialPageParam: null,
+    getNextPageParam: () => null,
+  });
+  writeMessages(client, "w1", "c1", [
+    serverRows[0]!,
+    {
+      ...serverRows[1]!,
+      errorDetail: { code: "timeout", detail: "raw" },
+    },
+  ]);
+  expect(readMessages(client, "w1", "c1").at(-1)?.errorDetail).toEqual({
+    code: "timeout",
+    detail: "raw",
+  });
+
+  await client.refetchQueries({ queryKey: key });
+
+  expect(readMessages(client, "w1", "c1").at(-1)?.errorDetail).toBeUndefined();
 });
 
 it("drops the raw optimistic user bubble and refetches when the run is stopped (WR-04)", async () => {
