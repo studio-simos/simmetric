@@ -78,8 +78,8 @@ export function DiagnosticsPanel() {
   }
 
   // The panel is gated by the wrapper; this is defence in depth, never the
-  // authority.
-  if (me.isSuccess && !isAdmin) return null;
+  // authority. Fail closed when the profile cannot be read.
+  if (!me.isSuccess || !isAdmin) return null;
 
   if (settingsQuery.isError && settingsQuery.data === undefined) {
     return (
@@ -123,7 +123,11 @@ export function DiagnosticsPanel() {
         <Switch
           id="diagnostics-show-server-errors"
           aria-label={t("settings.diagnostics.toggleLabel")}
-          aria-describedby="diagnostics-hint diagnostics-global-note"
+          aria-describedby={
+            readOnly
+              ? "diagnostics-hint diagnostics-global-note diagnostics-readonly"
+              : "diagnostics-hint diagnostics-global-note"
+          }
           checked={enabled}
           disabled={readOnly || update.isPending}
           onCheckedChange={(next) => void change(next)}
@@ -135,7 +139,9 @@ export function DiagnosticsPanel() {
       </p>
 
       {readOnly ? (
-        <p className="text-xs text-muted-foreground">{t("settings.diagnostics.readOnly")}</p>
+        <p id="diagnostics-readonly" className="text-xs text-muted-foreground">
+          {t("settings.diagnostics.readOnly")}
+        </p>
       ) : null}
 
       {problem ? (

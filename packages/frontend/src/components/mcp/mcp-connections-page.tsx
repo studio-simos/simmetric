@@ -543,6 +543,36 @@ function McpRow({
         {isOauth && connection.oauthErrorSummary ? (
           <p className="mt-1 text-xs text-destructive">{connection.oauthErrorSummary}</p>
         ) : null}
+        {connection.lastErrorCode || connection.lastError ? (
+          <>
+            {connection.lastErrorCode ? (
+              <p className="mt-1 break-words text-xs text-destructive">
+                {t(`settings.mcp.errorHint.${connection.lastErrorCode}`)}
+              </p>
+            ) : null}
+            {connection.lastError ? (
+              <p
+                className={cn(
+                  "mt-1 break-words text-xs",
+                  connection.lastErrorCode ? "text-muted-foreground" : "text-destructive",
+                )}
+              >
+                {t("settings.mcp.lastError", { message: connection.lastError })}
+                {connection.lastErrorAt ? (
+                  <>
+                    {" · "}
+                    <time dateTime={connection.lastErrorAt}>
+                      {new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                      }).format(new Date(connection.lastErrorAt))}
+                    </time>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+          </>
+        ) : null}
         {isOauth && stalePending ? (
           <p className="mt-1 text-xs text-muted-foreground">
             {t("settings.mcp.oauth.stalePendingHint")}
@@ -617,36 +647,6 @@ function McpRow({
               })}
             </p>
           ) : null
-        ) : null}
-        {connection.lastErrorCode || connection.lastError ? (
-          <>
-            {connection.lastErrorCode ? (
-              <p className="mt-1 break-words text-xs text-destructive">
-                {t(`settings.mcp.errorHint.${connection.lastErrorCode}`)}
-              </p>
-            ) : null}
-            {connection.lastError ? (
-              <p
-                className={cn(
-                  "mt-1 break-words text-xs",
-                  connection.lastErrorCode ? "text-muted-foreground" : "text-destructive",
-                )}
-              >
-                {t("settings.mcp.lastError", { message: connection.lastError })}
-                {connection.lastErrorAt ? (
-                  <>
-                    {" · "}
-                    <time dateTime={connection.lastErrorAt}>
-                      {new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
-                        dateStyle: "short",
-                        timeStyle: "short",
-                      }).format(new Date(connection.lastErrorAt))}
-                    </time>
-                  </>
-                ) : null}
-              </p>
-            ) : null}
-          </>
         ) : null}
       </div>
 
