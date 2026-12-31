@@ -80,4 +80,18 @@ describe("AttachmentChip", () => {
     expect(onRetry).toHaveBeenCalled();
     expect(screen.getByRole("button", { name: i18n.t("chat.attachment.remove") })).toBeTruthy();
   });
+
+  it("omits the retry button on error when onRetry is absent", () => {
+    render(
+      <AttachmentChip
+        name={name}
+        status="error"
+        progress={0}
+        error="upload boom"
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: i18n.t("chat.attachment.retry") })).toBeNull();
+    expect(screen.getByRole("button", { name: i18n.t("chat.attachment.remove") })).toBeTruthy();
+  });
 });

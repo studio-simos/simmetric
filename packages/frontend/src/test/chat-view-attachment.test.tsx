@@ -3,6 +3,8 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -24,11 +26,11 @@ vi.mock("@/lib/upload-transport", async (importOriginal) => ({
   fetchDocumentStatus,
 }));
 
-import "@/i18n";
+import { i18n } from "@/i18n";
 import { ChatView } from "@/components/chat/chat-view";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
-import { writeAttachments } from "@/lib/chat-attachment-storage";
+import { readAttachments, writeAttachments } from "@/lib/chat-attachment-storage";
 vi.mock("@/lib/wasm-normalizers", async () => (await import("@/test/wasm-normalizers-mock")).wasmNormalizersMockModule());
 
 const fetchMock = vi.fn();
@@ -129,5 +131,56 @@ describe("ChatView attachments", () => {
       message: "Ciao",
       attachedDocumentIds: ["d1"],
     });
+  });
+
+  it("shows the blocking explanation and keeps send disabled while an attachment is processing", async () => {
+    fetchDocumentStatus.mockResolvedValue({
+      name: "Manuale.pdf",
+      status: "processing",
+      progress: 10,
+    });
+    renderView();
+
+    expect(
+      await screen.findByText(
+        i18n.t("chat.attachment.blockedProcessing", { name: "Manuale.pdf" }),
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: i18n.t("chat.send") })).toBeDisabled();
+  });
+
+  it("retries an errored attachment through the hook and detaches it", async () => {
+    fetchDocumentStatus.mockResolvedValue({ name: "Manuale.pdf", status: "failed", progress: 0 });
+    renderView();
+
+    expect(
+      await screen.findByText(i18n.t("chat.attachment.blockedError", { name: "Manuale.pdf" })),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: i18n.t("chat.send") })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.attachment.retry") }));
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByText(i18n.t("chat.attachment.blockedError", { name: "Manuale.pdf" })),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.attachment.remove") }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(i18n.t("chat.attachment.blockedError", { name: "Manuale.pdf" })),
+      ).toBeNull(),
+    );
+    expect(screen.queryByText("Manuale.pdf")).toBeNull();
+    expect(readAttachments("w1", "c1")).toEqual([]);
+  });
+
+  it.each([
+    "src/components/chat/composer.tsx",
+    "src/components/chat/attachment-chip.tsx",
+    "src/components/chat/use-chat-attachment.ts",
+  ])("never reads the document DLP scan-state field from %s", (relativePath) => {
+    const source = readFileSync(resolve(process.cwd(), relativePath), "utf8");
+    expect(source).not.toMatch(/dlpScanState|dlp_scan_state/i);
   });
 });

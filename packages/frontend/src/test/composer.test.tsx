@@ -373,6 +373,30 @@ describe("Composer", () => {
     expect(onRetryAttachment).toHaveBeenCalledWith("k9");
   });
 
+  it.each(["ready", "cancelled"] as const)(
+    "sends with a %s attachment and shows no blocking explanation",
+    (status) => {
+      const onSend = vi.fn();
+      renderComposer({
+        onSend,
+        attachment: {
+          documents: [attachedDocument({ id: status === "ready" ? "d1" : null, status })],
+          canAttach: true,
+        },
+      });
+      expect(
+        screen.queryByText(i18n.t("chat.attachment.blockedProcessing", { name: "Manuale.pdf" })),
+      ).toBeNull();
+      expect(
+        screen.queryByText(i18n.t("chat.attachment.blockedError", { name: "Manuale.pdf" })),
+      ).toBeNull();
+      const box = textarea();
+      fireEvent.change(box, { target: { value: "Ciao" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onSend).toHaveBeenCalledWith("Ciao");
+    },
+  );
+
   it("renders one removable chip per attached document and removes by key", () => {
     const onRemoveAttachment = vi.fn();
     renderComposer({
