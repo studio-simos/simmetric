@@ -50,6 +50,7 @@ import {
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
 import { logger } from "../utils/logger";
+import { describeBoundaryError } from "../utils/boundaryError";
 import {
   partitionDocumentIdsByAccess,
   resolveAccessContext,
@@ -365,7 +366,8 @@ async function runRecompositionLadder(
     // a re-composition failure must never break the chat stream.
     logger.warn("[dlp-recompose] re-composition skipped (fail-closed)", {
       workspaceId: opts.workspaceId,
-      error: err instanceof Error ? err.message : String(err),
+      stage: "dlp.recompose",
+      boundary: describeBoundaryError("dlp.recompose", err),
     });
     return { text, report: null };
   }
