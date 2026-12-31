@@ -60,12 +60,12 @@ function parentCrumb(
   } else if (parent.labelKey !== undefined && i18n.exists(parent.labelKey, { lng: i18n.language })) {
     label = i18n.t(parent.labelKey, { lng: i18n.language });
   } else {
-    label = parent.labels?.[i18n.language] ?? parent.labels?.en;
+    label = parent.labels?.[i18n.language] ?? parent.labels?.["en"];
   }
   if (label === undefined) return null;
   return parentEntry === undefined
     ? { label }
-    : { label, to: parent.routePath as BreadcrumbItem["to"] };
+    : { label, to: parent.routePath as NonNullable<BreadcrumbItem["to"]> };
 }
 
 export const Route = createFileRoute("/$")({
