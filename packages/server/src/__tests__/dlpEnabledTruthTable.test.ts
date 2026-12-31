@@ -250,32 +250,86 @@ describe("isDlpEnabled — per-request resolver (D-07)", () => {
 // ─── No inline residue ───────────────────────────────────────────────────────
 
 describe("DLP_ENABLED — single resolver, no inline residue (D-07)", () => {
-  it("gates chat.ts and the dlp plugin through isDlpEnabled() and leaves systemConfigService wrapper-free", () => {
+  it("gates all six server consumers through isDlpEnabled() with no inline residue and leaves systemConfigService wrapper-free", () => {
     const root = findRepoRoot();
-    const chatSource = fs.readFileSync(
-      path.join(root, "packages/server/src/routes/chat.ts"),
-      "utf8",
-    );
-    const pluginSource = fs.readFileSync(
-      path.join(root, "packages/server/src/filters/plugins/dlp.ts"),
-      "utf8",
-    );
+    const consumerSources: Array<{ name: string; source: string; importPattern: RegExp }> = [
+      {
+        name: "routes/chat.ts",
+        source: fs.readFileSync(
+          path.join(root, "packages/server/src/routes/chat.ts"),
+          "utf8",
+        ),
+        importPattern:
+          /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\.\/services\/dlpEnabledService["']/,
+      },
+      {
+        name: "filters/plugins/dlp.ts",
+        source: fs.readFileSync(
+          path.join(root, "packages/server/src/filters/plugins/dlp.ts"),
+          "utf8",
+        ),
+        importPattern:
+          /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/services\/dlpEnabledService["']/,
+      },
+      {
+        name: "routes/chatCrud.ts",
+        source: fs.readFileSync(
+          path.join(root, "packages/server/src/routes/chatCrud.ts"),
+          "utf8",
+        ),
+        importPattern:
+          /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\.\/services\/dlpEnabledService["']/,
+      },
+      {
+        name: "services/chatSecretAccessService.ts",
+        source: fs.readFileSync(
+          path.join(root, "packages/server/src/services/chatSecretAccessService.ts"),
+          "utf8",
+        ),
+        importPattern:
+          /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\/dlpEnabledService["']/,
+      },
+      {
+        name: "services/chatImportService.ts",
+        source: fs.readFileSync(
+          path.join(root, "packages/server/src/services/chatImportService.ts"),
+          "utf8",
+        ),
+        importPattern:
+          /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\/dlpEnabledService["']/,
+      },
+      {
+        name: "services/connectors/connectorChatService.ts",
+        source: fs.readFileSync(
+          path.join(root, "packages/server/src/services/connectors/connectorChatService.ts"),
+          "utf8",
+        ),
+        importPattern:
+          /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/services\/dlpEnabledService["']/,
+      },
+    ];
     const systemConfigSource = fs.readFileSync(
       path.join(root, "packages/server/src/services/systemConfigService.ts"),
       "utf8",
     );
 
-    for (const source of [chatSource, pluginSource]) {
+    for (const { source, importPattern } of consumerSources) {
+      // No direct config read or inline truth comparison left in any consumer.
       expect(source).not.toMatch(/getSetting\(\s*["']DLP_ENABLED["']\s*\)/);
       expect(source).not.toMatch(/DLP_ENABLED[^\n]*(?:===|!==)\s*["']true["']/);
       expect(source).not.toMatch(/DLP_ENABLED[^\n]*(?:===|!==)\s*["']false["']/);
+      expect(source).toMatch(importPattern);
+      // Import present but still unused would be a silent regression — the
+      // wrapper must actually be called somewhere in the file.
+      expect(source).toMatch(/\bisDlpEnabled\(\)/);
     }
-    expect(chatSource).toMatch(
-      /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\.\/services\/dlpEnabledService["']/,
+
+    // The reveal alias stays exported and delegates to the single resolver.
+    const secretAccessSource = consumerSources[3]!.source;
+    expect(secretAccessSource).toMatch(
+      /export\s+async\s+function\s+isDlpEnabledForChatSecrets\s*\(\s*\)[^{]*\{[\s\S]*?return\s+isDlpEnabled\(\)\s*;/,
     );
-    expect(pluginSource).toMatch(
-      /import\s*\{[^}]*\bisDlpEnabled\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/services\/dlpEnabledService["']/,
-    );
+
     expect(systemConfigSource).not.toMatch(
       /export\s+(?:async\s+)?function\s+isDlpEnabled\b/,
     );

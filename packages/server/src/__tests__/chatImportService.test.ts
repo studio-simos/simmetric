@@ -952,20 +952,41 @@ describe("DLP import gate", () => {
     expect(logEventMock).not.toHaveBeenCalled();
   });
 
-  it("fails closed when DLP_ENABLED cannot be read (preview and confirm reject)", async () => {
+  it("fails safe to scanning when DLP_ENABLED cannot be read (preview and confirm resolve, not reject) — 291-08", async () => {
     configureDlp({ enabled: true });
+    mockScan();
     getSettingMock.mockRejectedValueOnce(new Error("config read failed"));
-    await expect(generateImportPreview(dlpChat, { userRoles: ["user"] })).rejects.toThrow(
-      "config read failed",
-    );
-    expect(scanContentAsyncMock).not.toHaveBeenCalled();
+
+    const preview = await generateImportPreview(dlpChat, { userRoles: ["user"] });
+    const r = preview as { warnings: { type: string; count: number }[] };
+    expect(r.warnings).toEqual([{ type: "dlp_redacted", count: 3 }]);
+    expect(scanContentAsyncMock).toHaveBeenCalledTimes(2);
 
     configureDlp({ enabled: true });
+    mockScan();
     getSettingMock.mockRejectedValueOnce(new Error("config read failed"));
+    mockPrisma.$transaction.mockResolvedValue([]);
     await expect(
       importChats("ws-9", "user-9", dlpChat, "simmetric", { userRoles: ["user"] }),
-    ).rejects.toThrow("config read failed");
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    ).resolves.toEqual({ imported: 1, skipped: 0 });
+    const msgs = createdMessageData();
+    expect(msgs[0].content).toBe("email me at [REDACTED]");
+    expect(msgs[1].content).toBe("card [REDACTED]");
+    expect(scanContentAsyncMock).toHaveBeenCalledTimes(4);
+    expect(logEventMock).toHaveBeenCalledWith("dlp", "ws-9", "dlp.import_redacted", "user-9", {
+      matchCounts: [
+        { type: "credit_card", count: 1 },
+        { type: "email", count: 2 },
+      ],
+    });
+
+    // The resolver logs the read failure metadata-only: code + class, never
+    // the config value or error message.
+    const dlpReadWarns = loggerWarnMock.mock.calls.filter(([, meta]) =>
+      JSON.stringify(meta).includes("code=dlp.enabled_read"),
+    );
+    expect(dlpReadWarns).toHaveLength(2);
+    expect(JSON.stringify(dlpReadWarns)).not.toContain("config read failed");
   });
 
   it("DLP disabled stores verbatim with no warning and no audit", async () => {
