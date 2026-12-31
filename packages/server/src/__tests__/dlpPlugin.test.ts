@@ -293,6 +293,7 @@ describe("dlpPlugin", () => {
       });
       const ctx = baseCtx({
         message: `my secret ${SECRET_SENTINEL}`,
+        requestId: "req-291-inlet",
         chatSecretVault: { allowVault: true, reservedText: "my secret" },
       });
 
@@ -310,6 +311,7 @@ describe("dlpPlugin", () => {
       );
       expect(fallback).toBeDefined();
       expect(fallback![1]).toMatchObject({
+        requestId: "req-291-inlet",
         stage: "dlp.inlet",
         boundary: "code=dlp.inlet class=Error",
       });
@@ -318,7 +320,7 @@ describe("dlpPlugin", () => {
       expect(serialized).toContain("code=dlp.inlet class=Error");
     });
 
-    it("outlet vault-aware mask throw degrades to [REDACTED] with phase dlp.outlet boundary log", async () => {
+    it("outlet vault-aware mask throw degrades to [REDACTED] with stage dlp.inlet and dlp.outlet boundary log", async () => {
       (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
         value: key === "DLP_ENABLED" ? "true" : "[]",
       }));
@@ -329,6 +331,7 @@ describe("dlpPlugin", () => {
         role: "assistant",
         message: `assistant secret ${SECRET_SENTINEL}`,
         streaming: false,
+        requestId: "req-291-outlet",
         chatSecretVault: { allowVault: true, reservedText: "assistant secret" },
       });
 
@@ -342,11 +345,13 @@ describe("dlpPlugin", () => {
 
       const warnCalls = (logger.warn as jest.Mock).mock.calls;
       const fallback = warnCalls.find(
-        (call) => (call[1] as { phase?: unknown } | undefined)?.phase === "dlp.outlet",
+        (call) => (call[1] as { boundary?: unknown } | undefined)?.boundary ===
+          "code=dlp.outlet class=Error",
       );
       expect(fallback).toBeDefined();
       expect(fallback![1]).toEqual({
-        phase: "dlp.outlet",
+        requestId: "req-291-outlet",
+        stage: "dlp.inlet",
         boundary: "code=dlp.outlet class=Error",
       });
       const serialized = JSON.stringify(warnCalls);

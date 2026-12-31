@@ -586,8 +586,17 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
+      requestId: "req-291-recompose",
     });
     expect(out).toBe(maskedReader.text);
+    const degradedLog = (logger.warn as jest.Mock).mock.calls.find(
+      (call) => call[0] === "[dlp-recompose] re-composition skipped (fail-closed)",
+    );
+    expect(degradedLog?.[1]).toMatchObject({
+      requestId: "req-291-recompose",
+      stage: "dlp.recompose",
+      boundary: "code=dlp.recompose class=Error",
+    });
   });
 
   it("BEHAVIORAL multi-doc: one stream citing TWO documents resolves placeholders from BOTH maps (192-UAT Test 3 — the D-08 union gate exercised end-to-end, not just as a mock-call count)", async () => {
@@ -774,7 +783,11 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
 
   it("done payload carries the additive-optional content field with the doneReason-style comment", () => {
     expect(chatTs).toMatch(/Phase 192 \(D-09\): additive optional — terminal re-composed text/);
-    expect(chatTs).toContain("content: finalForUser !== fullResponse ? finalForUser : undefined,");
+    // Phase 291 (WR-01): also sends the redacted display text after a vault
+    // failure so the client replaces the streamed [SECRET_N] placeholders.
+    expect(chatTs).toMatch(
+      /content:\s*assistantRedactedAfterVaultFailure \|\|\s*\(finalForUserStream !== null && finalForUserStream !== fullResponse\)\s*\?\s*\(finalForUserStream \?\? fullResponse\)\s*:\s*undefined,/,
+    );
   });
 
   it("stream gate is chat-only — the widget arm never reaches the recompose call (T-192-12)", () => {

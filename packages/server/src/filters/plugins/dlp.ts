@@ -201,6 +201,7 @@ export const dlpPlugin: FilterPlugin = {
       }
     } catch (err: unknown) {
       logger.warn("[dlp] inlet mask failed — degrading to [REDACTED]", {
+        requestId: ctx.requestId,
         stage: "dlp.inlet",
         boundary: describeBoundaryError("dlp.inlet", err),
       });
@@ -224,8 +225,8 @@ export const dlpPlugin: FilterPlugin = {
 
     // Phase 291 (DLP-01, D-05): same post-gate [REDACTED] degradation as the
     // inlet. The closed stage vocabulary has no dlp.outlet value, so the
-    // outlet fallback tags `phase: "dlp.outlet"` plus a boundary class and
-    // carries no stage field.
+    // outlet fallback carries `stage: "dlp.inlet"` (the DLP plugin stage) with
+    // a `dlp.outlet` boundary code and the requestId (WR-04).
     try {
       // Phase 281 (DLP-02, D-01/D-05/D-09): vault-aware JWT chat outlet path.
       if (ctx.chatSecretVault) {
@@ -274,7 +275,8 @@ export const dlpPlugin: FilterPlugin = {
       }
     } catch (err: unknown) {
       logger.warn("[dlp] outlet mask failed — degrading to [REDACTED]", {
-        phase: "dlp.outlet",
+        requestId: ctx.requestId,
+        stage: "dlp.inlet",
         boundary: describeBoundaryError("dlp.outlet", err),
       });
       return {

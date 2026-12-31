@@ -584,6 +584,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       runInlet({
         message,
         chatId: chat.id,
+        requestId: req.requestId,
         workspaceId,
         userId: req.userId!,
         role: "user",
@@ -765,6 +766,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const outletCtx = await runOutlet({
       message: result.response,
       chatId: chat.id,
+      requestId: req.requestId,
       workspaceId,
       userId: req.userId!,
       role: "assistant",
@@ -807,6 +809,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
           chatId: chat.id,
           user: req.user,
           isWidgetSource: false,
+          requestId: req.requestId,
           // WR-02: same effective turn selection as the vault-eligibility gate.
           providerId: providerId || chat.providerId,
           model: model || chat.model,
@@ -1427,6 +1430,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       runInlet({
         message,
         chatId: activeChat.id,
+        requestId: req.requestId,
         workspaceId,
         userId: req.userId!,
         role: "user",
@@ -2016,6 +2020,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           chatId: activeChat.id,
           user: req.user,
           isWidgetSource,
+          requestId: req.requestId,
           // WR-02: same effective turn selection as the vault-eligibility gate.
           providerId: effectiveProviderId || activeChat.providerId,
           model: effectiveModel || activeChat.model,
