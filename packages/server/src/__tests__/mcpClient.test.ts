@@ -1264,7 +1264,8 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     const result = await capturedExecute!({ query: "q" });
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain("socket hang up");
+    expect(result.error).toContain("MCP tool error");
+    expect(result.error).not.toContain("socket hang up");
     expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
   });
 

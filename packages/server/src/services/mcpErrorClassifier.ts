@@ -330,6 +330,16 @@ function detectCode(err: unknown, status: number | null): McpErrorCode {
   const sdkCode = codeForSdkCode(stringCode);
   if (sdkCode) return sdkCode;
 
+  // 5b. OAuth preflight failures (before any HTTP request): not authorized /
+  // no stored credentials — map to the reauthorize hint, not a misleading 401.
+  if (
+    /OAuth connection is not authorized|OAuth connection has no stored credentials|re-?authori[sz]e required/i.test(
+      message,
+    )
+  ) {
+    return "oauth_refresh_failed";
+  }
+
   // 6. Auth-related message text.
   if (/not\s+authori[sz]ed|unauthori[sz]ed|re-?authori[sz]e/i.test(message)) return "http_401";
 

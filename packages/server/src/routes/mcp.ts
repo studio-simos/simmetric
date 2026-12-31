@@ -24,6 +24,7 @@ import {
   mcpErrorHintKeyFor,
   isMcpErrorCode,
   sanitizeMcpErrorText,
+  sanitizeMcpFailure,
   sanitizeUrlForLog,
   type McpErrorCode,
 } from "../services/mcpErrorClassifier";
@@ -52,6 +53,16 @@ import { encrypt } from "../services/encryptionService";
 import { effectiveOauthStatus, isOAuthAuthorizedRow } from "../services/mcpOauthStatus";
 
 const router = Router();
+
+/** Phase 290 (D-09): metadata-only route error log — never raw err.message. */
+function logMcpRouteError(
+  message: string,
+  err: unknown,
+  extra: Record<string, unknown> = {},
+): void {
+  const classification = classifyMcpError(err, { phase: "route" });
+  logger.error(message, { ...extra, code: classification.code, category: classification.category });
+}
 
 // All MCP connection management requires admin access
 router.use(authMiddleware, tenantContextMiddleware, requireAdmin);
@@ -169,7 +180,7 @@ router.get("/", async (_req: Request, res: Response) => {
     });
     res.json(connections.map(c => sanitizeMcpConnection(c)));
   } catch (err: unknown) {
-    logger.error("[mcp] Error listing connections", { error: (err instanceof Error ? err.message : String(err)) });
+    logMcpRouteError("[mcp] Error listing connections", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -353,13 +364,13 @@ router.post("/", async (req: Request, res: Response) => {
     // OAuth row has no grant yet — never probe it until authorized.
     if (connection.enabled && connection.authType !== "oauth") {
       connectMCPServer(connection.id).catch((err: unknown) => {
-        logger.error("[mcp] Auto-connect failed", { connectionId: connection.id, error: (err instanceof Error ? err.message : String(err)) });
+        logMcpRouteError("[mcp] Auto-connect failed", err, { connectionId: connection.id });
       });
     }
 
     res.status(201).json(sanitizeMcpConnection(connection));
   } catch (err: unknown) {
-    logger.error("[mcp] Error creating connection", { error: (err instanceof Error ? err.message : String(err)) });
+    logMcpRouteError("[mcp] Error creating connection", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -447,6 +458,9 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       updateData.tokenExpiresAt = null;
       updateData.oauthStatus = "none";
       updateData.oauthError = null;
+      updateData.lastError = null;
+      updateData.lastErrorCode = null;
+      updateData.lastErrorAt = null;
     }
 
     // quick 261117-stu: a supplied credential replaces the blob with a fresh
@@ -514,11 +528,16 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       try {
         await connectMCPServer(connectionId);
       } catch (err: unknown) {
-        logger.error("[mcp] Reconnect failed", { connectionId, error: (err instanceof Error ? err.message : String(err)) });
+        const { lastError, classification } = sanitizeMcpFailure(err, { url: updated.url });
+        logger.error("[mcp] Reconnect failed", {
+          connectionId,
+          code: classification.code,
+          category: classification.category,
+        });
         // Keep DB update, do NOT auto-disable, return response with warning
         res.json({
           ...sanitizeMcpConnection(updated),
-          _warning: `Reconnect failed: ${(err instanceof Error ? err.message : String(err))}`,
+          _warning: `Reconnect failed: ${lastError}`,
         });
         return;
       }
@@ -526,7 +545,7 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
 
     res.json(sanitizeMcpConnection(updated));
   } catch (err: unknown) {
-    logger.error("[mcp] Error updating connection", { error: (err instanceof Error ? err.message : String(err)) });
+    logMcpRouteError("[mcp] Error updating connection", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -583,7 +602,7 @@ router.delete("/:connectionId", async (req: Request, res: Response) => {
 
     res.json({ message: "MCP connection deleted" });
   } catch (err: unknown) {
-    logger.error("[mcp] Error deleting connection", { error: (err instanceof Error ? err.message : String(err)) });
+    logMcpRouteError("[mcp] Error deleting connection", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -632,7 +651,7 @@ router.post("/:connectionId/toggle", async (req: Request, res: Response) => {
       if (isOAuthAuthorizedRow(connection)) {
         clearConnectionError(connectionId);
         connectMCPServer(connectionId).catch((err: unknown) => {
-          logger.error("[mcp] Reconnect failed after toggle", { connectionId, error: (err instanceof Error ? err.message : String(err)) });
+          logMcpRouteError("[mcp] Reconnect failed after toggle", err, { connectionId });
         });
       }
     } else {
@@ -642,7 +661,7 @@ router.post("/:connectionId/toggle", async (req: Request, res: Response) => {
 
     res.json({ id: connectionId, enabled: newEnabled });
   } catch (err: unknown) {
-    logger.error("[mcp] Error toggling connection", { error: (err instanceof Error ? err.message : String(err)) });
+    logMcpRouteError("[mcp] Error toggling connection", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -1016,7 +1035,7 @@ router.post("/:connectionId/oauth/start", requirePermission("mcp:oauth:manage"),
     // Capacity refusals are retryable (503 global / 429 per-connection);
     // every other error keeps the generic 500 path.
     if (respondOAuthStartCapacity(res, err)) return;
-    logger.error("[mcp] Error starting OAuth flow", { error: (err instanceof Error ? err.message : String(err)) });
+    logMcpRouteError("[mcp] Error starting OAuth flow", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -1070,6 +1089,9 @@ router.delete("/:connectionId/oauth", requirePermission("mcp:oauth:manage"), asy
         tokenExpiresAt: null,
         oauthStatus: "none",
         oauthError: null,
+        lastError: null,
+        lastErrorCode: null,
+        lastErrorAt: null,
         // D-12: revoke turns the connection OFF — it must stay disabled until
         // a fresh authorization succeeds (callback re-enables the row).
         enabled: false,
@@ -1097,7 +1119,7 @@ router.delete("/:connectionId/oauth", requirePermission("mcp:oauth:manage"), asy
 
     res.json({ revoked: true });
   } catch (err: unknown) {
-    logger.error("[mcp] Error revoking OAuth", { error: (err instanceof Error ? err.message : String(err)) });
+    logMcpRouteError("[mcp] Error revoking OAuth", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });

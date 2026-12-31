@@ -674,11 +674,22 @@ async function refreshConnectionTokenLocked(
   // Every status write below is a compare-and-set on the blob this attempt
   // read: a peer that stored a fresher blob meanwhile must not be marked
   // errored, or overwritten, by a stale racer.
-  const markError = (oauthError: string) =>
-    prisma.mCPConnection.updateMany({
-      where: { id: connection.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
-      data: { oauthStatus: "error", oauthError },
+  const markError = (oauthError: string) => {
+    const { lastError } = sanitizeMcpFailure(oauthError, {
+      code: "oauth_refresh_failed",
+      url: connection.url ?? null,
     });
+    return prisma.mCPConnection.updateMany({
+      where: { id: connection.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
+      data: {
+        oauthStatus: "error",
+        oauthError,
+        lastError,
+        lastErrorCode: "oauth_refresh_failed",
+        lastErrorAt: new Date(),
+      },
+    });
+  };
 
   // Phase 270 (D-09): non-refreshable providers (Slack) have no refresh arm —
   // skip instead of marking the row error, matching the proactive job.
@@ -741,6 +752,9 @@ async function refreshConnectionTokenLocked(
       tokenExpiresAt,
       oauthStatus: "authorized",
       oauthError: null,
+      lastError: null,
+      lastErrorCode: null,
+      lastErrorAt: null,
     },
   });
   if (written.count === 0) {
@@ -928,7 +942,8 @@ export async function connectMCPServer(connectionId: string): Promise<{
                       // ORIGINAL 401 (the trigger of this arm) rather than
                       // throwing an uncaused error inside the try (the
                       // preserve-caught-error rule + cleaner logging).
-                      return { success: false, error: `MCP tool error: ${err instanceof Error ? err.message : String(err)}` };
+                      const { lastError } = sanitizeMcpFailure(err, { url: connection.url });
+                      return { success: false, error: `MCP tool error: ${lastError}` };
                     }
                     const retryResult = await fresh.client.callTool(
                       {
@@ -968,7 +983,7 @@ export async function connectMCPServer(connectionId: string): Promise<{
               }
               // Phase 290 (D-09): metadata-only callTool failure log — never
               // err.message (the SDK embeds the upstream response body).
-              const { classification } = sanitizeMcpFailure(err, { url: connection.url });
+              const { classification, lastError } = sanitizeMcpFailure(err, { url: connection.url });
               logMcpEvent(
                 "mcp.call_tool",
                 {
@@ -984,7 +999,7 @@ export async function connectMCPServer(connectionId: string): Promise<{
                 },
                 "warn",
               );
-              return { success: false, error: `MCP tool error: ${err instanceof Error ? err.message : String(err)}` };
+              return { success: false, error: `MCP tool error: ${lastError}` };
             }
           },
         });

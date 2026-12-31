@@ -206,7 +206,7 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("cycle failed"),
-      expect.objectContaining({ error: expect.stringContaining("db") })
+      expect.objectContaining({ code: "unknown", category: "unknown" })
     );
   });
 

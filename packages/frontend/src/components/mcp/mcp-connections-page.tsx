@@ -486,6 +486,10 @@ function McpRow({
     reconnect.mutate(connection.id, {
       onSuccess: (result) => {
         if (result.success) {
+          if (result.toolCount === 0 || result.code === "empty_tools") {
+            toast.warning(t("settings.mcp.errorHint.empty_tools"));
+            return;
+          }
           toast.success(t("settings.mcp.reconnected"));
           return;
         }

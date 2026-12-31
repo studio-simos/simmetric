@@ -73,6 +73,11 @@ async function throwApiError(res: Response): Promise<never> {
   let details: unknown;
   let code: string | undefined;
   let requestId: string | null | undefined;
+  const topLevelDetail = (body as { detail?: unknown }).detail;
+  const detail =
+    typeof topLevelDetail === "string" && topLevelDetail.length > 0
+      ? topLevelDetail
+      : undefined;
 
   if (rawError !== null && typeof rawError === "object") {
     const env = rawError as ApiErrorBody;
@@ -89,7 +94,7 @@ async function throwApiError(res: Response): Promise<never> {
     if (typeof topLevelCode === "string" && topLevelCode.length > 0) code = topLevelCode;
   }
 
-  throw new ApiError(res.status, message, details, code, requestId);
+  throw new ApiError(res.status, message, details, code, requestId, detail);
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {

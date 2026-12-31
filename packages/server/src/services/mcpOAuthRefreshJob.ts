@@ -246,6 +246,9 @@ async function refreshConnectionLocked(row: {
       tokenExpiresAt,
       oauthStatus: "authorized",
       oauthError: null,
+      lastError: null,
+      lastErrorCode: null,
+      lastErrorAt: null,
     },
   });
 
@@ -313,9 +316,11 @@ export async function runOAuthRefreshCycle(): Promise<{ candidates: number; refr
     } catch (err: unknown) {
       // Per-connection isolation: one bad row never aborts the cycle.
       failed += 1;
+      const { classification } = sanitizeMcpFailure(err, { url: row.url ?? null, phase: "refresh" });
       logger.warn("[mcp-oauth-refresh] connection refresh threw", {
         connectionId: row.id,
-        error: err instanceof Error ? err.message : String(err),
+        code: classification.code,
+        category: classification.category,
       });
     }
   }
@@ -359,8 +364,10 @@ export async function initMCPOAuthRefreshScheduler(): Promise<void> {
       } catch (err: unknown) {
         // Log + resolve (success) — do NOT re-throw. Re-throwing would make
         // pg-boss retry the job and could cause a retry storm.
+        const { classification } = sanitizeMcpFailure(err, { phase: "refresh" });
         logger.error("[mcp-oauth-refresh] cycle failed", {
-          error: err instanceof Error ? err.message : String(err),
+          code: classification.code,
+          category: classification.category,
         });
       }
     }

@@ -582,11 +582,26 @@ export function useSendChatMessage({
     // WR-17: both the error and the clean-close-without-done arms can leave
     // the user row unpersisted; the refetch check inside finalizePendingRun
     // already prevents a false restore when the server did persist it.
-    void finalizePendingRun(pending, state.chatId, errorTerminal || stopped);
+    void finalizePendingRun(pending, state.chatId, errorTerminal || stopped).then(() => {
+      // Phase 290 (WR-05): the post-error refetch replaces the cache with
+      // server rows that carry no client-only errorDetail. Re-apply the live
+      // error assistant message so the classified bubble survives in existing
+      // chats too; new chats render it from local stream state.
+      if (errorTerminal && pending.chatId) {
+        replaceStreamingAssistant(
+          client,
+          pending.workspaceId,
+          pending.chatId,
+          state,
+          runAssistantId.current,
+        );
+      }
+    });
   }, [
     client,
     finalizePendingRun,
     isStreaming,
+    state,
     state.chatId,
     state.done,
     state.error,

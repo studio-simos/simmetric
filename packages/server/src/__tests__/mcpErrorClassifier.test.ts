@@ -168,9 +168,17 @@ describe("mcpErrorClassifier — HTTP statuses and SDK messages", () => {
   });
 
   it("auth-related message text maps to http_401", () => {
-    expect(classifyMcpError(new Error("OAuth connection is not authorized")).code).toBe("http_401");
     expect(classifyMcpError(new Error("no refresh token available — re-authorize the connection")).code).toBe(
       "http_401",
+    );
+  });
+
+  it("OAuth preflight failures map to oauth_refresh_failed (WR-03)", () => {
+    expect(classifyMcpError(new Error("OAuth connection is not authorized (status: none) — authorize it before connecting")).code).toBe(
+      "oauth_refresh_failed",
+    );
+    expect(classifyMcpError(new Error("OAuth connection has no stored credentials — re-authorize required")).code).toBe(
+      "oauth_refresh_failed",
     );
   });
 });
