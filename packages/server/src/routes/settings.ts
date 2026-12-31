@@ -60,6 +60,7 @@ import {
   type WebSearchTestResult,
 } from "../services/webSearchErrorClassifier";
 import { assertSafeProbeUrl, createPinnedLookup } from "../utils/ssrfGuard";
+import { logWebSearchFailure } from "../services/webSearchFailureLog";
 
 const router = Router();
 
@@ -897,6 +898,10 @@ router.post("/web-search-test", requireAdmin, async (req, res) => {
     return;
   }
 
+  // Duration covers the guard + request up to the classified result; the
+  // response body stays the classified result only (no duration, no body).
+  const startTime = Date.now();
+
   // Draft test-before-save; empty/absent resolves as the runtime does.
   const draftUrl = parsed.data.url?.trim() ?? "";
   let rawUrl = draftUrl;
@@ -911,6 +916,12 @@ router.post("/web-search-test", requireAdmin, async (req, res) => {
       code: "invalid_url",
       detail: WEB_SEARCH_DETAIL.invalid_url,
     };
+    logWebSearchFailure({
+      url: null,
+      result,
+      durationMs: Date.now() - startTime,
+      source: "test",
+    });
     res.status(200).json(result);
     return;
   }
@@ -937,6 +948,12 @@ router.post("/web-search-test", requireAdmin, async (req, res) => {
       code,
       detail: WEB_SEARCH_DETAIL[code],
     };
+    logWebSearchFailure({
+      url: normalized,
+      result,
+      durationMs: Date.now() - startTime,
+      source: "test",
+    });
     res.status(200).json(result);
     return;
   }
@@ -955,9 +972,27 @@ router.post("/web-search-test", requireAdmin, async (req, res) => {
       ...(httpsAgent ? { httpsAgent } : {}),
     });
     const result = classifyWebSearchResponse(resp.status, resp.data);
+    logWebSearchFailure({
+      url: normalized,
+      result,
+      durationMs: Date.now() - startTime,
+      body: resp.data,
+      source: "test",
+    });
     res.status(200).json(result);
   } catch (err: unknown) {
     const result = classifyWebSearchError(err);
+    const responseBody =
+      typeof err === "object" && err !== null && "response" in err
+        ? (err as { response?: { data?: unknown } }).response?.data
+        : undefined;
+    logWebSearchFailure({
+      url: normalized,
+      result,
+      durationMs: Date.now() - startTime,
+      body: responseBody,
+      source: "test",
+    });
     res.status(200).json(result);
   }
 });

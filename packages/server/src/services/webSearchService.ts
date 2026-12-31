@@ -27,10 +27,16 @@ import { getAllowWebSearch } from "./runtimeSettingsService";
 import { logEvent } from "./eventLogService";
 import { logger } from "../utils/logger";
 import type { SkillResult } from "../agent/skills";
+import { normalizeSearxngUrl, SEARXNG_TIMEOUT_MS } from "./webSearchUrl";
+import {
+  classifyWebSearchResponse,
+  classifyWebSearchError,
+  webSearchRuntimeError,
+} from "./webSearchErrorClassifier";
+import { logWebSearchFailure } from "./webSearchFailureLog";
 
 const MAX_RESULTS = 5;
 const SNIPPET_MAX_CHARS = 200;
-const REQUEST_TIMEOUT_MS = 10_000;
 
 interface SearXNGResult {
   url: string;
@@ -111,23 +117,50 @@ export async function searchWeb(
  * [untrusted] marker on all snippets (Pitfall 12 prompt-injection defense).
  */
 async function searchSearXNG(query: string): Promise<SkillResult> {
+  const startTime = Date.now();
   // Resolve SearXNG URL: SystemConfig > ENV > Default (D-06)
   const searxngUrlSetting = await getSetting("searxng_url");
-  const searxngUrl = searxngUrlSetting.value || getEnv().SEARXNG_URL;
+  const rawUrl = searxngUrlSetting.value || getEnv().SEARXNG_URL;
+
+  // D-11 — one shared normalizer for runtime and admin test. An unparseable,
+  // non-http(s) or credential-bearing base URL is a sanitized invalid_url
+  // failure, never an outbound request.
+  const normalized = normalizeSearxngUrl(rawUrl);
+  if (!normalized) {
+    logWebSearchFailure({
+      url: null,
+      result: { ok: false, code: "invalid_url" },
+      durationMs: Date.now() - startTime,
+      source: "runtime",
+    });
+    return { success: false, error: webSearchRuntimeError("invalid_url") };
+  }
 
   try {
-    const resp = await axios.get<SearXNGResponse>(searxngUrl, {
+    const resp = await axios.get<SearXNGResponse>(normalized.toString(), {
       params: { q: query, format: "json", pageno: 1 },
-      timeout: REQUEST_TIMEOUT_MS,
+      timeout: SEARXNG_TIMEOUT_MS,
       // Accept only 200 — SearXNG returns 403 when JSON format is not enabled
       // in settings.yml search.formats; validateStatus: s < 500 would silently
       // accept it leaving resp.data.results undefined (RESEARCH Open Question 1).
       validateStatus: (s: number) => s === 200,
     });
 
-    // Defensive shape check (must_truther)
-    if (!resp.data?.results) {
-      return { success: false, error: "Web search failed: invalid response from SearXNG" };
+    // D-08 — shared classifier: a 200 body without a `results` array is
+    // `unexpected_response` (empty array is still a valid empty result set).
+    if (!Array.isArray(resp.data?.results)) {
+      const classified = classifyWebSearchResponse(200, resp.data);
+      logWebSearchFailure({
+        url: normalized,
+        result: classified,
+        durationMs: Date.now() - startTime,
+        body: resp.data,
+        source: "runtime",
+      });
+      return {
+        success: false,
+        error: webSearchRuntimeError(classified.code),
+      };
     }
 
     const allResults = resp.data.results;
@@ -156,25 +189,22 @@ async function searchSearXNG(query: string): Promise<SkillResult> {
 
     return { success: true, data: textChunks, sources };
   } catch (err: unknown) {
-    // 403 — SearXNG JSON format not enabled
-    if (err && typeof err === "object" && "response" in err) {
-      const axiosErr = err as { response?: { status?: number } };
-      if (axiosErr.response?.status === 403) {
-        return {
-          success: false,
-          error: "SearXNG JSON format not enabled — check settings.yml search.formats",
-        };
-      }
-    }
-    // Timeout (D-04 — non-blocking, fire-and-forget)
-    if (err && typeof err === "object" && "code" in err) {
-      const axiosErr = err as { code?: string };
-      if (axiosErr.code === "ETIMEDOUT" || axiosErr.code === "ECONNABORTED") {
-        return { success: false, error: "Web search timeout" };
-      }
-    }
-    const message = err instanceof Error ? err.message : String(err);
-    return { success: false, error: `Web search failed: ${message}` };
+    // D-08 — shared classifier for every failure path (403, timeout, network,
+    // 5xx); the audit receives webSearchRuntimeError(classified.code), never
+    // a raw err.message.
+    const classified = classifyWebSearchError(err);
+    const responseBody =
+      typeof err === "object" && err !== null && "response" in err
+        ? (err as { response?: { data?: unknown } }).response?.data
+        : undefined;
+    logWebSearchFailure({
+      url: normalized,
+      result: classified,
+      durationMs: Date.now() - startTime,
+      body: responseBody,
+      source: "runtime",
+    });
+    return { success: false, error: webSearchRuntimeError(classified.code) };
   }
 }
 
