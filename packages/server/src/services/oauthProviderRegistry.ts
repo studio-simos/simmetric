@@ -384,7 +384,12 @@ export function resolveProvider(
   providerId: string,
   env = getEnv(),
 ): OAuthProviderDef | null {
-  const base = PROVIDER_DEFAULTS[providerId];
+  // WR-03: own-property lookup only — inherited Object.prototype keys
+  // ("constructor", "toString", "__proto__") must resolve to null, not a
+  // malformed non-null def.
+  const base = Object.prototype.hasOwnProperty.call(PROVIDER_DEFAULTS, providerId)
+    ? PROVIDER_DEFAULTS[providerId]
+    : undefined;
   if (!base) return null;
 
   let authUrl = base.authUrl;

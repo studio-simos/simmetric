@@ -105,6 +105,12 @@ describe("oauthProviderRegistry — provider defaults (D-04)", () => {
     expect(resolveProvider("github")).toBeNull();
   });
 
+  it("returns null for Object.prototype keys (own-property lookup only)", () => {
+    expect(resolveProvider("constructor")).toBeNull();
+    expect(resolveProvider("toString")).toBeNull();
+    expect(resolveProvider("__proto__")).toBeNull();
+  });
+
   it("exposes exactly two provider entries (google, microsoft)", () => {
     expect(resolveProvider("google")).not.toBeNull();
     expect(resolveProvider("microsoft")).not.toBeNull();
