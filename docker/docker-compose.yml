@@ -118,8 +118,9 @@ services:
       - WIDGET_SERVICE_URL=http://widget:3211
       # Literal internal URL to the optional searxng service (same convention as
       # COLLECTOR_URL / WIDGET_SERVICE_URL above). Never a `${SEARXNG_URL:-}`
-      # passthrough: compose renders that as "" and overrides env_file /
-      # SystemConfig. The server does NOT depends_on searxng — SearXNG stays
+      # passthrough: compose renders that as "" and overrides env_file. An
+      # explicit SystemConfig searxng_url row still overrides this literal
+      # (DB > ENV). The server does NOT depends_on searxng — SearXNG stays
       # optional infrastructure, reached only over the compose network.
       - SEARXNG_URL=http://searxng:8080
       # Closed by default, matching docker/Dockerfile and .env.example; an

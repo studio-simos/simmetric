@@ -68,10 +68,9 @@ What changed from the legacy layout:
 - **`searxng-data` remains** at `/var/cache/searxng` for the runtime cache.
 - **The server uses the internal literal.** Both compose files set
   `- SEARXNG_URL=http://searxng:8080` on the `server` service. This literal wins
-  over `env_file` and `SystemConfig` for compose deployments. The host-native
-  development default is `http://localhost:8888`, and an explicit
-  `SystemConfig` `searxng_url` override still resolves as DB > ENV for custom
-  setups.
+  over `env_file` for compose deployments, while an explicit `SystemConfig`
+  `searxng_url` row still overrides it (resolution order is DB > ENV). The
+  host-native development default is `http://localhost:8888`.
 
 ---
 
