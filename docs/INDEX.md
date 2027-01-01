@@ -57,6 +57,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | Document | Description |
 |----------|-------------|
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Multi-container & single-container Docker deployment, TLS, backups, air-gap notes |
+| [SEARXNG.md](SEARXNG.md) | Internal SearXNG deployment, secret, admin test, error codes, backup and upgrade runbook |
 | [TAURI_DESKTOP.md](TAURI_DESKTOP.md) | Standalone Linux, Windows and macOS desktop app: `.deb`/AppImage, NSIS and `.dmg`/`.app` install, data dir, backup, manual update, limits |
 | [COOLIFY.md](COOLIFY.md) | Coolify runbook (Enterprise/SaaS mount, quadruple NODE_PATH, INSTLIC paste-slot) |
 | [COOLIFY_TEMPLATE.md](COOLIFY_TEMPLATE.md) | Coolify Service template: six-service Community stack, magic-variable zero-config, wizard first run, provider setup, UAT checklist |

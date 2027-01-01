@@ -440,7 +440,8 @@ Commonly configured:
 | `VECTOR_DB_URL` / `VECTOR_DB_API_KEY` | Vector DB connection (remote providers; the milvus token rides the same key as `user:password`) | — |
 | `MILVUS_URL` | Milvus gRPC endpoint alias (settings `VECTOR_DB_URL` wins > this env; compose default `http://milvus:19530`) | — |
 | `ALLOW_WEB_SEARCH` | Enables the `web_search` skill (hard env gate, alongside the `web_search_provider` SystemConfig) | `false` |
-| `SEARXNG_URL` | SearXNG instance for web search (air-gap primary) | `http://localhost:8888` |
+| `SEARXNG_URL` | SearXNG instance for web search (air-gap primary). Both docker compose files set the literal `http://searxng:8080` on the `server` service; the host-native default is `http://localhost:8888` (see [docs/SEARXNG.md](../../docs/SEARXNG.md)) | `http://localhost:8888` |
+| `SEARXNG_SECRET` | Native SearXNG override of `server.secret_key`, consumed **only** by the `searxng` container (the server never reads it); generate with `openssl rand -hex 32`, required for shared deployments, never committed (see [docs/SEARXNG.md](../../docs/SEARXNG.md)) | — |
 | `TAVILY_API_KEY` | Optional Tavily cloud search key | — |
 | `LICENSE_KEY` | Enterprise license JWT | — |
 | `ALLOW_REGISTRATION` | Open user self-service registration | `false` |
