@@ -172,6 +172,12 @@ async function clearRateLimitCounters(widgetId: string): Promise<number> {
   const pattern = `rl:widget:${widgetId}:*`;
   let removed = 0;
   try {
+    // Audit fix: the per-widget burst limiter key is exactly
+    // `rl:widget:<widgetId>` (chatKeyGenerator returns `widget:<id>`, no
+    // trailing segment) — the wildcard pattern only matched the composite
+    // per-visitor keys (`rl:widget:<id>:<ip|session>`). Delete the exact key
+    // too so a loosened limit also clears the burst bucket.
+    removed += Number(await redis.del(`rl:widget:${widgetId}`));
     let cursor = "0";
     do {
       const [next, batch] = (await redis.scan(cursor, "MATCH", pattern, "COUNT", 200)) as unknown as [

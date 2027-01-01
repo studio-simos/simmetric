@@ -422,6 +422,47 @@ function refineChatMemoryPair(
 }
 
 // Widget creation/update (admin) per D-14
+/**
+ * Audit fix — write-side validation for `allowedOrigins` (JSON-encoded string
+ * array of origins, or null/empty for "unrestricted"). Previously any string
+ * up to 2000 chars was accepted: a malformed blob then failed closed on every
+ * session (the runtime parser classifies it as `malformed`) and a bad row
+ * silently deadened the embed. Each entry must normalize to a plain http(s)
+ * origin; `[]` and blank stay accepted as the legacy "unrestricted" spelling.
+ */
+const WIDGET_PLAIN_ORIGIN = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/;
+const WIDGET_PLAIN_IPV6_ORIGIN = /^https?:\/\/\[[0-9a-fA-F:]+\](?::\d{1,5})?$/;
+function isStorableOrigin(entry: unknown): boolean {
+  if (typeof entry !== "string") return false;
+  const trimmed = entry.trim();
+  if (trimmed === "" || trimmed === "null") return false;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  return WIDGET_PLAIN_ORIGIN.test(url.origin) || WIDGET_PLAIN_IPV6_ORIGIN.test(url.origin);
+}
+const widgetAllowedOriginsSchema = z
+  .string()
+  .max(2000)
+  .refine((value) => {
+    const trimmed = value.trim();
+    if (trimmed === "") return true;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    if (!Array.isArray(parsed)) return false;
+    return parsed.every(isStorableOrigin);
+  }, "allowedOrigins must be a JSON array of valid http(s) origins")
+  .nullable()
+  .optional();
+
 export const createWidgetSchema = z.object({
   name: z.string().min(1).max(200),
   welcomeMessage: z.string().max(1000).optional(),
@@ -472,7 +513,7 @@ export const createWidgetSchema = z.object({
   chatMemoryMode: z.enum(CHAT_MEMORY_MODES).optional(),
   chatMemoryValue: z.number().int().nullable().optional(),
   // CORS allowed origins (JSON-encoded string of string[] for DB storage)
-  allowedOrigins: z.string().max(2000).nullable().optional(),
+  allowedOrigins: widgetAllowedOriginsSchema,
   // Per-widget localization (D-02..D-05). .nullable() is the write contract
   // for tri-state: null → Prisma.DbNull translation happens at the server route
   // (Plan 03). fallbackLocale defaults to "en" on create.
@@ -580,7 +621,7 @@ export const updateWidgetSchema = z.object({
   chatMemoryMode: z.enum(CHAT_MEMORY_MODES).optional(),
   chatMemoryValue: z.number().int().nullable().optional(),
   // CORS allowed origins (JSON-encoded string of string[] for DB storage)
-  allowedOrigins: z.string().max(2000).nullable().optional(),
+  allowedOrigins: widgetAllowedOriginsSchema,
   // Per-widget localization (D-02..D-05). .nullable() write contract for
   // tri-state. fallbackLocale is plain optional here — a .default() would
   // inject "en" into parsed.data on every update and overwrite the stored

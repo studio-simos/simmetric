@@ -46,6 +46,46 @@ describe("Widget Session Middleware", () => {
     expect(mockRes.status).toHaveBeenCalledWith(401);
   });
 
+  it("audit fix: maps upstream 403 to 403 Origin not allowed (not 500)", async () => {
+    const { sessionMiddleware } = require("../middleware/session");
+    const mockReq = { headers: { "x-session-token": "tok" } } as any;
+    const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn() } as any;
+    const mockNext = jest.fn();
+    const err = Object.assign(new Error("Forbidden"), { response: { status: 403 } });
+    mockedValidateSession.mockRejectedValue(err);
+
+    await sessionMiddleware(mockReq, mockRes, mockNext);
+    expect(mockRes.status).toHaveBeenCalledWith(403);
+    expect(mockRes.json).toHaveBeenCalledWith({ error: "Origin not allowed" });
+    expect(mockNext).not.toHaveBeenCalled();
+  });
+
+  it("audit fix: maps upstream 402 to 503 Widget disabled (not 500)", async () => {
+    const { sessionMiddleware } = require("../middleware/session");
+    const mockReq = { headers: { "x-session-token": "tok" } } as any;
+    const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn() } as any;
+    const mockNext = jest.fn();
+    const err = Object.assign(new Error("Payment Required"), { response: { status: 402 } });
+    mockedValidateSession.mockRejectedValue(err);
+
+    await sessionMiddleware(mockReq, mockRes, mockNext);
+    expect(mockRes.status).toHaveBeenCalledWith(503);
+    expect(mockRes.json).toHaveBeenCalledWith({ error: "Widget disabled" });
+  });
+
+  it("audit fix: maps upstream 404 to the non-enumerating 401 invalid session", async () => {
+    const { sessionMiddleware } = require("../middleware/session");
+    const mockReq = { headers: { "x-session-token": "tok" } } as any;
+    const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn() } as any;
+    const mockNext = jest.fn();
+    const err = Object.assign(new Error("Not Found"), { response: { status: 404 } });
+    mockedValidateSession.mockRejectedValue(err);
+
+    await sessionMiddleware(mockReq, mockRes, mockNext);
+    expect(mockRes.status).toHaveBeenCalledWith(401);
+    expect(mockRes.json).toHaveBeenCalledWith({ error: "Invalid or expired session" });
+  });
+
   it("passes through with valid session and attaches widgetSession + widgetConfig", async () => {
     const { sessionMiddleware } = require("../middleware/session");
     const mockReq = { headers: { "x-session-token": "valid-token" } } as any;

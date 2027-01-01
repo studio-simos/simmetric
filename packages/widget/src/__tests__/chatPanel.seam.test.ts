@@ -346,7 +346,7 @@ describe("useWidgetChat continuity seams (261020-jaf)", () => {
   it("runStream reads the session token PER ATTEMPT — the retry never sends the dead token", () => {
     // The header token must be read INSIDE runStream (call time), not captured
     // once before the attempt loop (that would replay the expired token).
-    expect(hookSource).toMatch(/const runStream = async \(\): Promise<void> => \{\s*const token = sessionTokenRef\.current;/);
+    expect(hookSource).toMatch(/const runStream = async \(freshChat = false\): Promise<void> => \{\s*const token = sessionTokenRef\.current;/);
   });
 });
 

@@ -1123,6 +1123,13 @@ router.delete("/:id", requireFeature("widget_enabled"), async (req: Request, res
 
     // The widget is no longer active — refresh the widget CORS union.
     invalidateWidgetOriginCache();
+    // Audit fix: push the cache-bust to the widget service — its cached
+    // config/limits for the deleted widget must not linger for the TTL.
+    try {
+      fireWidgetCacheBust(access.widget.id);
+    } catch {
+      /* never block — defensive only, helper catches internally */
+    }
 
     res.json({ message: "Widget deleted successfully" });
   } catch (err: unknown) {
@@ -1215,6 +1222,16 @@ router.put("/:id/workspaces", requireFeature("widget_enabled"), async (req: Requ
           ]
         : []),
     ]);
+
+    // Audit fix: the whitelist is part of the widget config the widget
+    // service caches — drop the union cache AND push the cache-bust so the
+    // new workspace list is served immediately (not after the 5-min TTL).
+    invalidateWidgetOriginCache();
+    try {
+      fireWidgetCacheBust(widgetId);
+    } catch {
+      /* never block — defensive only, helper catches internally */
+    }
 
     res.json({ message: "Workspace whitelist updated" });
   } catch (err: unknown) {

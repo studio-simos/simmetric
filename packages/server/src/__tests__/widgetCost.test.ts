@@ -82,28 +82,50 @@ describe("getWidgetCost — the driver", () => {
   });
 
   it("sessions' chats feed the windowed ledger query (the D-01 chain)", async () => {
+    const now = new Date();
     mockedSessions.mockResolvedValue([
-      { id: "s1", chats: [{ id: "c1", name: "Chat A", createdAt: new Date("2026-10-14T10:00:00") }] },
-      { id: "s2", chats: [{ id: "c2", name: "Chat B", createdAt: new Date("2026-10-15T10:00:00") }, { id: "c1", name: "Chat A", createdAt: new Date("2026-10-14T10:00:00") }] },
+      { id: "s1", createdAt: now, chats: [{ id: "c1", name: "Chat A", createdAt: now }] },
+      { id: "s2", createdAt: now, chats: [{ id: "c2", name: "Chat B", createdAt: now }, { id: "c1", name: "Chat A", createdAt: now }] },
     ] as never);
     mockedRows.mockResolvedValue([
-      { chatId: "c1", promptTokens: 100, completionTokens: 50, totalTokens: 150, totalCost: "0.001", billedCost: "0.0012", currency: "USD", createdAt: new Date("2026-10-15") },
+      { chatId: "c1", promptTokens: 100, completionTokens: 50, totalTokens: 150, totalCost: "0.001", billedCost: "0.0012", currency: "USD", createdAt: now },
     ] as never);
     const s = await getWidgetCost("w1", 30);
     // The deduped chatIds (c1 shared by s1/s2 → queried once)
     const where = mockedRows.mock.calls[0][0].where;
     expect(where.chatId.in).toEqual(expect.arrayContaining(["c1", "c2"]));
     expect(where.chatId.in).toHaveLength(2); // dedup!
+    expect(s.sessions).toBe(2);
     expect(s.chats).toBe(2);
     expect(s.totalsByCurrency.USD).toEqual({ original: 0.001, billed: 0.0012 });
+  });
+
+  it("audit fix: the Spese window applies to sessions/chats counts too (old rows excluded, windowed activity counted)", async () => {
+    const now = new Date();
+    const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    mockedSessions.mockResolvedValue([
+      // old session + old chat, but it has ledger activity inside the window
+      { id: "s-old", createdAt: old, chats: [{ id: "c-old", name: "Old chat", createdAt: old }] },
+      // fresh session + fresh chat without any ledger rows yet
+      { id: "s-new", createdAt: now, chats: [{ id: "c-new", name: "New chat", createdAt: now }] },
+    ] as never);
+    mockedRows.mockResolvedValue([
+      { chatId: "c-old", promptTokens: 10, completionTokens: 5, totalTokens: 15, totalCost: "0.002", billedCost: null, currency: "USD", createdAt: now },
+    ] as never);
+
+    const s = await getWidgetCost("w1", 30);
+    expect(s.sessions).toBe(1); // only s-new was created inside the window
+    expect(s.chats).toBe(2); // c-new created in window + c-old with in-window activity
+    expect(s.totalsByCurrency.USD).toEqual({ original: 0.002, billed: 0.002 });
   });
 });
 
 describe("getConnectorCost — the twin (ConnectorSession.chatId, 198 D-08)", () => {
   it("drives sessions-with-chats → rows; the chat-less sessions are skipped on the chat arm", async () => {
+    const now = new Date();
     mockedConnectorSessions.mockResolvedValue([
-      { platformUserId: "tg-1", platformUserName: "Mario", chat: { id: "c1", name: "Tg chat", createdAt: new Date("2026-10-15") } },
-      { platformUserId: "tg-2", platformUserName: null, chat: null },
+      { platformUserId: "tg-1", platformUserName: "Mario", createdAt: now, chat: { id: "c1", name: "Tg chat", createdAt: now } },
+      { platformUserId: "tg-2", platformUserName: null, createdAt: now, chat: null },
     ] as never);
     mockedRows.mockResolvedValue([]);
 

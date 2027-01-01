@@ -140,9 +140,14 @@ router.post("/:widgetId/stream", async (req: Request<{ widgetId: string }>, res:
   let clientDisconnected = false;
   const abortController = new AbortController();
 
-  req.on("close", () => {
-    clientDisconnected = true;
-    abortController.abort();
+  // Audit fix (Node ≥ 16): `req` 'close' fires when the request stream ends
+  // (body consumed), not on client disconnect — use the response's 'close'
+  // and ignore the normal end (writableEnded).
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+      abortController.abort();
+    }
   });
 
   // Proxy to main server SSE endpoint (260809-tuw): the internal widget

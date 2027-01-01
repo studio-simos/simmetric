@@ -486,6 +486,9 @@ describe("widget config Redis cache (D-07, Pitfall 7)", () => {
       "rl:widget:wid-abc:1.2.3.4",
       "rl:widget:wid-abc:5.6.7.8",
     );
+    // Audit fix: the per-widget burst key has no trailing segment
+    // (`rl:widget:<id>` from chatKeyGenerator) — it is deleted explicitly too.
+    expect(mockRedisInstance.del).toHaveBeenCalledWith("rl:widget:wid-abc");
   });
 
   // Test 11: widget config route falls through to server API when Redis unavailable
