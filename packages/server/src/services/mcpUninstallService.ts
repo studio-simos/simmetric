@@ -37,11 +37,6 @@ export interface McpConnectionForRevokeWipe {
   authType?: string | null;
   oauthProvider?: string | null;
   credentialsEncrypted?: string | null;
-  /** Phase 293 (MCP-01, D-03): optional per-connection OAuth client
-   * credential columns carried structurally from the connection row; the
-   * revoke+wipe body resolves the provider def and its revokeUrl as data. */
-  oauthClientId?: string | null;
-  oauthClientSecretEncrypted?: string | null;
 }
 
 /**
