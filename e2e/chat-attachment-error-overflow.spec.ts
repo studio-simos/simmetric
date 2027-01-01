@@ -17,6 +17,7 @@
  */
 
 import { test, expect } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 
 const LONG_NAME = "manuale-di-verifica-320px-allegato-in-errore.pdf";
 
@@ -24,7 +25,7 @@ test("error attachment chip at 320px does not overflow and keeps retry/detach in
   chatWithRagPage: page,
 }) => {
   await page.setViewportSize({ width: 320, height: 700 });
-  await page.route("**/api/documents/upload", (route) =>
+  await page.route(`${SERVER_ORIGIN}/api/documents/upload`, (route) =>
     route.fulfill({
       status: 500,
       contentType: "application/json",
