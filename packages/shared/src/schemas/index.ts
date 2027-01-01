@@ -261,7 +261,7 @@ export type {
 export { synthesisApproveRejectSchema, synthesisTriggerSchema, renameSynthesisRunSchema } from "./synthesis.schema";
 export type { SynthesisPreview, SynthesisConfidence } from "./synthesis.schema";
 
-export { IngestResponseSchema, IngestStatusCallbackSchema, ReembedRequestSchema, WikiPagesIngestSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, archivePageParseCallbackSchema, RagMetadataFilterSchema, MAX_RAG_DOCUMENT_IDS } from "./ingest.schema";
+export { IngestResponseSchema, IngestStatusCallbackSchema, ReembedRequestSchema, WikiPagesIngestSchema, workspaceCollectionRenameSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, archivePageParseCallbackSchema, RagMetadataFilterSchema, MAX_RAG_DOCUMENT_IDS } from "./ingest.schema";
 export type { HybridSearchFilters } from "./ingest.schema";
 
 export { createUploadDraftSchema, createUploadDraftUrlSchema, assignDraftSchema, cancelDraftLegSchema, renameUploadSchema, DEFAULT_UPLOAD_SIZE_MB, setUploadSizeLimit } from "./uploadDraft.schema";

@@ -21,7 +21,7 @@ import {
 } from "../services/embeddings";
 import { getVectorStore, type VectorDocument } from "../services/vectorStore";
 import { getReranker } from "../services/reranker";
-import { IngestResponseSchema, ReembedRequestSchema, WikiPagesIngestSchema, memoryIndexSyncSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, sanitizeFileName, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
+import { IngestResponseSchema, ReembedRequestSchema, WikiPagesIngestSchema, memoryIndexSyncSchema, workspaceCollectionRenameSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, sanitizeFileName, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
 
 /**
  * Notify the server of document processing status.
@@ -1180,6 +1180,39 @@ router.post("/ingest/memory/sync", requireCollectorSecret, jsonBodyLarge, async 
     return res.json({ status: "completed", indexed: documents.length });
   } catch (err: any) {
     logger.error("[ingest] memory sync failed", { error: err.message });
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/ingest/workspace-rename — move a renamed workspace's collection.
+ *
+ * Audit fix: `buildCollectionName(workspaceId, workspaceName)` embeds the
+ * sanitized workspace name, so renaming a workspace orphaned every vector
+ * written before the rename (search then queried an empty new collection).
+ * The server calls this right after a name change; the collector resolves the
+ * old and new collection names with the SAME function used by ingest/query
+ * and asks the provider to rename (or copy+drop where the provider has no
+ * rename) — absent source collection is a noop.
+ */
+router.post("/ingest/workspace-rename", requireCollectorSecret, jsonBodySmall, async (req, res) => {
+  try {
+    const parsed = workspaceCollectionRenameSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid rename request", details: parsed.error.flatten().fieldErrors });
+    }
+    const { workspaceId, oldName, newName } = parsed.data;
+    const oldTable = buildCollectionName(workspaceId, oldName);
+    const newTable = buildCollectionName(workspaceId, newName);
+    if (oldTable === newTable) {
+      return res.json({ status: "unchanged", oldTable, newTable });
+    }
+    const vectorStore = await getVectorStore();
+    await vectorStore.renameTable(oldTable, newTable);
+    logger.info(`[ingest] Workspace collection renamed "${oldTable}" → "${newTable}"`);
+    return res.json({ status: "renamed", oldTable, newTable });
+  } catch (err: any) {
+    logger.error("[ingest] workspace rename failed", { error: err.message });
     return res.status(500).json({ error: err.message });
   }
 });

@@ -33,6 +33,47 @@ import { getVisibilityScope, creatorArm, isCreatorInScope } from "../services/vi
 import { assertEvalGatePassed } from "../services/dlpBackfillService";
 import { logger } from "../utils/logger";
 import { sendInternalServerError } from "../utils/httpError";
+import { getEnv } from "../config/env";
+
+/**
+ * Audit fix — best-effort: ask the collector to move the workspace's vector
+ * collection from the old name-derived table to the new one. The collector's
+ * `buildCollectionName(workspaceId, name)` embeds the workspace name, so
+ * without this a rename orphans every vector written before it.
+ *
+ * Never fails the rename: any error (collector down, HTTP error) logs a
+ * metadata-only warning — the DB name is authoritative. The collector move is
+ * idempotent (absent source collection is a noop).
+ */
+async function notifyWorkspaceCollectionRename(
+  workspaceId: string,
+  oldName: string,
+  newName: string,
+): Promise<void> {
+  try {
+    const env = getEnv();
+    const resp = await fetch(`${env.COLLECTOR_URL}/api/ingest/workspace-rename`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Collector-Secret": env.COLLECTOR_SECRET,
+      },
+      body: JSON.stringify({ workspaceId, oldName, newName }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!resp.ok) {
+      logger.warn("[workspaces] vector collection rename rejected", {
+        workspaceId,
+        status: resp.status,
+      });
+    }
+  } catch (err: unknown) {
+    logger.warn("[workspaces] vector collection rename failed (best-effort)", {
+      workspaceId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 const router = Router();
 
@@ -418,6 +459,22 @@ router.put("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, 
       }
     }
 
+    // Audit fix: a rename changes the collector's collection name — read the
+    // previous name up front (org-pinned: the admin bypass skips the tenant
+    // extension) so the vectors can be moved after the update commits.
+    const previousName =
+      name !== undefined
+        ? ((
+            await prisma.workspace.findUnique({
+              where: {
+                id: req.params.workspaceId as string,
+                organizationId: req.organizationId!,
+              },
+              select: { name: true },
+            })
+          )?.name ?? null)
+        : null;
+
     const workspace = await prisma.workspace.update({
       where: { id: req.params.workspaceId as string },
       data: {
@@ -468,6 +525,10 @@ router.put("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, 
     }
 
     await logEvent("workspace", workspace.id, "update", req.userId!);
+
+    if (previousName !== null && previousName !== workspace.name) {
+      await notifyWorkspaceCollectionRename(workspace.id, previousName, workspace.name);
+    }
 
     res.json(workspace);
   } catch (err: unknown) {

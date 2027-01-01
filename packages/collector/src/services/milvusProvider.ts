@@ -111,6 +111,10 @@ interface MilvusClientLike {
   closeConnection(): Promise<unknown>;
   releaseCollection(data: { collection_name: string }): Promise<MilvusResStatus>;
   dropCollection(data: { collection_name: string }): Promise<MilvusResStatus>;
+  renameCollection(data: {
+    collection_name: string;
+    new_collection_name: string;
+  }): Promise<MilvusResStatus>;
 }
 
 type MilvusSdkModule = {
@@ -596,6 +600,31 @@ export class MilvusProvider implements VectorStoreProvider {
       this.loadedCollections.delete(collectionName);
     }
     logger.info(`[vector-store] Dropped Milvus collection "${collectionName}"`);
+  }
+
+  /** Rename a collection after a workspace rename (absent source → noop). */
+  async renameTable(oldTable: string, newTable: string): Promise<void> {
+    if (oldTable === newTable) return;
+    const oldName = collectionNameOrThrow(oldTable);
+    const newName = collectionNameOrThrow(newTable);
+    await this.initialize();
+    if (!(await this.hasCollectionSafe(oldName))) {
+      logger.info(`[vector-store] rename noop — Milvus collection "${oldName}" not found`);
+      return;
+    }
+    const status = await withRetry(
+      () =>
+        this.client!.renameCollection({
+          collection_name: oldName,
+          new_collection_name: newName,
+        }),
+      RETRY_OPTIONS,
+    );
+    if (!statusSuccess(status)) {
+      throw new Error(`Milvus renameCollection failed: ${statusOf(status).reason}`);
+    }
+    this.loadedCollections.delete(oldName);
+    logger.info(`[vector-store] Renamed Milvus collection "${oldName}" → "${newName}"`);
   }
 
   /**
