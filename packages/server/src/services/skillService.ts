@@ -23,7 +23,9 @@
  *  - resolveCustomSkillsForChat (D-05/D-15): per-request DB resolution with
  *    the D-05 scope filter — never registration into the builtinSkills Map
  *    (D-15/D-16; Pitfalls 6/7). organizationId is AND-merged by the tenant
- *    scope extension (AgentSkill ∈ TENANT_READ_MODELS — Plan 01 A1).
+ *    scope extension (AgentSkill ∈ TENANT_READ_MODELS — Plan 01 A1) AND
+ *    added explicitly from the ALS store for the admin bypass, which the
+ *    extension skips.
  *  - resolveInvocableSkill: the server-side slug re-resolution for explicit
  *    /slug skillCall invocations (T-190-07 IDOR guard — Plan 03 consumes it;
  *    never trust the palette query).
@@ -32,7 +34,9 @@
  * (server AGENTS.md hard rule).
  */
 
+import { DEFAULT_ORG_ID } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
+import { getTenantContext } from "../utils/tenantContext";
 // WR-02/D-13: the executor masks tool-input values before compilation when
 // the request's DLP decision is threaded in (SkillParams.dlpMaskingEnabled).
 // dlpFilter has no top-level imports (its DB reads are lazy imports) — no
@@ -214,6 +218,22 @@ export function createPromptSkillExecutor(
   };
 }
 
+/**
+ * Audit follow-up — caller org from the ALS tenant store.
+ *
+ * The tenant scope extension AND-merges organizationId on reads, but an admin
+ * store carries `bypass: true` and the extension skips ALL scoping for it, so
+ * an admin's chat would otherwise resolve custom skills of every organization
+ * (org-global rows: userId null, workspaceId null). The org filter is added
+ * explicitly whenever a store exists (mirrors scopedPrisma's DEFAULT_ORG_ID
+ * fallback); outside a tenant run the where-shape stays unchanged.
+ */
+function callerOrganizationId(): string | null {
+  const store = getTenantContext();
+  if (!store) return null;
+  return store.organizationId || DEFAULT_ORG_ID;
+}
+
 /** Structural shape of an agent_skills row the service consumes (DB or mock). */
 export interface AgentSkillRow {
   id: string;
@@ -255,7 +275,8 @@ export function toDefinition(row: AgentSkillRow): AgentSkillDefinition {
  *   type "custom" ∧ isEnabled ∧ deletedAt null
  *   ∧ (userId = caller ∨ userId null)      ← personal + global arms
  *   ∧ (workspaceId = current ∨ null)       ← workspace + global arms
- * organizationId is AND-merged by the tenant scope extension (TENANT_READ_MODELS).
+ * organizationId is AND-merged by the tenant scope extension (TENANT_READ_MODELS)
+ * and also added explicitly from the ALS store when present (admin bypass).
  *
  * userId undefined (defensive — anonymous callers should not reach this) →
  * the personal arm matches userId:null rows only.
@@ -270,8 +291,10 @@ export async function resolveCustomSkillsForChat(
   // tolerates an unarranged jest.fn mock default (the pre-existing
   // resolveSkillsForChat suite predates the custom merge and does not arrange
   // the agentSkill delegate — keeping it byte-identical per the plan).
+  const organizationId = callerOrganizationId();
   const rows = (await prisma.agentSkill.findMany({
     where: {
+      ...(organizationId ? { organizationId } : {}),
       type: "custom",
       isEnabled: true,
       deletedAt: null,
@@ -308,8 +331,10 @@ export async function resolveInvocableSkill(
   const { slug, workspaceId, userId } = input;
   const personalArm =
     userId !== undefined ? [{ userId }, { userId: null }] : [{ userId: null }];
+  const organizationId = callerOrganizationId();
   const rows = (await prisma.agentSkill.findMany({
     where: {
+      ...(organizationId ? { organizationId } : {}),
       slug,
       type: "custom",
       isEnabled: true,

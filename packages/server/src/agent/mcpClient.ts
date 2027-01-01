@@ -143,6 +143,11 @@ interface MCPConnectionState {
   // Used by getMCPToolsForWorkspace to filter activeConnections by workspaceId
   // (a both-null scope is excluded fail-closed). Prevents T-63-idor.
   scope: { workspaceId: string | null; projectId: string | null };
+  // Audit follow-up: the row's org cached at connect time so runtime tool
+  // resolution can exclude connections of another organization even when the
+  // admin bypass skips the tenant scope extension (the Map holds every org's
+  // connected rows — initializeMCPConnections runs outside ALS).
+  organizationId: string | null;
   // Phase 10 fix: the row's `source`, cached so `abortPluginRun` can target the
   // plugin connection without a second DB read.
   source: string | null;
@@ -1054,6 +1059,7 @@ export async function connectMCPServer(connectionId: string): Promise<{
         // D-14 / MCP-05: capture scope at connect time so getMCPToolsForWorkspace
         // can filter by workspaceId (a both-null scope is excluded fail-closed).
         scope: { workspaceId: connection.workspaceId, projectId: connection.projectId },
+        organizationId: connection.organizationId ?? null,
         source: connection.source ?? null,
       });
 
@@ -1230,11 +1236,18 @@ export async function initializeMCPConnections(): Promise<void> {
  * `packages/server/src/agent/skills.ts` uses this to compute the
  * workspace-scoped MCP tool set.
  */
-export function getMCPToolsForWorkspace(workspaceId: string): DiscoveredTool[] {
+export function getMCPToolsForWorkspace(
+  workspaceId: string,
+  organizationId?: string,
+): DiscoveredTool[] {
   const tools: DiscoveredTool[] = [];
 
   for (const [, state] of activeConnections) {
     if (!state.connected) continue;
+    // Audit follow-up: when the caller supplies its org, a connection row
+    // bound to a foreign org (legacy cross-org scope) is excluded fail-closed
+    // — the Map holds connections of every organization.
+    if (organizationId !== undefined && state.organizationId !== organizationId) continue;
     if (state.scope.workspaceId === workspaceId) {
       tools.push(...state.tools);
     }
@@ -1338,6 +1351,7 @@ export function __setActiveConnectionForTest(
     tools: DiscoveredTool[];
     connected: boolean;
     scope: { workspaceId: string | null; projectId: string | null };
+    organizationId?: string | null;
     source?: string | null;
   }
 ): void {
@@ -1350,6 +1364,7 @@ export function __setActiveConnectionForTest(
     effectiveTransport: "sse",
     connectionName: "test-connection",
     scope: state.scope,
+    organizationId: state.organizationId ?? null,
     source: state.source ?? null,
   });
 }

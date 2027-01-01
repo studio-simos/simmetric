@@ -119,6 +119,14 @@ import {
 
 const app = createApp();
 
+// Audit follow-up: POST create validates that projectId belongs to the
+// caller's org — default the lookup to an in-org live project.
+(prisma.project.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440002",
+  organizationId: "org-default",
+  deletedAt: null,
+});
+
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
 }

@@ -76,13 +76,17 @@ async function canReadWorkspace(
   userId: string,
   user: unknown,
   workspaceId: string,
+  organizationId: string,
 ): Promise<boolean> {
-  if (isAdmin(user)) return true;
+  // Audit follow-up: the admin tenant bypass skips the Prisma extension's org
+  // filter, so the workspace lookup itself pins the caller's org — even for
+  // admins. A foreign-org workspace resolves as missing (same 403 below).
   const workspace = await prisma.workspace.findFirst({
-    where: { id: workspaceId, deletedAt: null },
+    where: { id: workspaceId, organizationId, deletedAt: null },
     include: { project: true },
   });
   if (!workspace) return false;
+  if (isAdmin(user)) return true;
   if (workspace.project?.createdBy === userId) return true;
   const [workspaceAccess, projectAccess] = await Promise.all([
     prisma.workspaceAccess.findFirst({ where: { userId, workspaceId } }),
@@ -110,7 +114,10 @@ async function resolveCatalogWorkspace(
   }
   const workspaceId = queryResult.data.workspaceId;
   if (!workspaceId) return { ok: true, workspaceId: undefined };
-  if (!req.userId || !(await canReadWorkspace(req.userId, req.user, workspaceId))) {
+  if (
+    !req.userId ||
+    !(await canReadWorkspace(req.userId, req.user, workspaceId, req.organizationId ?? ""))
+  ) {
     res.status(403).json({ error: "Workspace access denied" });
     return { ok: false };
   }
@@ -323,6 +330,25 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
         });
         return;
       }
+    }
+
+    // 2b. Audit follow-up: prove the target workspace belongs to the caller's
+    // org before installing. The admin tenant bypass skips the Prisma
+    // extension's org filter, and the workspaceId FK only proves existence —
+    // without this an admin could install into another org's workspace (same
+    // guard as connectors.ts T-198-04). Missing, soft-deleted and foreign-org
+    // targets share one fail-closed 400 answer.
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { id: true, organizationId: true, deletedAt: true },
+    });
+    if (
+      !workspace ||
+      workspace.deletedAt !== null ||
+      workspace.organizationId !== req.organizationId
+    ) {
+      res.status(400).json({ error: "Workspace not found in your organization" });
+      return;
     }
 
     // 3. Find catalog entry -- 404 if not found

@@ -172,6 +172,14 @@ const { __mockRbac } = require("../middleware/auth") as {
 
 const app = createApp();
 
+// Audit follow-up: POST create validates that workspaceId belongs to the
+// caller's org — default the lookup to an in-org live workspace.
+(prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440002",
+  organizationId: "org-default",
+  deletedAt: null,
+});
+
 // The env module is jest.mock'd above; capture its default payload once so a
 // test can temporarily override APP_BASE_PATH and restore the default.
 const envMock = getEnv as jest.Mock;

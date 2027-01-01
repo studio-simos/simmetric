@@ -33,6 +33,7 @@ jest.mock("../utils/logger", () => ({
 }));
 
 import prisma from "../utils/prisma";
+import { runInTenant } from "../utils/tenantContext";
 import {
   allowedKeysFrom,
   compileTemplate,
@@ -373,5 +374,55 @@ describe("resolveInvocableSkill (T-190-07 IDOR guard)", () => {
     (prisma.agentSkill.findMany as jest.Mock).mockResolvedValue([]);
     const row = await resolveInvocableSkill({ slug: "ghost", workspaceId: WS, userId: USER });
     expect(row).toBeNull();
+  });
+});
+
+describe("admin bypass org pin (audit follow-up)", () => {
+  it("resolveCustomSkillsForChat adds organizationId from the ALS store even when bypass is true", async () => {
+    (prisma.agentSkill.findMany as jest.Mock).mockResolvedValue([]);
+    await runInTenant({ organizationId: "org-a", bypass: true }, () =>
+      resolveCustomSkillsForChat(USER, WS),
+    );
+    expect(prisma.agentSkill.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: "org-a",
+        type: "custom",
+        isEnabled: true,
+        deletedAt: null,
+        AND: [
+          { OR: [{ userId: USER }, { userId: null }] },
+          { OR: [{ workspaceId: WS }, { workspaceId: null }] },
+        ],
+      },
+    });
+  });
+
+  it("resolveCustomSkillsForChat falls back to DEFAULT_ORG_ID for an empty store org (mirrors the extension)", async () => {
+    (prisma.agentSkill.findMany as jest.Mock).mockResolvedValue([]);
+    await runInTenant({ organizationId: "", bypass: true }, () =>
+      resolveCustomSkillsForChat(USER, WS),
+    );
+    const arg = (prisma.agentSkill.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where.organizationId).toBe("00000000-0000-0000-0000-000000000000");
+  });
+
+  it("resolveInvocableSkill adds organizationId from the ALS store even when bypass is true", async () => {
+    (prisma.agentSkill.findMany as jest.Mock).mockResolvedValue([]);
+    await runInTenant({ organizationId: "org-a", bypass: true }, () =>
+      resolveInvocableSkill({ slug: "translate", workspaceId: WS, userId: USER }),
+    );
+    expect(prisma.agentSkill.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: "org-a",
+        slug: "translate",
+        type: "custom",
+        isEnabled: true,
+        deletedAt: null,
+        AND: [
+          { OR: [{ userId: USER }, { userId: null }] },
+          { OR: [{ workspaceId: WS }, { workspaceId: null }] },
+        ],
+      },
+    });
   });
 });

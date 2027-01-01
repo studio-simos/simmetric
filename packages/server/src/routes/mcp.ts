@@ -202,6 +202,54 @@ function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unk
   };
 }
 
+/**
+ * Audit follow-up — cross-org scope guard for create/update.
+ *
+ * `createMcpConnectionSchema` / `updateMcpConnectionSchema` only prove the
+ * scope UUID has the right shape; the FK proves EXISTENCE, never org
+ * ownership (connectors.ts T-198-04 pattern). The admin tenant bypass skips
+ * the Prisma extension's organizationId filter, so a caller-supplied
+ * workspaceId/projectId must be proven to belong to the caller's org before it
+ * is bound to a connection row. Missing, soft-deleted and foreign-org targets
+ * share ONE fail-closed 400 answer (no existence oracle).
+ *
+ * Returns the error message to send, or null when the scope is valid
+ * (including the "no scope field supplied" update case).
+ */
+async function scopeOrgError(
+  organizationId: string,
+  scope: { workspaceId?: string; projectId?: string },
+): Promise<string | null> {
+  if (scope.workspaceId !== undefined) {
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: scope.workspaceId },
+      select: { id: true, organizationId: true, deletedAt: true },
+    });
+    if (
+      !workspace ||
+      workspace.deletedAt !== null ||
+      workspace.organizationId !== organizationId
+    ) {
+      return "Workspace not found in your organization";
+    }
+    return null;
+  }
+  if (scope.projectId !== undefined) {
+    const project = await prisma.project.findUnique({
+      where: { id: scope.projectId },
+      select: { id: true, organizationId: true, deletedAt: true },
+    });
+    if (
+      !project ||
+      project.deletedAt !== null ||
+      project.organizationId !== organizationId
+    ) {
+      return "Project not found in your organization";
+    }
+  }
+  return null;
+}
+
 // Route 1: GET / — List all MCP connections
 router.get("/", async (req: Request, res: Response) => {
   try {
@@ -397,6 +445,14 @@ router.post("/", async (req: Request, res: Response) => {
         res.status(400).json({ error: "This provider does not use a client secret" });
         return;
       }
+    }
+
+    // Audit follow-up: the schema only checks the scope UUID shape — prove the
+    // bound workspace/project belongs to the caller's org before writing.
+    const createScopeError = await scopeOrgError(req.organizationId!, { workspaceId, projectId });
+    if (createScopeError) {
+      res.status(400).json({ error: createScopeError });
+      return;
     }
 
     const connection = await prisma.mCPConnection.create({
@@ -606,6 +662,26 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
     }
 
     const updateData: Record<string, unknown> = { ...updatePayload };
+
+    // Audit follow-up: a scope change must also prove the new workspace/
+    // project belongs to the caller's org (the admin bypass skips the tenant
+    // extension). Scope is exclusive, so re-pointing one axis clears the other
+    // — the row never ends with both projectId and workspaceId set.
+    if (parsed.data.workspaceId !== undefined || parsed.data.projectId !== undefined) {
+      const updateScopeError = await scopeOrgError(req.organizationId!, {
+        workspaceId: parsed.data.workspaceId,
+        projectId: parsed.data.projectId,
+      });
+      if (updateScopeError) {
+        res.status(400).json({ error: updateScopeError });
+        return;
+      }
+      if (parsed.data.workspaceId !== undefined) {
+        updateData.projectId = null;
+      } else {
+        updateData.workspaceId = null;
+      }
+    }
 
     // Phase 293 (MCP-01, D-02/D-04; CR-01): persist the validated pair/clear;
     // the write-only secret only ever lands encrypted as { clientSecret }.

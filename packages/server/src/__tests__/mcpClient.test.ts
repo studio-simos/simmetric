@@ -604,6 +604,26 @@ describe("getMCPToolsForWorkspace IDOR scope filter (D-14 / MCP-05)", () => {
     expect(names).toContain("toolA");
     expect(names).not.toContain("discTool");
   });
+
+  it("organizationId filter excludes a foreign-org connection sharing the workspace match (admin bypass guard)", () => {
+    __setActiveConnectionForTest("conn-wsA", {
+      tools: [{ name: "toolA", description: "wsA tool", inputSchema: {} }],
+      connected: true,
+      scope: { workspaceId: WS_A, projectId: null },
+      organizationId: "org-a",
+    });
+    __setActiveConnectionForTest("conn-wsB", {
+      tools: [{ name: "toolB", description: "wsB tool", inputSchema: {} }],
+      connected: true,
+      scope: { workspaceId: WS_A, projectId: null },
+      organizationId: "org-b",
+    });
+
+    expect(getMCPToolsForWorkspace(WS_A, "org-a").map((t) => t.name)).toEqual(["toolA"]);
+    expect(getMCPToolsForWorkspace(WS_A, "org-b").map((t) => t.name)).toEqual(["toolB"]);
+    // No org supplied (legacy callers/tests) → workspace-only filter unchanged.
+    expect(getMCPToolsForWorkspace(WS_A).map((t) => t.name).sort()).toEqual(["toolA", "toolB"]);
+  });
 });
 
 // ─── Phase 63 Plan 06: MCP-03 lifecycle (mutex + ensureConnected + delete-first + shutdown) ───

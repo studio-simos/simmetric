@@ -149,6 +149,15 @@ import { hasRowOAuthClientCredentials } from "../services/oauthProviderRegistry"
 
 const app = createApp();
 
+// Audit follow-up: install validates that workspaceId belongs to the caller's
+// org — default the lookup to an in-org live workspace; cross-org and
+// soft-deleted cases override per test.
+(prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440003",
+  organizationId: "org-default",
+  deletedAt: null,
+});
+
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
 }
@@ -1202,7 +1211,7 @@ describe("GET /:entryId isInstalled (quick 261117-s7p)", () => {
     });
   });
 
-  it("lets an admin read the installed state of any workspace", async () => {
+  it("lets an admin read the installed state of any workspace in its own org", async () => {
     (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue(mockCatalogEntry);
     (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue({ id: "conn-1" });
 
@@ -1212,8 +1221,14 @@ describe("GET /:entryId isInstalled (quick 261117-s7p)", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.isInstalled).toBe(true);
-    // Admins bypass the access lookup.
-    expect(prisma.workspace.findFirst).not.toHaveBeenCalled();
+    // Audit follow-up: the admin bypass skips the tenant extension, so the
+    // workspace lookup pins the caller org; admins skip only the grant queries.
+    expect(prisma.workspace.findFirst).toHaveBeenCalledWith({
+      where: { id: WORKSPACE_ID, organizationId: "org-default", deletedAt: null },
+      include: { project: true },
+    });
+    expect(prisma.workspaceAccess.findFirst).not.toHaveBeenCalled();
+    expect(prisma.projectAccess.findFirst).not.toHaveBeenCalled();
   });
 
   it("returns 403 for a detail read of a workspace the caller cannot access", async () => {
@@ -1890,5 +1905,67 @@ describe("MCP marketplace — explicit org scoping (admin tenant-bypass guard)",
       where: { workspaceId: WS, source: "marketplace", organizationId: "org-default" },
       select: { catalogEntryId: true },
     });
+    // Audit follow-up: the workspace lookup itself pins the caller org even
+    // for admins (the admin bypass skips the tenant extension).
+    expect(prisma.workspace.findFirst).toHaveBeenCalledWith({
+      where: { id: WS, organizationId: "org-default", deletedAt: null },
+      include: { project: true },
+    });
+  });
+
+  it("install rejects a foreign-org workspace with 400 and creates nothing", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue(mockCatalogEntry);
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: WS,
+      organizationId: "org-other",
+      deletedAt: null,
+    });
+
+    const res = await request(app)
+      .post(`/api/mcp-marketplace/${ENTRY_ID}/install`)
+      .set(adminAuth())
+      .send({ workspaceId: WS });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Workspace not found in your organization");
+    expect(prisma.mCPConnection.findFirst).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
+
+  it("install rejects a missing or soft-deleted workspace with 400 (no existence oracle)", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue(mockCatalogEntry);
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    const missing = await request(app)
+      .post(`/api/mcp-marketplace/${ENTRY_ID}/install`)
+      .set(adminAuth())
+      .send({ workspaceId: WS });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toBe("Workspace not found in your organization");
+
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: WS,
+      organizationId: "org-default",
+      deletedAt: new Date(),
+    });
+    const deleted = await request(app)
+      .post(`/api/mcp-marketplace/${ENTRY_ID}/install`)
+      .set(adminAuth())
+      .send({ workspaceId: WS });
+    expect(deleted.status).toBe(400);
+    expect(deleted.body.error).toBe("Workspace not found in your organization");
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
+
+  it("catalog list denies a foreign-org workspace even to an admin (403, no install-state read)", async () => {
+    // A real DB returns null when the org filter excludes the workspace.
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await request(app)
+      .get(`/api/mcp-marketplace?workspaceId=${WS}`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("Workspace access denied");
+    expect(prisma.mCPConnection.findMany).not.toHaveBeenCalled();
   });
 });

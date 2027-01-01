@@ -162,6 +162,20 @@ import {
 
 const app = createApp();
 
+// Audit follow-up: create/update validate that a supplied workspaceId/
+// projectId belongs to the caller's org — default both lookups to an in-org
+// live target; cross-org and missing cases override per test.
+(prisma.project.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440001",
+  organizationId: "org-default",
+  deletedAt: null,
+});
+(prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440002",
+  organizationId: "org-default",
+  deletedAt: null,
+});
+
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
 }
@@ -438,6 +452,50 @@ describe("POST /api/mcp-connections", () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("Invalid request body");
   });
+
+  it("rejects a projectId of another org with 400 and writes nothing (admin bypass guard)", async () => {
+    (prisma.project.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "550e8400-e29b-41d4-a716-446655440001",
+      organizationId: "org-other",
+      deletedAt: null,
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({ name: "Test MCP Server", url: "http://localhost:3001/mcp", projectId: "550e8400-e29b-41d4-a716-446655440001" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Project not found in your organization");
+    expect(prisma.project.findUnique).toHaveBeenCalledWith({
+      where: { id: "550e8400-e29b-41d4-a716-446655440001" },
+      select: { id: true, organizationId: true, deletedAt: true },
+    });
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing or soft-deleted workspaceId with 400 (no existence oracle)", async () => {
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    const missing = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({ name: "Test MCP Server", url: "http://localhost:3001/mcp", workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toBe("Workspace not found in your organization");
+
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "550e8400-e29b-41d4-a716-446655440002",
+      organizationId: "org-default",
+      deletedAt: new Date(),
+    });
+    const deleted = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({ name: "Test MCP Server", url: "http://localhost:3001/mcp", workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+    expect(deleted.status).toBe(400);
+    expect(deleted.body.error).toBe("Workspace not found in your organization");
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
 });
 
 // ─── PUT /api/mcp-connections/:connectionId ────────────────────────────
@@ -496,6 +554,44 @@ describe("PUT /api/mcp-connections/:connectionId", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("Invalid request body");
+  });
+
+  it("rejects moving the connection to a foreign-org workspace (400, no disconnect/update)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "550e8400-e29b-41d4-a716-446655440002",
+      organizationId: "org-other",
+      deletedAt: null,
+    });
+
+    const res = await request(app)
+      .put("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001")
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Workspace not found in your organization");
+    expect(disconnectMCPServer).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("switching scope axis clears the opposite column (row never has both)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection); // projectId set
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      projectId: null,
+      workspaceId: "550e8400-e29b-41d4-a716-446655440002",
+    });
+
+    const res = await request(app)
+      .put("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001")
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.workspaceId).toBe("550e8400-e29b-41d4-a716-446655440002");
+    expect(data.projectId).toBeNull();
   });
 
   it("skips disconnect/reconnect cycle when connection is disabled", async () => {
