@@ -179,6 +179,14 @@ export async function apiKeyMiddleware(req: Request, res: Response, next: NextFu
     return;
   }
 
+  // Forced-rotation accounts cannot keep using API keys: a reset password
+  // (admin reset / agency sub-user reset) sets mustChangePassword + revokes
+  // JWTs, and a pre-existing key must not bypass that lockout.
+  if (user.mustChangePassword) {
+    res.status(401).json({ error: "Password change required" });
+    return;
+  }
+
   req.userId = keyPrincipal.createdBy;
   req.user = user;
   // Phase 185 (SAAS-04a, D-08/D-09): seed the mint-time-pinned org candidate

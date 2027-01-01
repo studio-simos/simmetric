@@ -394,6 +394,9 @@ export async function register(input: RegisterInput, opts?: { selfRegistration?:
         permissions.add(rp.permissionName);
       }
     }
+    for (const override of userWithRoles.permissionOverrides ?? []) {
+      permissions.add(override.permissionName);
+    }
   }
 
   const publicUser = {
@@ -592,6 +595,10 @@ export async function composeSession(user: SessionUserRow) {
       for (const rp of userRole.role.permissions) {
         permissions.add(rp.permissionName);
       }
+    }
+    // Delegated grants are part of the effective permission set.
+    for (const override of userWithRoles.permissionOverrides ?? []) {
+      permissions.add(override.permissionName);
     }
   }
 

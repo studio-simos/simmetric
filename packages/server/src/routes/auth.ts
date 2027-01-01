@@ -660,6 +660,11 @@ router.get("/me", authMiddleware, async (req, res) => {
       permissions.add(rp.permissionName);
     }
   }
+  // Delegated grants (permissionOverrides) are part of the effective set the
+  // server authorizes (getEffectivePermissions) — the UI gates on this list.
+  for (const override of user.permissionOverrides ?? []) {
+    permissions.add(override.permissionName);
+  }
 
   res.json({
     id: user.id,
@@ -722,6 +727,7 @@ router.get("/users", authMiddleware, tenantContextMiddleware, async (req, res) =
             },
           },
         },
+        permissionOverrides: { select: { permissionName: true } },
       },
       orderBy: { createdAt: "desc" },
     });
@@ -732,6 +738,9 @@ router.get("/users", authMiddleware, tenantContextMiddleware, async (req, res) =
         for (const rp of userRole.role.permissions) {
           permissions.add(rp.permissionName);
         }
+      }
+      for (const override of user.permissionOverrides ?? []) {
+        permissions.add(override.permissionName);
       }
       return {
         id: user.id,
@@ -793,7 +802,9 @@ router.post("/change-password", authMiddleware, async (req, res) => {
       where: { id: userId },
       // Credential epoch stamped in the SAME update as the hash: there is no
       // window where the new password is live but the epoch is stale.
-      data: { passwordHash, salt, tokensValidAfter: new Date() },
+      // Clearing mustChangePassword too: this endpoint is allowed during forced
+      // rotation, and without the clear every subsequent request stayed 403.
+      data: { passwordHash, salt, mustChangePassword: false, tokensValidAfter: new Date() },
     });
 
     // T-104-01: invalidate auth cache on password change
