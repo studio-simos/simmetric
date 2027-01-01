@@ -326,6 +326,32 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     expect(serializedLogs).not.toContain(encryptedRowSecret);
   });
 
+  it("runOAuthRefreshCycle — refresh uses the re-read stored oauthScopes (WR-04)", async () => {
+    mockedFindMany.mockResolvedValue([expiringRow({ oauthScopes: "stale.scope" })]);
+    const findUnique = (prisma as unknown as { mCPConnection: { findUnique: jest.Mock } })
+      .mCPConnection.findUnique;
+    findUnique.mockResolvedValue({
+      credentialsEncrypted: "iv:tag:ct",
+      tokenExpiresAt: new Date(Date.now() + 60_000),
+      oauthProvider: "google",
+      oauthScopes: "fresh.scope",
+      oauthStatus: "authorized",
+      oauthClientId: null,
+      oauthClientSecretEncrypted: null,
+    });
+    const { resolveScopes } = jest.requireMock("../services/oauthProviderRegistry") as {
+      resolveScopes: jest.Mock;
+    };
+
+    const summary = await runOAuthRefreshCycle();
+
+    expect(summary).toEqual({ candidates: 1, refreshed: 1, failed: 0 });
+    expect(resolveScopes).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "google" }),
+      "fresh.scope",
+    );
+  });
+
   it("runOAuthRefreshCycle — partial row override marks error instead of mixing with env (D-02)", async () => {
     const storedRow = {
       credentialsEncrypted: "iv:tag:ct",

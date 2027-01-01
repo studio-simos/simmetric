@@ -235,12 +235,15 @@ async function refreshConnectionLocked(row: {
   }
   const { clientId, clientSecret } = resolvedCredentials;
 
+  // WR-04: prefer the inside-the-lease re-read (same source as mcpClient);
+  // fall back to the cycle-read row when the lease row was unreadable.
+  const storedScopes = stored !== null ? stored.oauthScopes : (row.oauthScopes ?? null);
   const result = await refreshAccessToken(def, {
     refreshToken: decoded.blob.refreshToken,
     clientId,
     clientSecret,
     // The row's stored scopes only — never an amplifiable input (T-195-02).
-    scopes: resolveScopes(def, row.oauthScopes ?? undefined),
+    scopes: resolveScopes(def, storedScopes ?? undefined),
   });
 
   if (!result.ok) {
