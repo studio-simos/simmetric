@@ -153,7 +153,7 @@ import { generateTestToken } from "./helpers/mockAuth";
 import { connectMCPServer, disconnectMCPServer } from "../agent/mcpClient";
 import { logEvent } from "../services/eventLogService";
 import { getEnv } from "../config/env";
-import { resolveProvider } from "../services/oauthProviderRegistry";
+import { resolveProvider, listProviderIds } from "../services/oauthProviderRegistry";
 import {
   signOAuthState,
   __clearPkceVerifiersForTest,
@@ -943,9 +943,15 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
 
     expect(res.status).toBe(200);
     expect(res.body.providers).toEqual([
-      { id: "google", configured: true },
-      { id: "microsoft", configured: false },
-      { id: "slack", configured: false },
+      { id: "google", configured: true, requiresSecret: true },
+      { id: "microsoft", configured: false, requiresSecret: true },
+      { id: "slack", configured: false, requiresSecret: true },
+      { id: "slack_mcp", configured: false, requiresSecret: true },
+      { id: "dropbox", configured: false, requiresSecret: true },
+      { id: "canva", configured: false, requiresSecret: true },
+      { id: "zoom", configured: false, requiresSecret: true },
+      { id: "higgsfield", configured: false, requiresSecret: false },
+      { id: "lovable", configured: false, requiresSecret: false },
     ]);
   });
 
@@ -963,9 +969,15 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
 
       expect(res.status).toBe(200);
       expect(res.body.providers).toEqual([
-        { id: "google", configured: true },
-        { id: "microsoft", configured: false },
-        { id: "slack", configured: true },
+        { id: "google", configured: true, requiresSecret: true },
+        { id: "microsoft", configured: false, requiresSecret: true },
+        { id: "slack", configured: true, requiresSecret: true },
+        { id: "slack_mcp", configured: false, requiresSecret: true },
+        { id: "dropbox", configured: false, requiresSecret: true },
+        { id: "canva", configured: false, requiresSecret: true },
+        { id: "zoom", configured: false, requiresSecret: true },
+        { id: "higgsfield", configured: false, requiresSecret: false },
+        { id: "lovable", configured: false, requiresSecret: false },
       ]);
       const serialized = JSON.stringify(res.body);
       expect(serialized).not.toContain("test-slack-client-id");
@@ -984,7 +996,7 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
     expect(res.status).toBe(200);
     const body = res.body.providers.map((p: Record<string, unknown>) => Object.keys(p).sort());
     for (const keys of body) {
-      expect(keys).toEqual(["configured", "id"]);
+      expect(keys).toEqual(["configured", "id", "requiresSecret"]);
     }
   });
 
@@ -1006,7 +1018,10 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
     expect(res.status).toBe(200);
     expect(Object.keys(res.body).sort()).toEqual(["desktop", "providers", "scopeOptions"]);
     expect(res.body.desktop).toEqual({ redirectUriConfigured: false });
-    expect(Object.keys(res.body.scopeOptions).sort()).toEqual(["google", "microsoft", "slack"]);
+    expect(Object.keys(res.body.scopeOptions).sort()).toEqual([...listProviderIds()].sort());
+    for (const id of listProviderIds()) {
+      expect(res.body.scopeOptions[id]).toEqual(resolveProvider(id)?.defaultScopes);
+    }
     expect(res.body.scopeOptions.google).toEqual(resolveProvider("google")?.defaultScopes);
     expect(res.body.scopeOptions.microsoft).toEqual(resolveProvider("microsoft")?.defaultScopes);
     expect(res.body.scopeOptions.slack).toEqual(resolveProvider("slack")?.defaultScopes);
@@ -1023,6 +1038,35 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
     expect(serialized).not.toContain("clientId");
     expect(serialized).not.toContain('"redirectUri"');
     expect(serialized).not.toContain("/api/mcp-connections/oauth/callback");
+  });
+
+  // Phase 293 (MCP-02, D-03/D-09): the roster is registry-derived and secret-free.
+  it("derives the provider roster from listProviderIds() with requiresSecret per def and no credential keys", async () => {
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/providers")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    const ids = (res.body.providers as Array<{ id: string }>).map((p) => p.id);
+    expect(ids).toEqual(listProviderIds());
+    for (const provider of res.body.providers as Array<Record<string, unknown>>) {
+      expect(provider.configured).toBe(provider.id === "google");
+      expect(provider.requiresSecret).toBe(
+        resolveProvider(provider.id as string)?.requiresSecret,
+      );
+    }
+    // No secret/client-credential material anywhere in the payload.
+    const serialized = JSON.stringify(res.body);
+    for (const forbidden of [
+      "clientSecret",
+      "client_id",
+      "clientId",
+      "oauthClientSecret",
+      "test-google-client-id",
+      "test-google-client-secret",
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
   });
 
   // Phase 270 (CONN-06, D-14): top-level desktop readiness boolean only.

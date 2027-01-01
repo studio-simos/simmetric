@@ -46,6 +46,7 @@ import {
   buildAuthorizeUrl,
   resolveScopes,
   resolveRedirectUri,
+  listProviderIds,
 } from "../services/oauthProviderRegistry";
 import { signOAuthState } from "../services/oauthStateService";
 import { respondOAuthStartCapacity } from "./oauthStartCapacity";
@@ -223,12 +224,18 @@ router.get("/", async (_req: Request, res: Response) => {
 // (T-200-13 posture). Registered BEFORE the /:connectionId POST routes so
 // the "oauth" segment is never swallowed.
 router.get("/oauth/providers", requirePermission("mcp:oauth:manage"), async (_req: Request, res: Response) => {
-  const ids = ["google", "microsoft", "slack"];
+  // Phase 293 (MCP-02, D-09): the roster derives from the provider registry —
+  // no hardcoded provider id array. Per-provider objects carry only
+  // { id, configured, requiresSecret } (no client IDs, redirect URIs or secrets).
+  const ids = listProviderIds();
   res.json({
-    providers: ids.map((id) => ({ id, configured: hasClientConfigured(id) })),
+    providers: ids.map((id) => ({
+      id,
+      configured: hasClientConfigured(id),
+      requiresSecret: needsClientSecret(id),
+    })),
     // Phase 270 (D-08 / Open Q2): additive top-level non-secret scope options
-    // sourced from the registry's existing defaultScopes. Per-provider objects
-    // stay exactly { id, configured } — no client IDs, redirect URIs or secrets.
+    // sourced from the registry's existing defaultScopes.
     scopeOptions: Object.fromEntries(
       ids.map((id) => [id, [...(resolveProvider(id)?.defaultScopes ?? [])]]),
     ),

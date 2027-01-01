@@ -293,7 +293,7 @@ describe("cross-cutting secret absence on OAuth surfaces (D-18, T-270-03)", () =
     expect(res.status).toBe(200);
     expect(Object.keys(res.body).sort()).toEqual(["desktop", "providers", "scopeOptions"]);
     for (const provider of res.body.providers as Record<string, unknown>[]) {
-      expect(Object.keys(provider).sort()).toEqual(["configured", "id"]);
+      expect(Object.keys(provider).sort()).toEqual(["configured", "id", "requiresSecret"]);
     }
     assertNoSecretKeys(res.body);
     const serialized = JSON.stringify(res.body);
