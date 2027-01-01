@@ -181,11 +181,12 @@ describe("server rate limiters — Redis store selection (TEC-03a, D-03)", () =>
 
   it("(d) widgetLeadLimiter keys per widget + visitor (never one global service-IP bucket)", async () => {
     mockEnv.REDIS_URL = "redis://localhost:6379";
-    const mod = freshRateLimit();
-    const key = mod.widgetLeadKeyGenerator as (req: {
+    freshRateLimit();
+    const leadOpts = capturedOptions[2] as { keyGenerator: (req: {
       headers: Record<string, string | string[] | undefined>;
       body?: unknown;
-    }) => string;
+    }) => string };
+    const key = leadOpts.keyGenerator;
 
     expect(
       key({ headers: { "x-visitor-ip": "203.0.113.7" }, body: { widgetId: "w1" } }),

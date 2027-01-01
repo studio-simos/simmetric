@@ -35,7 +35,7 @@ export const MCP_ERROR_CODES = [
 
 export type McpErrorCode = (typeof MCP_ERROR_CODES)[number];
 
-export type McpErrorCategory =
+type McpErrorCategory =
   | "network"
   | "tls"
   | "auth"

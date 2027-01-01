@@ -10,7 +10,7 @@ export type ChatRole = "user" | "assistant" | "system";
  * server classifier. Only these codes may ever drive a translation key — an
  * unknown code falls back to the generic `chat.error` copy.
  */
-export const CHAT_ERROR_CODES = [
+const CHAT_ERROR_CODES = [
   "provider_unreachable",
   "provider_auth_failed",
   "model_not_found",

@@ -860,6 +860,19 @@ export function ChatView({
     });
   };
 
+  const retryFailedTurn = () => {
+    // PWA-03: a retry is a send — no POST while offline.
+    if (!isOnline) return;
+    if (threadId !== undefined) {
+      void regenerate();
+      return;
+    }
+    // Audit fix: a new-chat turn that failed/stopped before adoption retries
+    // the original prompt (WR-10 hid it behind a placeholder).
+    const pendingTurn = pendingTurnRef.current;
+    if (pendingTurn) handleSend(pendingTurn.text, pendingTurn.skillCall);
+  };
+
   const loading =
     workspacesQuery.isLoading ||
     (threadId !== undefined &&
@@ -993,23 +1006,7 @@ export function ChatView({
                       entry.message.role === "assistant" &&
                       !sendChat.isStreaming &&
                       (threadId !== undefined || entry.message.id === "local-assistant")
-                        ? {
-                            onRetry: () => {
-                              // PWA-03: a retry is a send — no POST while offline.
-                              if (!isOnline) return;
-                              if (threadId !== undefined) {
-                                void regenerate();
-                              } else {
-                                // Audit fix: a new-chat turn that failed/stopped
-                                // before adoption retries the original prompt
-                                // (WR-10 hid it behind a placeholder).
-                                const pendingTurn = pendingTurnRef.current;
-                                if (pendingTurn) {
-                                  handleSend(pendingTurn.text, pendingTurn.skillCall);
-                                }
-                              }
-                            },
-                          }
+                        ? { onRetry: retryFailedTurn }
                         : {})}
                     />
                   </Fragment>

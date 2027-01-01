@@ -112,7 +112,7 @@ export const apiRateLimiter: RateLimitRequestHandler = rateLimit({
  * without it the key falls back to the session id, then to a per-widget
  * bucket — never one global bucket across widgets.
  */
-export function widgetLeadKeyGenerator(req: {
+function widgetLeadKeyGenerator(req: {
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
 }): string {

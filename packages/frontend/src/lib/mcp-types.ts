@@ -23,7 +23,7 @@ export type McpOauthStatus = (typeof MCP_OAUTH_STATUSES)[number];
  * Only these codes may drive a localized hint lookup on the client — an
  * unknown or malformed value normalizes to `null`.
  */
-export const MCP_ERROR_CODES = [
+const MCP_ERROR_CODES = [
   "dns",
   "connect_refused",
   "timeout",

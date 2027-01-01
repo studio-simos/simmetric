@@ -20,9 +20,9 @@ import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
 import { assertSafeProbeUrl, createPinnedLookup } from "../utils/ssrfGuard";
 
-export type SearxngGuardErrorCode = "invalid_url" | "dns";
+type SearxngGuardErrorCode = "invalid_url" | "dns";
 
-export interface SearxngRequestAgents {
+interface SearxngRequestAgents {
   httpAgent?: HttpAgent;
   httpsAgent?: HttpsAgent;
 }
