@@ -6,9 +6,10 @@
 /**
  * Phase 292 (SEARCH-03/SEARCH-05, D-08) — pure web-search error classifier.
  *
- * Leaf purity: no imports, no I/O, no logger, no clock. Callers hand in the
- * raw axios response/error or thrown value; this module maps it to the closed
- * twelve-code taxonomy and emits ONLY fixed short phrases.
+ * Leaf purity: the only import is the shared taxonomy constant — no I/O, no
+ * logger, no clock. Callers hand in the raw axios response/error or thrown
+ * value; this module maps it to the closed twelve-code taxonomy and emits ONLY
+ * fixed short phrases.
  *
  * SECURITY (T-292-04 / T-292-07): `detail` is ALWAYS one of the fixed phrases
  * below — never `err.message`, an upstream body, a header, a query or a key.
@@ -16,22 +17,14 @@
  * there is no parallel mapping (D-08).
  */
 
-export const WEB_SEARCH_ERROR_CODES = [
-  "ok",
-  "json_disabled",
-  "unauthorized",
-  "not_found",
-  "rate_limited",
-  "timeout",
-  "dns",
-  "connection_refused",
-  "tls",
-  "invalid_url",
-  "http_error",
-  "unexpected_response",
-] as const;
+import {
+  WEB_SEARCH_ERROR_CODES,
+  type WebSearchErrorCode,
+} from "@simmetric-chat/shared";
 
-export type WebSearchErrorCode = (typeof WEB_SEARCH_ERROR_CODES)[number];
+// Re-exported so existing server consumers keep importing from this module.
+export { WEB_SEARCH_ERROR_CODES };
+export type { WebSearchErrorCode };
 
 export interface WebSearchTestResult {
   ok: boolean;

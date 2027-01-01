@@ -120,6 +120,11 @@ export type {
   SpendOrphanBucket,
 } from "./spend";
 
+// Phase 292 (SEARCH-03/SEARCH-05, D-08) — closed web-search error taxonomy
+// shared by the server classifier and the frontend fail-closed mirror.
+export { WEB_SEARCH_ERROR_CODES } from "./webSearch";
+export type { WebSearchErrorCode } from "./webSearch";
+
 // DEFAULT_ORG_SLUG / ROLE_IN_ORG_VALUES are NOT re-exported here: knip
 // (quick-260921-o5z) proved neither has a consumer through this barrel —
 // the default-org slug contract is pinned by the M1 migration's SQL literal

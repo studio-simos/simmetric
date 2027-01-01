@@ -3,6 +3,11 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
+import {
+  WEB_SEARCH_ERROR_CODES,
+  type WebSearchErrorCode,
+} from "@simmetric-chat/shared/constants/webSearch";
+
 export const SEARCH_PROVIDERS = ["searxng", "tavily"] as const;
 
 /**
@@ -39,26 +44,14 @@ export function resolveSearchProvider(stored: string): ResolvedSearchProvider {
 }
 
 /**
- * Closed mirror of the server's `WEB_SEARCH_ERROR_CODES` (D-08). The client
- * keeps its own copy instead of importing server code; a code out of this set
- * fails closed to `null` and renders the localized unknown fallback.
+ * Closed web-search error taxonomy (D-08), shared with the server classifier
+ * through `@simmetric-chat/shared` — one list so a code added or renamed
+ * server-side cannot drift silently. A code out of this set fails closed to
+ * `null` and renders the localized unknown fallback.
  */
-export const WEB_SEARCH_TEST_CODES = [
-  "ok",
-  "json_disabled",
-  "unauthorized",
-  "not_found",
-  "rate_limited",
-  "timeout",
-  "dns",
-  "connection_refused",
-  "tls",
-  "invalid_url",
-  "http_error",
-  "unexpected_response",
-] as const;
+export const WEB_SEARCH_TEST_CODES = WEB_SEARCH_ERROR_CODES;
 
-export type WebSearchTestCode = (typeof WEB_SEARCH_TEST_CODES)[number];
+export type WebSearchTestCode = WebSearchErrorCode;
 
 export function isWebSearchTestCode(value: unknown): value is WebSearchTestCode {
   return (
