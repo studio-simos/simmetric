@@ -89,7 +89,7 @@ CI job `license-policy-check` runs `node scripts/cargo-license-check.cjs`, which
 
 ## Environment variables reference
 
-Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 136 keys, `packages/collector/src/config/env.ts` — 18 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
+Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 148 keys, `packages/collector/src/config/env.ts` — 18 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
 
 ### Shared / bootstrap (cross-service)
 
@@ -251,13 +251,19 @@ All keys in this group are **env-only** (they are not `configKeySchema` keys, so
 
 #### Outbound MCP OAuth and connector endpoint overrides (air-gap levers)
 
-These keys configure the OAuth 2.0 authorization-code flow toward external providers (Google / Microsoft / Slack) used by MCP connections and the first-party connector tools. All are **env-only** and optional: unset means the provider is not configurable (the OAuth start route answers a clear 400) and the registry's built-in endpoint is used. Client credentials are env-only in v1; the `*_SECRET` values are plaintext env secrets (never logged, no at-rest encryption on the env path — the env file's secrecy is the operator's responsibility).
+These keys configure the OAuth 2.0 authorization-code flow toward external providers (Google / Microsoft / Slack / Slack MCP / Dropbox / Canva / Zoom / Higgsfield / Lovable) used by MCP connections and the first-party connector tools. All are **env-only** and optional: unset means the provider is not env-configured (the OAuth start route answers a clear 400 unless a per-connection override is set) and the registry's built-in endpoint is used. Per-provider client credentials are optional env fallbacks — a per-connection OAuth client override wins when set (Phase 293); the `*_SECRET` values are plaintext env secrets (never logged, no at-rest encryption on the env path — the env file's secrecy is the operator's responsibility, never commit a real value).
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | No | — | Google OAuth client credentials for the MCP outbound flow. |
 | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | No | — | Microsoft OAuth client credentials. |
 | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | No | — | Slack OAuth client credentials (Phase 200). Unset = the Connect button hides and the static-token path is the only install surface. |
+| `DROPBOX_CLIENT_ID`, `DROPBOX_CLIENT_SECRET` | No | — | Dropbox OAuth env fallback (Phase 293). Optional; a per-connection override wins. |
+| `CANVA_CLIENT_ID`, `CANVA_CLIENT_SECRET` | No | — | Canva OAuth env fallback (Phase 293). Optional; a per-connection override wins. |
+| `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` | No | — | Zoom OAuth env fallback (Phase 293). Optional; a per-connection override wins. |
+| `HIGGSFIELD_CLIENT_ID`, `HIGGSFIELD_CLIENT_SECRET` | No | — | Higgsfield OAuth env fallback (Phase 293). Public client (`tokenAuthMethod: none`) — only a client id is required; the secret is unused. |
+| `LOVABLE_CLIENT_ID`, `LOVABLE_CLIENT_SECRET` | No | — | Lovable OAuth env fallback (Phase 293). Public client (`tokenAuthMethod: none`) — only a client id is required; the secret is unused. |
+| `SLACK_MCP_CLIENT_ID`, `SLACK_MCP_CLIENT_SECRET` | No | — | Slack MCP OAuth env fallback (Phase 293), distinct from the connector `SLACK_CLIENT_*` pair. Optional; a per-connection override wins. |
 | `MCP_OAUTH_REDIRECT_URI` | No | unset (`${SERVER_URL}/api/mcp-connections/oauth/callback`) | Desktop fixed-loopback callback override passed by the Tauri shell (for example `http://127.0.0.1:17421/api/mcp-connections/oauth/callback`), so the redirect URI is stable across launches; unset keeps the `SERVER_URL`-derived web callback. Read via `getEnv()` only. |
 | `OAUTH_GOOGLE_AUTH_URL`, `OAUTH_GOOGLE_TOKEN_URL` | No | registry defaults | Google authorization/token endpoint overrides (valid URL). |
 | `OAUTH_MICROSOFT_AUTH_URL`, `OAUTH_MICROSOFT_TOKEN_URL` | No | registry defaults | Microsoft endpoint overrides (valid URL). |
@@ -434,7 +440,7 @@ The masked read stays available in host-native even when the editor is not writa
 
 ### Key classification and editable allowlist
 
-Every one of the **150** keys documented in root `.env.example` has exactly one class (`packages/shared/src/schemas/envEditor.schema.ts`). Classification precedence is: **editable allowlist → six always-readonly keys → `configKeySchema` membership → readonly**. Counts: **26 editable / 59 system-config / 65 readonly**.
+Every one of the **162** keys documented in root `.env.example` has exactly one class (`packages/shared/src/schemas/envEditor.schema.ts`). Classification precedence is: **editable allowlist → six always-readonly keys → `configKeySchema` membership → readonly**. Counts: **26 editable / 59 system-config / 77 readonly**.
 
 - **`editable`** — non-secret, env-only keys writable from the host-native editor (each has a per-key Zod validator). The exact 26-key allowlist: `LOG_LEVEL`, `OLLAMA_KEEP_ALIVE`, `OCR_MODEL`, `RERANKER_MODEL`, `WEBSTUDIO_ROOT_DIR`, `WEBSTUDIO_PREVIEW_PORT_RANGE`, `WEBSTUDIO_MAX_CONCURRENT_PREVIEWS`, `WEBSTUDIO_PREVIEW_IDLE_TTL_MS`, `WEBSTUDIO_CHAT_LOCALE`, `OLLAMA_CONTAINER_NAME`, `GDRIVE_API_BASE_URL`, `GRAPH_API_BASE_URL`, `GMAIL_API_BASE_URL`, `TELEGRAM_API_URL`, `DISCORD_API_URL`, `DISCORD_GATEWAY_URL`, `SLACK_API_URL`, `WHATSAPP_API_URL`, `OAUTH_SLACK_AUTH_URL`, `OAUTH_SLACK_TOKEN_URL`, `OAUTH_GOOGLE_AUTH_URL`, `OAUTH_GOOGLE_TOKEN_URL`, `OAUTH_MICROSOFT_AUTH_URL`, `OAUTH_MICROSOFT_TOKEN_URL`, `OAUTH_MICROSOFT_TENANT`, `MCP_OAUTH_REDIRECT_URI`.
 - **`system-config`** — keys already in `configKeySchema` and managed from Settings (DB > ENV); not writable from the `.env` editor because the DB row would win silently.
@@ -472,7 +478,7 @@ Summary of hard requirements per package:
 
 ## Tripwires: schema ↔ `.env.example` parity
 
-Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (136-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (18 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
+Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (148-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (18 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
 
 ## Related docs
 

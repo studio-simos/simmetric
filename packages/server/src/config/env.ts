@@ -509,6 +509,23 @@ export const envSchema = z.object({
   SLACK_CLIENT_ID: z.string().optional(),
   // Plaintext env secret (same posture as GOOGLE_CLIENT_SECRET above).
   SLACK_CLIENT_SECRET: z.string().optional(),
+  // Phase 293 (MCP-02, D-09): Wave 1 OAuth provider client credentials —
+  // optional env fallbacks for per-connection OAuth overrides (a row override
+  // wins when set; unset = the provider is not env-configured). Same
+  // plaintext-secret posture as GOOGLE_CLIENT_SECRET: no .min(1), empty string
+  // = unset, never logged.
+  DROPBOX_CLIENT_ID: z.string().optional(),
+  DROPBOX_CLIENT_SECRET: z.string().optional(),
+  CANVA_CLIENT_ID: z.string().optional(),
+  CANVA_CLIENT_SECRET: z.string().optional(),
+  ZOOM_CLIENT_ID: z.string().optional(),
+  ZOOM_CLIENT_SECRET: z.string().optional(),
+  HIGGSFIELD_CLIENT_ID: z.string().optional(),
+  HIGGSFIELD_CLIENT_SECRET: z.string().optional(),
+  LOVABLE_CLIENT_ID: z.string().optional(),
+  LOVABLE_CLIENT_SECRET: z.string().optional(),
+  SLACK_MCP_CLIENT_ID: z.string().optional(),
+  SLACK_MCP_CLIENT_SECRET: z.string().optional(),
   // Provider endpoint overrides (air-gap/proxy installs, D-05). Unset = the
   // registry's hardcoded Context7-verified defaults are used. .url() enforces
   // a valid URL the same way OIDC_DISCOVERY_URL does.
