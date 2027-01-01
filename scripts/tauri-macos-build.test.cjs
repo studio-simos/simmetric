@@ -932,24 +932,21 @@ try {
       'docs/LICENSE_AUDIT.md must state the macOS arm64-only components',
     );
 
-    const unreleasedStart = changelog.indexOf('## [Unreleased]');
-    assert.ok(unreleasedStart !== -1, 'CHANGELOG.md must carry [Unreleased]');
-    const firstRelease = changelog.indexOf('\n## [', unreleasedStart + 1);
-    assert.ok(firstRelease !== -1, 'CHANGELOG.md must carry a released section');
-    // The entry lives under [Unreleased] while the milestone is open, or in
-    // the newest released section once `pnpm version:bump` renamed it.
-    const secondRelease = changelog.indexOf('\n## [', firstRelease + 1);
-    const entryText = changelog.slice(unreleasedStart, secondRelease === -1 ? undefined : secondRelease);
-    const bullets = entryText.split('\n').filter((line) => line.startsWith('- '));
+    // The v0.41.0 desktop entries live in that released section — later
+    // `version:bump` runs add newer sections above it. Search the whole
+    // changelog: a deleted bullet still fails.
+    assert.ok(changelog.includes('## [Unreleased]'), 'CHANGELOG.md must carry [Unreleased]');
+    assert.ok(/^## \[v/m.test(changelog), 'CHANGELOG.md must carry a released section');
+    const bullets = changelog.split('\n').filter((line) => line.startsWith('- '));
     assert.ok(
       bullets.some(
         (line) => line.includes('macOS') && line.includes('DESK-03') && line.includes('DESK-04'),
       ),
-      'CHANGELOG.md [Unreleased]/newest release must carry the macOS DESK-03/DESK-04 bullet',
+      'CHANGELOG.md must carry the macOS DESK-03/DESK-04 bullet',
     );
     assert.ok(
       bullets.some((line) => line.includes('D-13') && line.includes('D-14')),
-      'CHANGELOG.md [Unreleased]/newest release must carry the folded D-13/D-14 bullet',
+      'CHANGELOG.md must carry the folded D-13/D-14 bullet',
     );
     console.log(
       'PASS macOS redistributed-binary notices, license audit and English changelog entries are present',

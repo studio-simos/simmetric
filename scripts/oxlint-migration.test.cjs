@@ -473,22 +473,15 @@ const catalogRule = (renovate.packageRules || []).find(
 assert.ok(catalogRule, 'renovate.json is missing the pnpm.catalog.* rangeStrategy: replace rule');
 pass('h', 'renovate.json lists oxlint, drops ESLint names and keeps the pnpm.catalog replace rule');
 
-// (i) English changelog entry under [Unreleased] (or the newest released
-// section after `pnpm version:bump` renames it).
+// (i) English changelog entry: the oxlint migration shipped in v0.41.0, so
+// its bullet lives in that released section — later `version:bump` runs add
+// newer sections above it. Search the whole changelog: a deleted bullet still
+// fails.
 const changelog = read('CHANGELOG.md');
-const unreleasedStart = changelog.indexOf('## [Unreleased]');
-assert.ok(unreleasedStart !== -1, 'CHANGELOG.md has no [Unreleased] section');
-const afterUnreleased = changelog.slice(unreleasedStart + '## [Unreleased]'.length);
-const firstReleaseIdx = afterUnreleased.search(/^## \[/m);
-assert.ok(firstReleaseIdx !== -1, 'CHANGELOG.md has no released section');
-const unreleasedBody = afterUnreleased.slice(0, firstReleaseIdx);
-const releasedRest = afterUnreleased.slice(firstReleaseIdx);
-const secondHeaderIdx = releasedRest.slice(3).search(/^## \[/m);
-const newestReleasedBody =
-  secondHeaderIdx === -1 ? releasedRest : releasedRest.slice(0, secondHeaderIdx + 3);
-const entryText = unreleasedBody + '\n' + newestReleasedBody;
-assert.ok(/oxlint/i.test(entryText), 'CHANGELOG.md [Unreleased]/newest release does not mention oxlint');
-assert.ok(/catalog/i.test(entryText), 'CHANGELOG.md [Unreleased]/newest release does not mention catalog');
-pass('i', 'CHANGELOG.md [Unreleased]/newest release records the oxlint and catalog changes');
+assert.ok(changelog.includes('## [Unreleased]'), 'CHANGELOG.md has no [Unreleased] section');
+assert.ok(/^## \[v/m.test(changelog), 'CHANGELOG.md has no released section');
+assert.ok(/oxlint/i.test(changelog), 'CHANGELOG.md does not mention oxlint');
+assert.ok(/catalog/i.test(changelog), 'CHANGELOG.md does not mention catalog');
+pass('i', 'CHANGELOG.md records the oxlint and catalog changes');
 
 console.log(`\noxlint-migration self-test: ${passed} passed, 0 failed`);
