@@ -12,7 +12,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -21,11 +21,22 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { i18n } from "@/i18n";
 import { setToken } from "@/lib/auth-token";
 
+const toastSuccess = vi.fn();
+const toastError = vi.fn();
+vi.mock("sonner", () => ({
+  toast: {
+    success: (message: string) => toastSuccess(message),
+    error: (message: string) => toastError(message),
+  },
+}));
+
 const fetchMock = vi.fn();
 
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  toastSuccess.mockReset();
+  toastError.mockReset();
   setToken("jwt");
   localStorage.setItem("lastWorkspaceId", "w1");
 });
@@ -64,7 +75,7 @@ const catalogRow = {
   url: "https://mcp.example.com/mcp",
   transportType: "streamable-http",
   description: "Server di esempio",
-  category: "Utility",
+  category: "productivity",
   version: "1.0.0",
   author: "Test",
   authType: "none",
@@ -74,12 +85,20 @@ const catalogRow = {
   verificationTier: "official",
   healthStatus: "unknown",
   lastHealthError: null,
+  availabilityStatus: "available",
+  availabilityNote: null,
   isInstalled: false,
 };
 
 type MeArm = "admin" | "non-admin" | "loading" | "error";
 
-function mockApi(arm: MeArm) {
+interface MockOptions {
+  catalog?: unknown[];
+  installResponse?: () => Promise<Response>;
+}
+
+function mockApi(arm: MeArm, options: MockOptions = {}) {
+  const catalog = options.catalog ?? [catalogRow];
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/auth/me")) {
@@ -88,7 +107,8 @@ function mockApi(arm: MeArm) {
       return Promise.resolve(ok(meFixture(arm === "admin" ? ["admin:settings"] : [])));
     }
     if (url.endsWith("/workspaces")) return Promise.resolve(ok([{ id: "w1", name: "W" }]));
-    if (url.includes("/mcp-marketplace?")) return Promise.resolve(ok([catalogRow]));
+    if (url.includes("/mcp-marketplace?")) return Promise.resolve(ok(catalog));
+    if (url.endsWith("/install") && options.installResponse) return options.installResponse();
     if (url.endsWith("/auth/auth-config")) return Promise.resolve(ok({}));
     if (url.includes("/roles/me/menu-sections")) {
       return Promise.resolve(ok({ menuSections: [], settingsSections: [] }));
@@ -97,9 +117,9 @@ function mockApi(arm: MeArm) {
   });
 }
 
-async function renderPage(arm: MeArm) {
+async function renderPage(arm: MeArm, options: MockOptions = {}) {
   await i18n.changeLanguage("it");
-  mockApi(arm);
+  mockApi(arm, options);
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -165,5 +185,155 @@ describe("MarketplacePage cross-links", () => {
       await screen.findByText("Non è stato possibile leggere il tuo profilo."),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("marketplace-connections-cta")).toBeNull();
+  });
+});
+
+describe("MarketplacePage canonical sections and availability", () => {
+  const rows = [
+    {
+      ...catalogRow,
+      id: "e-design",
+      name: "Canva MCP",
+      category: "design",
+      availabilityStatus: "available",
+    },
+    {
+      ...catalogRow,
+      id: "e-prod",
+      name: "Notion MCP",
+      category: "productivity",
+      availabilityStatus: "available",
+    },
+    {
+      ...catalogRow,
+      id: "e-legacy",
+      name: "Legacy MCP",
+      category: "Utility Tools",
+      availabilityStatus: "available",
+    },
+  ];
+
+  it("renders sections in canonical order with localized headings and omits empty sections", async () => {
+    await renderPage("admin", { catalog: rows });
+
+    const headings = await screen.findAllByRole("heading", { level: 2 });
+    expect(headings.map((heading) => heading.textContent)).toEqual([
+      "Produttività",
+      "Design",
+      "Altro",
+    ]);
+    expect(screen.getByRole("heading", { name: "Produttività" })).toHaveAttribute(
+      "id",
+      "marketplace-category-productivity",
+    );
+
+    const productivity = screen.getByRole("region", { name: "Produttività" });
+    expect(within(productivity).getByText("Notion MCP")).toBeInTheDocument();
+    expect(within(productivity).queryByText("Canva MCP")).toBeNull();
+
+    expect(screen.queryByRole("heading", { name: "Comunicazione" })).toBeNull();
+  });
+
+  it("renders localized category chips in a labelled group and keeps single selection", async () => {
+    await renderPage("admin", { catalog: rows });
+    await screen.findByText("Canva MCP");
+
+    const group = screen.getByRole("group", { name: "Filtra per categoria" });
+    expect(within(group).getByRole("button", { name: "Tutte" })).toBeInTheDocument();
+    expect(within(group).getByRole("button", { name: "Produttività" })).toBeInTheDocument();
+    expect(within(group).getByRole("button", { name: "Design" })).toBeInTheDocument();
+    expect(within(group).getByRole("button", { name: "Altro" })).toBeInTheDocument();
+
+    fireEvent.click(within(group).getByRole("button", { name: "Design" }));
+    await waitFor(() => expect(screen.queryByText("Notion MCP")).toBeNull());
+    expect(screen.getByText("Canva MCP")).toBeInTheDocument();
+  });
+
+  it("shows the localized Other badge with the raw legacy category as plain text", async () => {
+    await renderPage("admin", { catalog: rows });
+
+    const card = (await screen.findByText("Legacy MCP")).closest("li") as HTMLElement;
+    expect(within(card).getByText("Altro")).toBeInTheDocument();
+    expect(within(card).getByText("Utility Tools")).toBeInTheDocument();
+  });
+
+  it("shows the availability badge and note, disables Install with aria-describedby and never opens the dialog", async () => {
+    const unavailable = {
+      ...catalogRow,
+      id: "e-unavail",
+      name: "Figma MCP",
+      category: "design",
+      availabilityStatus: "unavailable",
+      availabilityNote: "Needs a partner agreement.",
+    };
+    await renderPage("admin", { catalog: [unavailable] });
+
+    const card = (await screen.findByText("Figma MCP")).closest("li") as HTMLElement;
+    expect(within(card).getByText("Non disponibile")).toBeInTheDocument();
+    const note = within(card).getByText("Needs a partner agreement.");
+    expect(note).toHaveAttribute("id", "marketplace-availability-e-unavail");
+
+    const install = within(card).getByRole("button", { name: "Installa" });
+    expect(install).toBeDisabled();
+    expect(install).toHaveAttribute("aria-describedby", "marketplace-availability-e-unavail");
+
+    fireEvent.click(install);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps Install enabled for an available entry and opens the install dialog", async () => {
+    await renderPage("admin");
+
+    const card = (await screen.findByText("Esempio MCP")).closest("li") as HTMLElement;
+    const install = within(card).getByRole("button", { name: "Installa" });
+    expect(install).toBeEnabled();
+
+    fireEvent.click(install);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("maps a provider_unavailable 409 to the unavailable toast before the conflict arm", async () => {
+    await renderPage("admin", {
+      installResponse: () =>
+        Promise.resolve({
+          ok: false,
+          status: 409,
+          statusText: "Conflict",
+          json: async () => ({ error: "not available", code: "provider_unavailable" }),
+        } as Response),
+    });
+
+    const card = (await screen.findByText("Esempio MCP")).closest("li") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "Installa" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Installa" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Questo server non è ancora disponibile per l'installazione.",
+      ),
+    );
+  });
+
+  it("keeps the 320px layout contract classes on sections, chips, badges and notes", async () => {
+    const unavailable = {
+      ...catalogRow,
+      id: "e-unavail",
+      availabilityStatus: "unavailable",
+      availabilityNote: "A very long availability note that must wrap inside the card.",
+    };
+    await renderPage("admin", { catalog: [unavailable] });
+    await screen.findByText("Esempio MCP");
+
+    const group = screen.getByRole("group", { name: "Filtra per categoria" });
+    expect(group).toHaveClass("flex-wrap");
+    expect(screen.getByRole("heading", { level: 2 })).toHaveClass("break-words");
+
+    const card = screen.getByText("Esempio MCP").closest("li") as HTMLElement;
+    expect(card).toHaveClass("min-w-0");
+    const note = screen.getByText("A very long availability note that must wrap inside the card.");
+    expect(note).toHaveClass("break-words");
+    expect(note).not.toHaveClass("whitespace-nowrap");
+    expect(within(card).getByText("Non disponibile").parentElement).toHaveClass("flex-wrap");
   });
 });

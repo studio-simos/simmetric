@@ -8,6 +8,8 @@ import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Search, Store, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { MCP_CATEGORY_IDS } from "@simmetric-chat/shared/constants/mcpCategories";
+import type { McpCategoryId } from "@simmetric-chat/shared/constants/mcpCategories";
 
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
 import { PageHeader } from "@/components/layout/page-header";
@@ -27,7 +29,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { ApiError } from "@/lib/api";
-import { catalogCategories, filterCatalog } from "@/lib/marketplace-normalize";
+import { availabilityVariant, catalogCategories, filterCatalog } from "@/lib/marketplace-normalize";
 import type { MarketplaceEntry } from "@/lib/marketplace-types";
 import { MarketplaceInstallDialog } from "@/components/marketplace/marketplace-install-dialog";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
@@ -41,8 +43,13 @@ import {
 import { useWorkspaces } from "@/queries/use-workspaces";
 const ADMIN_PERMISSION = "admin:settings";
 
-/** A status line for the three outcomes the server distinguishes. */
+/** A status line for the outcomes the server distinguishes. */
 function failureKey(error: unknown, prefix: string): string {
+  // Phase 293 (MCP-03, D-14): the server's 409 gate for a non-available entry
+  // carries this machine-readable code — map it before the status arms.
+  if (error instanceof ApiError && error.code === "provider_unavailable") {
+    return "marketplace.toast.install.unavailable";
+  }
   if (error instanceof ApiError) {
     if (error.status === 409) return `${prefix}.conflict`;
     if (error.status === 403) return `${prefix}.forbidden`;
@@ -81,7 +88,7 @@ export function MarketplacePage() {
   const remove = useDeleteMarketplaceEntry();
 
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<string | null>(null);
+  const [category, setCategory] = useState<McpCategoryId | null>(null);
   const [pendingInstall, setPendingInstall] = useState<MarketplaceEntry | null>(null);
   const [pendingUninstall, setPendingUninstall] = useState<MarketplaceEntry | null>(null);
   const [pendingDelete, setPendingDelete] = useState<MarketplaceEntry | null>(null);
@@ -89,6 +96,10 @@ export function MarketplacePage() {
   const entries = catalog.data ?? [];
   const categories = catalogCategories(entries);
   const visible = filterCatalog(entries, query, category);
+  const sections = MCP_CATEGORY_IDS.map((id) => ({
+    id,
+    entries: visible.filter((entry) => entry.categoryId === id),
+  })).filter((section) => section.entries.length > 0);
   const workspaceName = workspaces.find((workspace) => workspace.id === workspaceId)?.name ?? null;
 
   // quick 261117-stu: the install confirmation dialog also prompts for a static
@@ -181,7 +192,11 @@ export function MarketplacePage() {
               className="pl-9"
             />
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="group"
+            aria-label={t("marketplace.categoriesFilter")}
+          >
             <Button
               type="button"
               size="sm"
@@ -198,7 +213,7 @@ export function MarketplacePage() {
                 variant={category === item ? "secondary" : "ghost"}
                 onClick={() => setCategory(item)}
               >
-                {item}
+                {t(`marketplace.category.${item}`, { defaultValue: item })}
               </Button>
             ))}
           </div>
@@ -234,105 +249,164 @@ export function MarketplacePage() {
             {t("marketplace.noMatch")}
           </p>
         ) : (
-          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {visible.map((entry) => (
-              <li key={entry.id} className="flex min-w-0 flex-col gap-3 rounded-2xl border p-4">
-                <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-secondary">
-                    <Store className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        to="/mcp-marketplace/$entryId"
-                        params={{ entryId: entry.id }}
-                        className="truncate text-sm font-medium hover:underline"
+          <div className="space-y-6">
+            {sections.map((section) => (
+              <section
+                key={section.id}
+                aria-labelledby={`marketplace-category-${section.id}`}
+                className="space-y-2"
+              >
+                <h2
+                  id={`marketplace-category-${section.id}`}
+                  className="break-words text-sm font-semibold"
+                >
+                  {t(`marketplace.category.${section.id}`, { defaultValue: section.id })}
+                </h2>
+                <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {section.entries.map((entry) => {
+                    const available = entry.availabilityStatus === "available";
+                    const legacyRaw =
+                      entry.categoryId === "other" &&
+                      entry.categoryRaw !== null &&
+                      entry.categoryRaw !== "other";
+                    return (
+                      <li
+                        key={entry.id}
+                        className="flex min-w-0 flex-col gap-3 rounded-2xl border p-4"
                       >
-                        {entry.name}
-                      </Link>
-                      {entry.isInstalled ? (
-                        <Badge variant="secondary">{t("marketplace.installedBadge")}</Badge>
-                      ) : null}
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                      {entry.description ?? t("marketplace.noDescription")}
-                    </p>
-                  </div>
-                </div>
+                        <div className="flex items-start gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-secondary">
+                            <Store className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                to="/mcp-marketplace/$entryId"
+                                params={{ entryId: entry.id }}
+                                className="truncate text-sm font-medium hover:underline"
+                              >
+                                {entry.name}
+                              </Link>
+                              {entry.isInstalled ? (
+                                <Badge variant="secondary">
+                                  {t("marketplace.installedBadge")}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                              {entry.description ?? t("marketplace.noDescription")}
+                            </p>
+                            {!available && entry.availabilityNote ? (
+                              <p
+                                id={`marketplace-availability-${entry.id}`}
+                                className="break-words text-xs text-muted-foreground"
+                              >
+                                {entry.availabilityNote}
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={tierVariant(entry.verificationTier)}>
-                    {t(`marketplace.tier.${entry.verificationTier}`, {
-                      defaultValue: entry.verificationTier,
-                    })}
-                  </Badge>
-                  <Badge variant={healthVariant(entry.healthStatus)}>
-                    {t(`marketplace.health.${entry.healthStatus}`, {
-                      defaultValue: entry.healthStatus,
-                    })}
-                  </Badge>
-                  {entry.authType === "oauth" ? (
-                    <Badge variant="outline">
-                      {t("marketplace.oauthBadge", {
-                        provider: entry.oauthProvider ?? "OAuth",
-                      })}
-                    </Badge>
-                  ) : null}
-                  {entry.category ? <Badge variant="outline">{entry.category}</Badge> : null}
-                </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant={tierVariant(entry.verificationTier)}>
+                            {t(`marketplace.tier.${entry.verificationTier}`, {
+                              defaultValue: entry.verificationTier,
+                            })}
+                          </Badge>
+                          <Badge variant={healthVariant(entry.healthStatus)}>
+                            {t(`marketplace.health.${entry.healthStatus}`, {
+                              defaultValue: entry.healthStatus,
+                            })}
+                          </Badge>
+                          {entry.authType === "oauth" ? (
+                            <Badge variant="outline">
+                              {t("marketplace.oauthBadge", {
+                                provider: entry.oauthProvider ?? "OAuth",
+                              })}
+                            </Badge>
+                          ) : null}
+                          {!available ? (
+                            <Badge variant={availabilityVariant(entry.availabilityStatus)}>
+                              {t(`marketplace.availability.${entry.availabilityStatus}`)}
+                            </Badge>
+                          ) : null}
+                          {entry.categoryRaw !== null ? (
+                            <Badge variant="outline">
+                              {t(`marketplace.category.${entry.categoryId}`, {
+                                defaultValue: entry.categoryId,
+                              })}
+                            </Badge>
+                          ) : null}
+                          {legacyRaw ? (
+                            <span className="break-words text-xs text-muted-foreground">
+                              {entry.categoryRaw}
+                            </span>
+                          ) : null}
+                        </div>
 
-                <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
-                  <span className="truncate text-xs text-muted-foreground">
-                    {[entry.version ? `v${entry.version}` : null, entry.author]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Button asChild size="sm" variant="ghost">
-                      <Link to="/mcp-marketplace/$entryId" params={{ entryId: entry.id }}>
-                        {t("marketplace.details")}
-                      </Link>
-                    </Button>
-                    {isAdmin && workspaceId ? (
-                      entry.isInstalled ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => setPendingUninstall(entry)}
-                        >
-                          {t("marketplace.uninstall")}
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={busy}
-                          onClick={() => setPendingInstall(entry)}
-                        >
-                          {t("marketplace.install")}
-                        </Button>
-                      )
-                    ) : null}
-                    {isAdmin ? (
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label={t("marketplace.deleteEntry")}
-                        title={t("marketplace.deleteEntry")}
-                        disabled={busy}
-                        onClick={() => setPendingDelete(entry)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              </li>
+                        <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
+                          <span className="truncate text-xs text-muted-foreground">
+                            {[entry.version ? `v${entry.version}` : null, entry.author]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <Button asChild size="sm" variant="ghost">
+                              <Link to="/mcp-marketplace/$entryId" params={{ entryId: entry.id }}>
+                                {t("marketplace.details")}
+                              </Link>
+                            </Button>
+                            {isAdmin && workspaceId ? (
+                              entry.isInstalled ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={() => setPendingUninstall(entry)}
+                                >
+                                  {t("marketplace.uninstall")}
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={busy || !workspaceId || !available}
+                                  {...(!available && entry.availabilityNote
+                                    ? {
+                                        "aria-describedby": `marketplace-availability-${entry.id}`,
+                                      }
+                                    : {})}
+                                  onClick={() => {
+                                    if (available) setPendingInstall(entry);
+                                  }}
+                                >
+                                  {t("marketplace.install")}
+                                </Button>
+                              )
+                            ) : null}
+                            {isAdmin ? (
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                aria-label={t("marketplace.deleteEntry")}
+                                title={t("marketplace.deleteEntry")}
+                                disabled={busy}
+                                onClick={() => setPendingDelete(entry)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
             ))}
-          </ul>
+          </div>
         )}
 
         {!isAdmin && !me.isLoading && !me.isError ? (
