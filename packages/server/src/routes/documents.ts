@@ -2108,7 +2108,9 @@ async function runPdfPrecheck(pdfDoc: Awaited<ReturnType<typeof pdfjsLib.getDocu
  * Used when vision OCR is skipped (text-only or D-04 degradation).
  */
 function writeTempTextFile(text: string): string {
-  const tmpPath = path.join(os.tmpdir(), `ocr-text-${Date.now()}.txt`);
+  // Date.now() alone collided when two PDFs dispatched in the same millisecond
+  // (bulk upload): one ingest could read the other document's text.
+  const tmpPath = path.join(os.tmpdir(), `ocr-text-${Date.now()}-${crypto.randomUUID()}.txt`);
   fs.writeFileSync(tmpPath, text, "utf-8");
   return tmpPath;
 }

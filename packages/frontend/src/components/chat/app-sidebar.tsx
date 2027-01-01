@@ -620,7 +620,16 @@ export function AppSidebar() {
       <Sidebar collapsible="offcanvas" className="border-r-0">
         <SidebarHeader className="gap-3 px-3 pt-3">
           <BrandWordmark />
-          <WorkspaceSwitcher workspaceId={workspaceId} onChange={setWorkspaceId} />
+          <WorkspaceSwitcher
+            workspaceId={workspaceId}
+            onChange={(id) => {
+              setWorkspaceId(id);
+              // A chat URL is resolved against the ACTIVE workspace: staying on
+              // /chat/<id> after switching workspace showed "Conversazione non
+              // trovata" because the thread belongs to the previous workspace.
+              if (pathname.startsWith("/chat/")) void navigate({ to: "/" });
+            }}
+          />
           <Button
             variant="outline"
             onClick={newChat}

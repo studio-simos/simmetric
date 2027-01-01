@@ -564,7 +564,11 @@ router.post("/:entryId/uninstall", async (req: Request, res: Response) => {
     // the hard delete (fail-open-to-wipe) — the blob dies with the row.
     await revokeAndWipeCredentials(connection);
 
-    // 5. Hard delete DB record (D-05: no soft-delete, no tombstone -- D-07: reinstall = just install again)
+    // 5. Hard delete DB record (D-05: no soft-delete, no tombstone -- D-07: reinstall = just install again).
+    // Clear chat pins first: chat_mcp_pins.connectionId is a NoAction FK, so a
+    // pinned connection made the delete throw P2003 (500) AFTER the runtime was
+    // already torn down — leaving a dead but still-listed connection.
+    await prisma.chatMCPPin.deleteMany({ where: { connectionId: connection.id } });
     await prisma.mCPConnection.delete({ where: { id: connection.id } });
 
     // Audit log: record uninstall action (D-10)
