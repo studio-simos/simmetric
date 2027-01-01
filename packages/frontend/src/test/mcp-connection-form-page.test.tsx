@@ -97,6 +97,7 @@ const oauthOverride: McpConnection = {
   ...oauth,
   id: "c4",
   name: "Wiki Override",
+  oauthStatus: "authorized",
   oauthClientId: "client-abc",
   clientConfigured: true,
   hasOAuthClientSecret: true,
@@ -1057,6 +1058,17 @@ it("mostra l'avviso ambra quando la bozza delle credenziali differisce dalla rig
   await waitFor(() =>
     expect(screen.queryByText(/Cambiare le credenziali client OAuth/)).toBeNull(),
   );
+});
+
+it("non mostra l'avviso ambra su una riga OAuth senza autorizzazione salvata", async () => {
+  renderEditPage("c2");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
+
+  fireEvent.change(screen.getByLabelText("Client ID OAuth"), { target: { value: "nuovo-id" } });
+  fireEvent.change(screen.getByLabelText("Client secret OAuth"), {
+    target: { value: "nuovo-secret" },
+  });
+  expect(screen.queryByText(/Cambiare le credenziali client OAuth/)).toBeNull();
 });
 
 it("localizza i nuovi provider e degrada un id sconosciuto all'id", async () => {

@@ -262,8 +262,15 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
       : selectedProviderReadiness?.configured === true
         ? t("settings.mcp.dialog.oauthClientStatusProvider")
         : t("settings.mcp.dialog.oauthClientStatusNone");
+  // IN-04: only warn when a saved authorization would actually be cleared —
+  // an OAuth row with no grant has nothing to lose.
+  const hasSavedGrant =
+    connection?.oauthStatus === "authorized" ||
+    connection?.oauthStatus === "expiring" ||
+    connection?.oauthStatus === "error";
   const credentialsDraftChanged =
     isOauthRow &&
+    hasSavedGrant &&
     (trimmedOAuthClientId !== (connection?.oauthClientId ?? "").trim() ||
       oauthClientSecret !== "" ||
       clearOAuthClientCredentials);
