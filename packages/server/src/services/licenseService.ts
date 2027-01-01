@@ -378,7 +378,7 @@ const USER_SEAT_ADVISORY_LOCK_KEY = 742918005;
 export async function checkUserSeatLimit(
   tx: {
     user: { count: () => Promise<number> };
-    $queryRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+    $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
   },
 ): Promise<
   | { allowed: true }
@@ -395,9 +395,12 @@ export async function checkUserSeatLimit(
   // read current < limit before either commits and overshoot the seat cap.
   // Take a transaction-scoped advisory lock BEFORE counting so the second
   // transaction blocks until the first commits (lock auto-releases at
-  // commit/rollback). Skipped for injected test doubles without $queryRaw.
-  if (typeof tx.$queryRaw === "function") {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(${USER_SEAT_ADVISORY_LOCK_KEY})`;
+  // commit/rollback). Skipped for injected test doubles without $executeRaw.
+  // $executeRaw, not $queryRaw: pg_advisory_xact_lock returns void and
+  // Prisma's $queryRaw cannot deserialize a void column (it threw under the
+  // Community seat cap), while $executeRaw only reads the affected-row count.
+  if (typeof tx.$executeRaw === "function") {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${USER_SEAT_ADVISORY_LOCK_KEY})`;
   }
   const current = await tx.user.count();
   if (current >= limit) {

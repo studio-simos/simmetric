@@ -106,6 +106,20 @@ describe("quick 261001-wgv — checkUserSeatLimit (max_users license seat limit)
     expect(seat.allowed).toBe(true);
   });
 
+  it("SEAT-g: the advisory lock runs through $executeRaw (void return cannot deserialize via $queryRaw)", async () => {
+    const tx = {
+      user: { count: jest.fn(async () => 4) },
+      $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => {
+        throw new Error("$queryRaw must not run the void advisory-lock call");
+      }),
+    };
+    const seat = await checkUserSeatLimit(tx);
+    expect(seat.allowed).toBe(true);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+
   it("SEAT-c: enterprise tier JWT → in-memory Infinity default → allowed WITHOUT a count query", async () => {
     const licenseKey = signTestLicense({ tier: "enterprise", sub: "Enterprise Corp" });
     (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
