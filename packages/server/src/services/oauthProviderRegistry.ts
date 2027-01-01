@@ -26,8 +26,9 @@
  */
 
 import crypto from "crypto";
-import { getEnv } from "../config/env";
+import { getEnv, type Env } from "../config/env";
 import { logger } from "../utils/logger";
+import { decrypt } from "./encryptionService";
 
 /**
  * Provider definition — data-driven per spec §3.3 (D-04).
@@ -250,45 +251,189 @@ export function resolveScopes(def: OAuthProviderDef, requested?: string): string
 }
 
 /**
- * Resolve the env-carried client credentials for a provider (D-06 — env-only;
- * the per-org oauthClientId column stays dormant; Phase 270 D-09 adds the
- * Slack pair). Values flow ONLY into authorize URLs / token calls — never
- * logged, never echoed. Unknown providers return empty strings.
+ * Phase 293 (MCP-01, D-02/D-03): structural credential bag accepted by the
+ * single row→env resolver. Deliberately structural (never the Prisma model
+ * type) to keep this module MCP-connection agnostic.
  */
-export function resolveClientCredentials(
-  providerId: string,
-  env = getEnv(),
-): { clientId: string; clientSecret: string } {
-  if (providerId === "google") {
-    return { clientId: env.GOOGLE_CLIENT_ID ?? "", clientSecret: env.GOOGLE_CLIENT_SECRET ?? "" };
+export type McpClientCredentialBag = {
+  oauthClientId?: string | null;
+  oauthClientSecretEncrypted?: string | null;
+};
+
+export type McpClientCredentials = {
+  clientId: string;
+  clientSecret: string;
+  source: "row" | "env" | null;
+};
+
+/**
+ * Phase 293 (MCP-01, D-02 including the public-client carve-out): a provider
+ * requires a secret unless its def declares tokenAuthMethod "none". Unknown
+ * providers fail safe (true). Plan 293-02 adds tokenAuthMethod to the defs;
+ * the defensive read keeps this plan compiling independently.
+ */
+export function requiresClientSecret(def: OAuthProviderDef | null): boolean {
+  const method = (def as { tokenAuthMethod?: string } | null)?.tokenAuthMethod;
+  return method !== "none";
+}
+
+/** True iff the provider's registry def requires a client secret. */
+export function needsClientSecret(providerId: string): boolean {
+  return requiresClientSecret(resolveProvider(providerId));
+}
+
+const EMPTY_CLIENT_CREDENTIALS: McpClientCredentials = {
+  clientId: "",
+  clientSecret: "",
+  source: null,
+};
+
+function envKeyPrefix(providerId: string): string {
+  return providerId.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+}
+
+function readEnvValue(env: unknown, key: string): string {
+  if (!env || typeof env !== "object") return "";
+  const value = (env as Record<string, unknown>)[key];
+  return typeof value === "string" ? value : "";
+}
+
+function hasRowClientId(connection?: McpClientCredentialBag): boolean {
+  return (
+    typeof connection?.oauthClientId === "string" &&
+    connection.oauthClientId.trim().length > 0
+  );
+}
+
+function hasRowClientSecret(connection?: McpClientCredentialBag): boolean {
+  return (
+    typeof connection?.oauthClientSecretEncrypted === "string" &&
+    connection.oauthClientSecretEncrypted.length > 0
+  );
+}
+
+/** Decrypt the { clientSecret } blob; log provider id only, never ciphertext. */
+function decryptRowClientSecret(encoded: string, providerId: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(decrypt(encoded));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const clientSecret = (parsed as Record<string, unknown>)["clientSecret"];
+      if (typeof clientSecret === "string" && clientSecret.length > 0) return clientSecret;
+    }
+    logger.warn("[oauth] malformed per-connection OAuth client secret blob", {
+      provider: providerId,
+    });
+    return null;
+  } catch {
+    logger.warn("[oauth] failed to decrypt per-connection OAuth client secret blob", {
+      provider: providerId,
+    });
+    return null;
   }
-  if (providerId === "microsoft") {
-    return { clientId: env.MICROSOFT_CLIENT_ID ?? "", clientSecret: env.MICROSOFT_CLIENT_SECRET ?? "" };
-  }
-  if (providerId === "slack") {
-    return { clientId: env.SLACK_CLIENT_ID ?? "", clientSecret: env.SLACK_CLIENT_SECRET ?? "" };
-  }
-  return { clientId: "", clientSecret: "" };
 }
 
 /**
- * True iff the provider has a client configured in env (D-06). Callers turn
- * false into a clear 400 { error } on the oauth start route.
+ * Phase 293 (MCP-01, D-02/D-03): the single row→env resolution path.
+ * - any row credential field makes the row authoritative (never mixes a row
+ *   client id with an env secret; a partial secret-requiring row yields null);
+ * - otherwise the env convention <UPPER_SNAKE(providerId)>_CLIENT_ID/SECRET
+ *   is used;
+ * - a public client (tokenAuthMethod "none", requiresSecret false) accepts a
+ *   lone client id from the row or env.
+ * `def` is passed so the resolver stays testable before public-client
+ * providers are registered in PROVIDER_DEFAULTS (plan 293-02).
  */
-export function hasClientConfigured(providerId: string, env = getEnv()): boolean {
-  if (providerId === "google") {
-    return Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+export function resolveMcpClientCredentialsForDef(
+  def: OAuthProviderDef | null,
+  providerId: string,
+  connection?: McpClientCredentialBag,
+  env: unknown = getEnv(),
+): McpClientCredentials {
+  if (!def) return { ...EMPTY_CLIENT_CREDENTIALS };
+  const requiresSecret = requiresClientSecret(def);
+  const rowIdPresent = hasRowClientId(connection);
+  const rowSecretPresent = hasRowClientSecret(connection);
+
+  if (rowIdPresent || rowSecretPresent) {
+    // Row authoritative: no env fallback once either row field is set.
+    if (!rowIdPresent) return { ...EMPTY_CLIENT_CREDENTIALS };
+    const clientId = (connection?.oauthClientId ?? "").trim();
+    if (!requiresSecret) return { clientId, clientSecret: "", source: "row" };
+    if (!rowSecretPresent) return { ...EMPTY_CLIENT_CREDENTIALS };
+    const clientSecret = decryptRowClientSecret(
+      connection?.oauthClientSecretEncrypted ?? "",
+      providerId,
+    );
+    if (!clientSecret) return { ...EMPTY_CLIENT_CREDENTIALS };
+    return { clientId, clientSecret, source: "row" };
   }
-  if (providerId === "microsoft") {
-    return Boolean(env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET);
+
+  const prefix = envKeyPrefix(providerId);
+  const clientId = readEnvValue(env, `${prefix}_CLIENT_ID`).trim();
+  const clientSecret = readEnvValue(env, `${prefix}_CLIENT_SECRET`);
+  if (!clientId) return { ...EMPTY_CLIENT_CREDENTIALS };
+  if (requiresSecret) {
+    if (!clientSecret) return { ...EMPTY_CLIENT_CREDENTIALS };
+    return { clientId, clientSecret, source: "env" };
   }
-  // Phase 200 (D-05): Slack rides the same env-only client posture
-  // (SLACK_CLIENT_*). False (this default) keeps the Connect button hidden
-  // and the static-token create path the only install surface.
-  if (providerId === "slack") {
-    return Boolean(env.SLACK_CLIENT_ID && env.SLACK_CLIENT_SECRET);
-  }
-  return false;
+  return { clientId, clientSecret: "", source: "env" };
+}
+
+/**
+ * Single resolver (D-03): row override wins over provider env. Values flow
+ * ONLY into authorize URLs / token calls — never logged, never echoed.
+ */
+export function resolveMcpClientCredentials(
+  providerId: string,
+  connection?: McpClientCredentialBag,
+  env: unknown = getEnv(),
+): McpClientCredentials {
+  return resolveMcpClientCredentialsForDef(
+    resolveProvider(providerId, env as Env),
+    providerId,
+    connection,
+    env,
+  );
+}
+
+/** True iff the connection row alone carries a usable override. */
+export function hasRowOAuthClientCredentials(
+  providerId: string,
+  connection?: McpClientCredentialBag,
+): boolean {
+  if (!hasRowClientId(connection) && !hasRowClientSecret(connection)) return false;
+  const def = resolveProvider(providerId);
+  if (!def) return false;
+  // Row fields are present: the resolver never consults env in this arm.
+  return resolveMcpClientCredentialsForDef(def, providerId, connection).source === "row";
+}
+
+/**
+ * Resolve the env-carried client credentials for a provider (Phase 270 D-06
+ * connectors keep calling this env-only arm). Delegates to the single
+ * row→env resolver so there is one resolution path. Unknown providers return
+ * empty strings.
+ */
+export function resolveClientCredentials(
+  providerId: string,
+  env: unknown = getEnv(),
+): { clientId: string; clientSecret: string } {
+  const resolved = resolveMcpClientCredentials(providerId, undefined, env);
+  return { clientId: resolved.clientId, clientSecret: resolved.clientSecret };
+}
+
+/**
+ * True iff the provider has a usable client configured — the per-connection
+ * override when a connection bag is passed, otherwise the provider env
+ * (D-03: the one-argument connector call stays env-only). Callers turn false
+ * into a clear 400 { error } on the oauth start route.
+ */
+export function hasClientConfigured(
+  providerId: string,
+  connection?: McpClientCredentialBag,
+  env: unknown = getEnv(),
+): boolean {
+  return resolveMcpClientCredentials(providerId, connection, env).source !== null;
 }
 
 /**

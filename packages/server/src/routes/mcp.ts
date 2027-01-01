@@ -37,7 +37,16 @@ import { unregisterSkillsForConnection } from "../agent/skills";
 import { logEvent } from "../services/eventLogService";
 // Phase 195 (MCPO-01): OAuth flow seams — registry (D-04/D-06), state (D-07/D-08),
 // token lifecycle (exchange/decrypt/revoke through the AES-256-GCM blob).
-import { resolveProvider, hasClientConfigured, resolveClientCredentials, buildAuthorizeUrl, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
+import {
+  resolveProvider,
+  hasClientConfigured,
+  hasRowOAuthClientCredentials,
+  needsClientSecret,
+  resolveMcpClientCredentials,
+  buildAuthorizeUrl,
+  resolveScopes,
+  resolveRedirectUri,
+} from "../services/oauthProviderRegistry";
 import { signOAuthState } from "../services/oauthStateService";
 import { respondOAuthStartCapacity } from "./oauthStartCapacity";
 import { revokeProviderToken, decryptTokenBlob } from "../services/oauthTokenLifecycle";
@@ -132,7 +141,13 @@ function normalizeLastErrorAt(value: unknown): string | null {
  * helper). A corrupt row degrades to `{}` instead (per-row, not wholesale).
  */
 function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unknown> {
-  const { credentialsEncrypted: _ce, oauthError: _oe, headers, ...rest } = row;
+  const {
+    credentialsEncrypted: _ce,
+    oauthClientSecretEncrypted: _ose,
+    oauthError: _oe,
+    headers,
+    ...rest
+  } = row;
   let parsedHeaders: Record<string, unknown> = {};
   if (typeof headers === "string" && headers.length > 0) {
     try {
@@ -156,6 +171,17 @@ function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unk
   // response only in sanitized/validated form — invalid codes collapse to
   // null and hintKey derives from the validated code, never from raw text.
   const lastErrorCode = validatedLastErrorCode(rest["lastErrorCode"]);
+  // Phase 293 (MCP-01, D-05): per-connection OAuth client credential
+  // projection — oauthClientId is non-secret, the secret blob stays stripped.
+  const oauthProvider = typeof rest["oauthProvider"] === "string" ? rest["oauthProvider"] : "";
+  const oauthClientId = typeof rest["oauthClientId"] === "string" ? rest["oauthClientId"] : null;
+  const hasOAuthClientSecret = typeof _ose === "string" && _ose.length > 0;
+  const clientConfigured =
+    oauthProvider.length > 0 &&
+    hasRowOAuthClientCredentials(oauthProvider, {
+      oauthClientId,
+      oauthClientSecretEncrypted: typeof _ose === "string" ? _ose : null,
+    });
   return {
     ...rest,
     lastError: sanitizeNullableLastError(rest["lastError"]),
@@ -165,6 +191,9 @@ function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unk
     oauthStatus: effectiveOauthStatus({ oauthStatus: persistedStatus, tokenExpiresAt }),
     oauthErrorSummary: deriveOauthErrorSummary(_oe),
     headers: parsedHeaders,
+    oauthClientId,
+    clientConfigured,
+    hasOAuthClientSecret,
     // quick 261117-stu: the ONLY credential-derived response field. The
     // plaintext never exists server-side after the write, the blob stays
     // stripped.
@@ -254,6 +283,14 @@ router.get("/statuses", async (_req: Request, res: Response) => {
         tokenExpiresAt: c.tokenExpiresAt,
         oauthScopes: c.oauthScopes,
         oauthErrorSummary: deriveOauthErrorSummary(c.oauthError),
+        // Phase 293 (MCP-01, D-05): sanitized per-connection client
+        // credential surface — client id + booleans, never the secret blob.
+        oauthClientId: c.oauthClientId,
+        clientConfigured: hasRowOAuthClientCredentials(c.oauthProvider ?? "", {
+          oauthClientId: c.oauthClientId,
+          oauthClientSecretEncrypted: c.oauthClientSecretEncrypted,
+        }),
+        hasOAuthClientSecret: Boolean(c.oauthClientSecretEncrypted),
         // quick 261117-stu: the edit form seeds its advanced row from the
         // non-secret shape and shows the "configured" indicator from
         // hasCredential — the blob itself stays stripped.
@@ -320,7 +357,34 @@ router.post("/", async (req: Request, res: Response) => {
       }
     }
 
-    const { name, url, transportType, projectId, workspaceId, headers, enabled, authType, oauthProvider, oauthScopes, oauthClientId, credential, authHeaderName, authValuePrefix } = parsed.data;
+    const { name, url, transportType, projectId, workspaceId, headers, enabled, authType, oauthProvider, oauthScopes, oauthClientId, oauthClientSecret, clearOAuthClientCredentials, credential, authHeaderName, authValuePrefix } = parsed.data;
+
+    // Phase 293 (MCP-01, D-02/D-06): clearing is an update-only operation.
+    if (clearOAuthClientCredentials === true) {
+      res.status(400).json({ error: "clearOAuthClientCredentials is only allowed on update" });
+      return;
+    }
+
+    // Phase 293 (MCP-01, D-02): an override is a pair when the provider
+    // requires a secret; a public client (tokenAuthMethod "none") accepts a
+    // lone client id. A partial pair is rejected before any DB write.
+    const trimmedOAuthClientId = (oauthClientId ?? "").trim();
+    const hasOAuthClientId = trimmedOAuthClientId.length > 0;
+    const hasOAuthClientSecret = typeof oauthClientSecret === "string" && oauthClientSecret.length > 0;
+    if (authType === "oauth" || hasOAuthClientId || hasOAuthClientSecret) {
+      const requiresSecret = needsClientSecret(oauthProvider ?? "");
+      if (requiresSecret) {
+        if (hasOAuthClientId !== hasOAuthClientSecret) {
+          res.status(400).json({
+            error: "OAuth client credentials override requires both client id and secret",
+          });
+          return;
+        }
+      } else if (hasOAuthClientSecret) {
+        res.status(400).json({ error: "This provider does not use a client secret" });
+        return;
+      }
+    }
 
     const connection = await prisma.mCPConnection.create({
       data: {
@@ -337,7 +401,12 @@ router.post("/", async (req: Request, res: Response) => {
         authType: authType ?? "none",
         oauthProvider: oauthProvider ?? null,
         oauthScopes: oauthScopes ?? null,
-        oauthClientId: oauthClientId ?? null,
+        oauthClientId: hasOAuthClientId ? trimmedOAuthClientId : null,
+        // Phase 293 (MCP-01, D-01/D-02): write-only secret stored only as an
+        // AES-256-GCM JSON blob; plaintext never reaches the row or logs.
+        ...(hasOAuthClientSecret && oauthClientSecret !== undefined
+          ? { oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: oauthClientSecret })) }
+          : {}),
         // quick 261117-stu: the write-only credential arrives only for static
         // auth (schema refine) and is encrypted before it ever reaches the
         // row. The injection shape is persisted so the live path can build the
@@ -414,7 +483,16 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
     // static row. The shared refine catches an explicit non-static authType;
     // this catches an absent authType on a row that is not static today.
     const credential = parsed.data.credential;
-    const { credential: _credential, ...updatePayload } = parsed.data;
+    const oauthClientIdDraft = parsed.data.oauthClientId;
+    const oauthClientSecretDraft = parsed.data.oauthClientSecret;
+    const clearOAuthClientCredentials = parsed.data.clearOAuthClientCredentials === true;
+    const {
+      credential: _credential,
+      oauthClientId: _oauthClientId,
+      oauthClientSecret: _oauthClientSecret,
+      clearOAuthClientCredentials: _clearOAuthClientCredentials,
+      ...updatePayload
+    } = parsed.data;
     const effectiveAuthType = parsed.data.authType ?? existing.authType;
     if (
       effectiveAuthType !== "static" &&
@@ -428,7 +506,76 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       return;
     }
 
+    // Phase 293 (MCP-01, D-02/D-06): oauth credential fields are valid only
+    // on an oauth row (catches an absent authType on a non-oauth row — the
+    // shared schema refine only sees an explicit non-oauth authType).
+    const oauthFieldSupplied =
+      oauthClientIdDraft !== undefined ||
+      oauthClientSecretDraft !== undefined ||
+      parsed.data.clearOAuthClientCredentials !== undefined;
+    if (effectiveAuthType !== "oauth" && oauthFieldSupplied) {
+      res.status(400).json({ error: "oauth fields are only allowed when authType is oauth" });
+      return;
+    }
+
+    const existingHasOAuthClientId =
+      typeof existing.oauthClientId === "string" && existing.oauthClientId.trim().length > 0;
+    const existingHasOAuthClientSecret =
+      typeof existing.oauthClientSecretEncrypted === "string" &&
+      existing.oauthClientSecretEncrypted.length > 0;
+    const effectiveOAuthProvider = parsed.data.oauthProvider ?? existing.oauthProvider ?? "";
+    const requiresClientSecretForProvider = needsClientSecret(effectiveOAuthProvider);
+    const draftOAuthClientId = (oauthClientIdDraft ?? "").trim();
+    const draftOAuthClientIdProvided = draftOAuthClientId.length > 0;
+    const draftOAuthClientSecretProvided = oauthClientSecretDraft !== undefined;
+
+    if (clearOAuthClientCredentials) {
+      // Phase 293 (D-02): clear wins but the ambiguous combination is rejected.
+      if (oauthClientIdDraft !== undefined || oauthClientSecretDraft !== undefined) {
+        res.status(400).json({
+          error: "clearOAuthClientCredentials cannot be combined with oauthClientId or oauthClientSecret",
+        });
+        return;
+      }
+    } else if (effectiveAuthType === "oauth" && oauthFieldSupplied) {
+      if (requiresClientSecretForProvider) {
+        // Resulting pair must be complete: "unchanged" blanks keep the row's
+        // existing value (id-only edit with a saved secret, secret-only
+        // rotation with a saved id).
+        const resultingHasId = draftOAuthClientIdProvided || existingHasOAuthClientId;
+        const resultingHasSecret = draftOAuthClientSecretProvided || existingHasOAuthClientSecret;
+        if (
+          (draftOAuthClientSecretProvided && !resultingHasId) ||
+          (draftOAuthClientIdProvided && !resultingHasSecret)
+        ) {
+          res.status(400).json({
+            error: "OAuth client credentials override requires both client id and secret",
+          });
+          return;
+        }
+      } else if (draftOAuthClientSecretProvided) {
+        res.status(400).json({ error: "This provider does not use a client secret" });
+        return;
+      }
+    }
+
     const updateData: Record<string, unknown> = { ...updatePayload };
+
+    // Phase 293 (MCP-01, D-02/D-04): persist the validated pair/clear; the
+    // write-only secret only ever lands encrypted as { clientSecret }.
+    if (clearOAuthClientCredentials) {
+      updateData.oauthClientId = null;
+      updateData.oauthClientSecretEncrypted = null;
+    } else {
+      if (draftOAuthClientIdProvided) {
+        updateData.oauthClientId = draftOAuthClientId;
+      }
+      if (draftOAuthClientSecretProvided && oauthClientSecretDraft !== undefined) {
+        updateData.oauthClientSecretEncrypted = encrypt(
+          JSON.stringify({ clientSecret: oauthClientSecretDraft }),
+        );
+      }
+    }
 
     // WR-04: an auth-semantics transition (authType flip, or provider change
     // on an oauth row) invalidates the stored credential material — the old
@@ -453,7 +600,18 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       existing.authType === "oauth" &&
       parsed.data.url !== undefined &&
       parsed.data.url !== existing.url;
-    if (authTypeChanged || providerChanged || urlChanged) {
+    // Phase 293 (MCP-01, D-04): changing or removing the per-connection OAuth
+    // client credentials invalidates the grant in the same update.
+    const oauthClientIdChanged =
+      draftOAuthClientIdProvided &&
+      draftOAuthClientId !== (existing.oauthClientId ?? "").trim();
+    const existingHadOAuthOverride = existingHasOAuthClientId || existingHasOAuthClientSecret;
+    const clearingExistingOAuthOverride = clearOAuthClientCredentials && existingHadOAuthOverride;
+    const clientCredentialsChanged =
+      oauthClientIdChanged ||
+      draftOAuthClientSecretProvided ||
+      clearingExistingOAuthOverride;
+    if (authTypeChanged || providerChanged || urlChanged || clientCredentialsChanged) {
       updateData.credentialsEncrypted = null;
       updateData.tokenExpiresAt = null;
       updateData.oauthStatus = "none";
@@ -510,6 +668,21 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       await logEvent("mcp_connection", connectionId, "mcp.credential_cleared", req.userId!, {
         serverName: updated.name,
       });
+    }
+    // Phase 293 (MCP-01, D-04/D-19): one metadata-only audit event per client
+    // credential change — never the id, secret or ciphertext values.
+    if (clientCredentialsChanged) {
+      await logEvent(
+        "mcp_connection",
+        connectionId,
+        "mcp.oauth_client_credentials_changed",
+        req.userId!,
+        {
+          provider: updated.oauthProvider ?? "",
+          hasClientId: Boolean(updated.oauthClientId),
+          hasClientSecret: Boolean(updated.oauthClientSecretEncrypted),
+        },
+      );
     }
 
     // WR-06: only unregister skills once the DB update has committed.
@@ -994,8 +1167,10 @@ router.post("/:connectionId/oauth/start", requirePermission("mcp:oauth:manage"),
       return;
     }
 
-    // D-06: no client configured → clear 400 (never a 500).
-    if (!hasClientConfigured(connection.oauthProvider)) {
+    // D-06 + Phase 293 (MCP-01, D-03/D-05): resolve through the single
+    // row→env resolver — a complete row override starts the flow even when
+    // the provider env is unset; a partial override is not configured.
+    if (!hasClientConfigured(connection.oauthProvider, connection)) {
       res.status(400).json({ error: "OAuth provider client not configured" });
       return;
     }
@@ -1010,7 +1185,7 @@ router.post("/:connectionId/oauth/start", requirePermission("mcp:oauth:manage"),
     const scopes = resolveScopes(def, connection.oauthScopes ?? undefined);
 
     const authorizeUrl = buildAuthorizeUrl(def, {
-      clientId: resolveClientCredentials(connection.oauthProvider).clientId,
+      clientId: resolveMcpClientCredentials(connection.oauthProvider, connection).clientId,
       redirectUri: resolveRedirectUri(),
       scopes,
       state,

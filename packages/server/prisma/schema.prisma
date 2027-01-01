@@ -1331,6 +1331,10 @@ model McpCatalogEntry {
     headers       String   @db.Text @default("{}") // JSON: custom HTTP headers for connection
     description   String?  @db.Text
   category      String?
+  // Phase 293 (MCP-03, D-11): additive honest availability state
+  // ("available" | "partner_gated" | "self_hosted" | "unavailable").
+  availabilityStatus String @default("available")
+  availabilityNote String? @db.Text
   version       String?
   author        String?
   // Phase 197 (MCPO-03 D-04): additive OAuth columns mirroring MCPConnection
@@ -1459,7 +1463,10 @@ model MCPConnection {
   tokenExpiresAt DateTime? // cache for proactive refresh
   oauthStatus String @default("none") // "none" | "pending" | "authorized" | "error"
   oauthError String? @db.Text // last authorize/refresh error
-  oauthClientId String? // dormant in v1 — BYO-org credentials Phase 196+ (spec §3.1 note)
+  // Phase 293 (MCP-01, D-01): per-connection OAuth client id override paired
+  // with oauthClientSecretEncrypted (AES-256-GCM blob JSON { clientSecret }).
+  oauthClientId String?
+  oauthClientSecretEncrypted String? @db.Text
   // Phase 290 (DIAG-02, D-08): sanitized last connection/reconnect failure.
   // Additive nullable columns — lastError is a fixed short phrase (<= 200 chars)
   // derived from the closed mcpErrorClassifier set, never err.message/body.

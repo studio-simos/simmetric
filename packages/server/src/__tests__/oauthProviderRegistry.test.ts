@@ -275,14 +275,14 @@ describe("oauthProviderRegistry — redirect URI + client gates (D-06/D-09)", ()
       MICROSOFT_CLIENT_ID: undefined as unknown as string,
       MICROSOFT_CLIENT_SECRET: undefined as unknown as string,
     };
-    expect(hasClientConfigured("google", env)).toBe(false);
-    expect(hasClientConfigured("microsoft", env)).toBe(false);
-    expect(hasClientConfigured("google", { ...env, GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "sec" })).toBe(true);
-    expect(hasClientConfigured("microsoft", { ...env, MICROSOFT_CLIENT_ID: "id", MICROSOFT_CLIENT_SECRET: "sec" })).toBe(true);
+    expect(hasClientConfigured("google", undefined, env)).toBe(false);
+    expect(hasClientConfigured("microsoft", undefined, env)).toBe(false);
+    expect(hasClientConfigured("google", undefined, { ...env, GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "sec" })).toBe(true);
+    expect(hasClientConfigured("microsoft", undefined, { ...env, MICROSOFT_CLIENT_ID: "id", MICROSOFT_CLIENT_SECRET: "sec" })).toBe(true);
     // Partial config (id without secret) is NOT configured.
-    expect(hasClientConfigured("google", { ...env, GOOGLE_CLIENT_ID: "id" })).toBe(false);
+    expect(hasClientConfigured("google", undefined, { ...env, GOOGLE_CLIENT_ID: "id" })).toBe(false);
     // Unknown provider is never configured.
-    expect(hasClientConfigured("github", { ...env, GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "sec" })).toBe(false);
+    expect(hasClientConfigured("github", undefined, { ...env, GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "sec" })).toBe(false);
   });
 
   // ─── Phase 200 (ECCO-06, D-05): the slack client gate ─────────────────
@@ -293,10 +293,10 @@ describe("oauthProviderRegistry — redirect URI + client gates (D-06/D-09)", ()
       SLACK_CLIENT_ID: undefined as unknown as string,
       SLACK_CLIENT_SECRET: undefined as unknown as string,
     };
-    expect(hasClientConfigured("slack", env)).toBe(false);
-    expect(hasClientConfigured("slack", { ...env, SLACK_CLIENT_ID: "id", SLACK_CLIENT_SECRET: "sec" })).toBe(true);
+    expect(hasClientConfigured("slack", undefined, env)).toBe(false);
+    expect(hasClientConfigured("slack", undefined, { ...env, SLACK_CLIENT_ID: "id", SLACK_CLIENT_SECRET: "sec" })).toBe(true);
     // Partial config (id without secret) is NOT configured.
-    expect(hasClientConfigured("slack", { ...env, SLACK_CLIENT_ID: "id" })).toBe(false);
+    expect(hasClientConfigured("slack", undefined, { ...env, SLACK_CLIENT_ID: "id" })).toBe(false);
   });
 
   // ─── Phase 270 (CONN-05, D-09): shared credentials resolver ────────────

@@ -125,13 +125,21 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
   exchangeAuthorizationCode: jest.fn(),
 }));
 
-jest.mock("../services/oauthProviderRegistry", () => ({
-  resolveProvider: jest.fn(),
-  hasClientConfigured: jest.fn(),
-  buildAuthorizeUrl: jest.fn(),
-  resolveScopes: jest.fn(),
-  resolveRedirectUri: jest.fn(),
-}));
+jest.mock("../services/oauthProviderRegistry", () => {
+  // Phase 293 (MCP-01): keep the real row→env resolver predicates
+  // (needsClientSecret / hasRowOAuthClientCredentials / resolveMcpClientCredentials)
+  // so pair validation and sanitize projections run their real logic; mock
+  // only the env/URL seams the route tests drive directly.
+  const actual = jest.requireActual("../services/oauthProviderRegistry");
+  return {
+    ...actual,
+    resolveProvider: jest.fn(),
+    hasClientConfigured: jest.fn(),
+    buildAuthorizeUrl: jest.fn(),
+    resolveScopes: jest.fn(),
+    resolveRedirectUri: jest.fn(),
+  };
+});
 
 // The shared MCP probe target resolves DNS for real hosts; route tests pin its
 // verdict here (the block-list behaviour itself is covered by mcpProbe.test.ts).
