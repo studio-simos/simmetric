@@ -35,7 +35,8 @@ agent-config skill palette like any other builtin.
 6. [Connecting in the UI](#connecting-in-the-ui)
 7. [Using Connector Tools in Chat](#using-connector-tools-in-chat)
 8. [Gmail Tools (Phase 197)](#gmail-tools-phase-197)
-9. [Chat Connectors (Telegram, Discord, Slack, WhatsApp)](#chat-connectors-telegram-discord-slack-whatsapp)
+9. [MCP OAuth Providers](#mcp-oauth-providers)
+10. [Chat Connectors (Telegram, Discord, Slack, WhatsApp)](#chat-connectors-telegram-discord-slack-whatsapp)
    - [Chat Connector Overview](#chat-connector-overview)
    - [Configuring connectors](#configuring-connectors)
    - [Webhook vs Polling](#webhook-vs-polling)
@@ -106,9 +107,13 @@ Properties of the v1 surface:
    GOOGLE_CLIENT_SECRET=<your-client-secret>
    ```
 
-   Client credentials are env-only in v1 (the per-org `oauthClientId` column
-   stays dormant). Plaintext env secrets follow the same file-secrecy posture
-   as `OIDC_CLIENT_SECRET` — never commit them, never log them.
+   These env keys are the server-wide fallback for the `google` provider. Since
+   Phase 293 a connection can override them with its own per-connection
+   `oauthClientId` + write-only `oauthClientSecret` (the row override wins over
+   the env and is never mixed with it) — see
+   [MCP_MARKETPLACE.md](MCP_MARKETPLACE.md#per-connection-oauth-client-credentials).
+   Plaintext env secrets follow the same file-secrecy posture as
+   `OIDC_CLIENT_SECRET` — never commit them, never log them.
 
 ---
 
@@ -189,6 +194,13 @@ missing.
 |-----|------------|---------|
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | server | Google OAuth client credentials (consent screen + token exchange). Both required for Google connections. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | server | Entra app credentials. Both required for Microsoft connections. |
+| `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` | server | Connector **`slack`** OAuth client credentials (Chat Connectors Slack OAuth install path). Distinct from the MCP `slack_mcp` pair below. |
+| `SLACK_MCP_CLIENT_ID` / `SLACK_MCP_CLIENT_SECRET` | server | Slack **MCP** (`slack_mcp`, MCP user-token flow) OAuth app credentials. Optional env fallback; a per-connection override wins. |
+| `DROPBOX_CLIENT_ID` / `DROPBOX_CLIENT_SECRET` | server | Dropbox MCP OAuth app credentials (optional env fallback; per-connection override wins). |
+| `CANVA_CLIENT_ID` / `CANVA_CLIENT_SECRET` | server | Canva MCP OAuth app credentials (optional env fallback; per-connection override wins). |
+| `ZOOM_CLIENT_ID` / `ZOOM_CLIENT_SECRET` | server | Zoom MCP OAuth app credentials (optional env fallback; per-connection override wins). |
+| `HIGGSFIELD_CLIENT_ID` / `HIGGSFIELD_CLIENT_SECRET` | server | Higgsfield MCP OAuth public client (`tokenAuthMethod: none`): only the client id is required, the secret is unused. |
+| `LOVABLE_CLIENT_ID` / `LOVABLE_CLIENT_SECRET` | server | Lovable MCP OAuth public client (`tokenAuthMethod: none`): only the client id is required, the secret is unused. |
 | `OAUTH_GOOGLE_AUTH_URL` / `OAUTH_GOOGLE_TOKEN_URL` | server | Provider endpoint overrides (air-gap/proxy installs). Unset = the registry defaults (`accounts.google.com` / `oauth2.googleapis.com`). `.url()`-validated. |
 | `OAUTH_MICROSOFT_AUTH_URL` / `OAUTH_MICROSOFT_TOKEN_URL` | server | Microsoft endpoint overrides; the `{tenant}` segment is substituted from `OAUTH_MICROSOFT_TENANT`. |
 | `OAUTH_MICROSOFT_TENANT` | server | Tenant path segment for the Microsoft v2.0 endpoints — `common` (default) \| `organizations` \| a tenant-id GUID. |
@@ -218,10 +230,14 @@ version control. The single exhaustive env documentation lives in the root
    radio group:
    - **none** — no authentication;
    - **static** — reveals the credential, header-name and value-prefix fields;
-   - **oauth** — reveals the provider selector (`google` / `microsoft` /
-     `slack`, sourced from the server registry) and a reduced **Scopes**
-     checklist. Scopes are reduce-only: the UI offers the provider's default
-     scopes and the server drops anything outside them.
+   - **oauth** — reveals the provider selector (the roster derived from the
+     server OAuth provider registry: `google`, `microsoft`, `slack`,
+     `slack_mcp`, `dropbox`, `canva`, `zoom`, `higgsfield`, `lovable`) and a
+     reduced **Scopes** checklist. Scopes are reduce-only: the UI offers the
+     provider's default scopes and the server drops anything outside them.
+     The form also exposes a write-only **OAuth client credentials** block
+     (non-secret client id + secret that is never echoed back; optional
+     per-connection override of the env credentials).
 
    Static fields are hidden on OAuth rows and OAuth fields do not appear on
    none/static rows. Changing the URL, provider or auth type on an existing
@@ -263,8 +279,9 @@ version control. The single exhaustive env documentation lives in the root
    wipes the local credential blob, clears `tokenExpiresAt`, sets
    `oauthStatus="none"` and `oauthError=null`, sets `enabled=false` (so the
    reconnect sweep does not retry it), disconnects the live connection and
-   attempts provider-side revocation best-effort (Google; Microsoft has no
-   revocation endpoint). The row remains configured with `authType="oauth"`
+   attempts provider-side revocation best-effort (Google and Zoom expose a
+   compatible `?token=` revoke endpoint; other providers wipe locally only).
+   The row remains configured with `authType="oauth"`
    and its `oauthProvider`, so re-authorizing does not require reconfiguring
    it.
 8. **Marketplace OAuth installs** create a row with `oauthStatus="none"`
@@ -389,6 +406,69 @@ transport, host+path and code/category — no raw error text or body) after a
 successful Connect (OAuth connections have no MCP-transport URL to dial; OAuth
 state is available from the status API, not from a badge in this UI version).
 This is a known first-party-tools quirk, not an error.
+
+---
+
+## MCP OAuth Providers
+
+The MCP connection surface (`/api/mcp-connections`, `/api/mcp-connections/oauth/*`)
+uses the same OAuth provider registry as the connector tools, extended in
+Phase 293 with data-driven provider definitions and Wave 1 MCP providers. All
+OAuth connections share **one** redirect URI:
+
+```
+${SERVER_URL}/api/mcp-connections/oauth/callback
+```
+
+On the Tauri desktop shell the redirect is the fixed loopback override
+`MCP_OAUTH_REDIRECT_URI` (`http://127.0.0.1:17421/api/mcp-connections/oauth/callback`)
+— see [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
+
+### Wave 1 providers
+
+| Provider id | Auth/notes | Env keys (optional) |
+|-------------|------------|---------------------|
+| `google` | Google Workspace family — default read-only scopes cover Gmail, Drive, Docs, Sheets, Slides and Calendar (admins may only reduce them). | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` |
+| `microsoft` | Entra app, Graph scopes, `offline_access` mandatory; sends `scope` on token exchange/refresh. | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` |
+| `slack_mcp` | Slack **MCP** server (`https://mcp.slack.com/mcp`) — user-token flow, comma-separated scopes, non-refreshable/non-expiring. **Distinct** from the connector `slack` provider below. | `SLACK_MCP_CLIENT_ID` / `SLACK_MCP_CLIENT_SECRET` |
+| `dropbox` | Auth-code + PKCE, `token_access_type=offline` for refresh tokens. | `DROPBOX_CLIENT_ID` / `DROPBOX_CLIENT_SECRET` |
+| `canva` | Auth-code + PKCE, `client_secret_basic` token auth. | `CANVA_CLIENT_ID` / `CANVA_CLIENT_SECRET` |
+| `zoom` | Auth-code + PKCE, `client_secret_basic` token auth. | `ZOOM_CLIENT_ID` / `ZOOM_CLIENT_SECRET` |
+| `higgsfield` | Public client (`tokenAuthMethod: none`, PKCE, no secret). | `HIGGSFIELD_CLIENT_ID` / `HIGGSFIELD_CLIENT_SECRET` (secret unused) |
+| `lovable` | Public client (`tokenAuthMethod: none`, PKCE, no secret). | `LOVABLE_CLIENT_ID` / `LOVABLE_CLIENT_SECRET` (secret unused) |
+
+The connector Chat Connectors `slack` provider (the bot/event connector, with
+its own `${SERVER_URL}/api/connectors/oauth/callback` redirect and
+`SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` pair) is unchanged and independent of
+`slack_mcp`.
+
+The six new env pairs are **optional** — unset keys simply leave the provider
+unconfigured for the env fallback (a connection can still supply its own
+per-connection `oauthClientId` + write-only `oauthClientSecret`; the row
+override beats the env with no mixing — see
+[MCP_MARKETPLACE.md](MCP_MARKETPLACE.md#per-connection-oauth-client-credentials)).
+There is no `TRIP_COM_*` pair: Trip.com was not live as an OAuth provider and
+is seeded as `unavailable`.
+
+### Per-connection override
+
+Each MCP connection can store its own OAuth client credentials
+(`oauthClientId` reused + additive encrypted write-only `oauthClientSecret`).
+A single resolver (`row → env`) feeds start, callback, refresh job, reactive
+refresh, `mcpClient` and uninstall. Changing the credentials, the provider, the
+auth type or the URL invalidates the stored grant and writes a metadata-only
+`mcp.oauth_client_credentials_changed` audit event. Full rules are in
+[MCP_MARKETPLACE.md](MCP_MARKETPLACE.md#per-connection-oauth-client-credentials).
+
+### Revoke support
+
+Provider-side revocation on grant invalidation / explicit Revoke is
+best-effort and only works where the provider exposes a compatible `?token=`
+revoke endpoint: **Google** (`https://oauth2.googleapis.com/revoke`) and
+**Zoom** (`https://zoom.us/oauth/revoke`). For the other providers
+(Microsoft, Slack, Slack MCP, Dropbox, Canva, Higgsfield, Lovable) the server
+wipes the stored grant locally only; a revoke failure never blocks the
+underlying update or delete.
 
 ---
 
