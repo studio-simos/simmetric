@@ -31,7 +31,18 @@ import { QuotaError } from "./quotaService";
  * When NO principal rides (the hourly consistency healer — owner-neutral
  * system maintenance) the arm stays UN-metered by design.
  */
-export async function indexWikiPage(archiveId: string, pageId: string, slug: string, title: string, bodyText: string, principal?: string) {
+export async function indexWikiPage(
+  archiveId: string,
+  pageId: string,
+  slug: string,
+  title: string,
+  bodyText: string,
+  principal?: string,
+  // Audit fix: force a re-dispatch even when content hash + provider match —
+  // a slug rename keeps the content but must refresh the vector metadata's
+  // pageSlug (citations/links otherwise point at the old slug).
+  force = false,
+) {
   const env = getEnv();
   const contentHash = crypto.createHash("sha256").update(bodyText).digest("hex");
 
@@ -52,7 +63,7 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
     where: { id: pageId },
     select: { vectorContentHash: true, vectorProvider: true },
   });
-  if (indexed && indexed.vectorContentHash === contentHash && indexed.vectorProvider === currentProvider) {
+  if (!force && indexed && indexed.vectorContentHash === contentHash && indexed.vectorProvider === currentProvider) {
     logger.info(
       "[wiki-embedding] page already indexed at this content/provider — no dispatch, no settle",
       { pageId },
@@ -228,8 +239,16 @@ export async function deleteWikiVectors(pageId: string) {
   const message = err instanceof Error ? err.message : String(err);
     logger.warn(`[wiki-embedding] Failed to delete vectors for page ${pageId}`, { error: message });
   }
-  await prisma.archivePage.update({
-    where: { id: pageId },
-    data: { vectorContentHash: null, vectorProvider: null, lastIndexedAt: null },
-  });
+  // Best-effort: the row may already be hard-deleted (generated-pages
+  // cleanup) — the vector delete above is the load-bearing step.
+  try {
+    await prisma.archivePage.update({
+      where: { id: pageId },
+      data: { vectorContentHash: null, vectorProvider: null, lastIndexedAt: null },
+    });
+  } catch (err: unknown) {
+    logger.debug(`[wiki-embedding] vector-state reset skipped for ${pageId}`, {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }

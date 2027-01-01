@@ -71,6 +71,12 @@ jest.mock("../agent/mcpClient", () => ({
   getConnectionStatuses: jest.fn(),
   testMCPServerConnection: jest.fn(),
   clearConnectionError: jest.fn(),
+  // Audit fix: the health-check probe resolves headers through the shared seam
+  // (static credentials included).
+  resolveConnectionHeaders: jest.fn((connection: { headers?: string | null }) => ({
+    ok: true,
+    headers: connection?.headers ? JSON.parse(connection.headers) : {},
+  })),
 }));
 
 jest.mock("../agent/skills", () => ({

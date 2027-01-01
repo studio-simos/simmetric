@@ -17,10 +17,28 @@
 /** Shared 5-minute window: tokens expiring at or inside it are `expiring`. */
 export const OAUTH_EXPIRING_WINDOW_MS = 5 * 60_000;
 
+/** Audit fix: the signed OAuth state expires after 10 minutes — a `pending`
+ *  row older than that belongs to an abandoned flow and is no longer pending
+ *  (the callback can never complete it). Wire-only derived value. */
+export const OAUTH_PENDING_TTL_MS = 10 * 60_000;
+
 export function effectiveOauthStatus(
-  row: { oauthStatus: string; tokenExpiresAt: Date | null },
+  row: { oauthStatus: string; tokenExpiresAt: Date | null; updatedAt?: Date | string | null },
   nowMs: number = Date.now(),
 ): string {
+  // Audit fix: an abandoned OAuth start left the row `pending` forever —
+  // treat a pending row past the state TTL as `none` (wire-only).
+  if (row.oauthStatus === "pending") {
+    const updatedMs =
+      row.updatedAt instanceof Date
+        ? row.updatedAt.getTime()
+        : typeof row.updatedAt === "string"
+          ? Date.parse(row.updatedAt)
+          : NaN;
+    if (Number.isFinite(updatedMs) && nowMs - updatedMs > OAUTH_PENDING_TTL_MS) {
+      return "none";
+    }
+  }
   if (
     row.oauthStatus === "authorized" &&
     row.tokenExpiresAt instanceof Date &&

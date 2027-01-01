@@ -91,7 +91,14 @@ const SETTINGS_REDIRECT_BASE = "/settings?tab=connectors";
 
 /** Build the redirect target with the oauth status query param (D-09). */
 function redirectTarget(status: "authorized" | "error"): string {
-  return `${SETTINGS_REDIRECT_BASE}&oauth=${status}`;
+  // Audit fix: base-aware through the normalized APP_BASE_PATH env key
+  // (mirrors mcpOAuthCallback.redirectTarget); root deployments unchanged.
+  const raw = (getEnv().APP_BASE_PATH ?? "").trim().replace(/\/+$/, "");
+  const basePath =
+    raw === "" || (!raw.startsWith("//") && /^\/[A-Za-z0-9._~\-/]+$/.test(raw))
+      ? raw
+      : "";
+  return `${basePath}${SETTINGS_REDIRECT_BASE}&oauth=${status}`;
 }
 
 // D-10: every failure arm funnels through one redirect — signature/expiry/

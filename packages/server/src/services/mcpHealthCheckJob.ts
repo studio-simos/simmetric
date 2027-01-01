@@ -27,6 +27,7 @@ import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
 import { logMcpEvent } from "./mcpLastErrorService";
 import { sanitizeMcpFailure } from "./mcpErrorClassifier";
+import { resolveConnectionHeaders } from "../agent/mcpClient";
 
 // Phase 185 D-09: jobs run OUTSIDE the request ALS — org is resolved FROM THE
 // ROW (never the ambient tenant-context read); ambient reads in jobs are bugs (Pitfall 8).
@@ -181,6 +182,17 @@ export async function runHealthCheckCycle(): Promise<{
       url: true,
       headers: true,
       catalogEntryId: true,
+      // Audit fix: the probe must carry the auth material the real connect
+      // path sends (static credential header injected by
+      // resolveConnectionHeaders) — a static-auth connection was probed
+      // without its credential and always reported down.
+      authType: true,
+      oauthStatus: true,
+      oauthProvider: true,
+      oauthScopes: true,
+      credentialsEncrypted: true,
+      authHeaderName: true,
+      authValuePrefix: true,
     },
   });
 
@@ -189,26 +201,31 @@ export async function runHealthCheckCycle(): Promise<{
     if (!conn.catalogEntryId) continue;
 
     try {
-      // Parse headers from JSON string
+      // Audit fix: resolve the probe headers through the SAME seam the real
+      // connection uses — static credentials included. A resolution failure
+      // (e.g. undecryptable credential) counts as a failed ping, never a throw.
+      const resolvedHeaders = resolveConnectionHeaders({
+        id: conn.id,
+        name: conn.name,
+        headers: conn.headers,
+        authType: conn.authType,
+        oauthStatus: conn.oauthStatus,
+        oauthProvider: conn.oauthProvider,
+        oauthScopes: conn.oauthScopes,
+        credentialsEncrypted: conn.credentialsEncrypted,
+        authHeaderName: conn.authHeaderName,
+        authValuePrefix: conn.authValuePrefix,
+      });
       let parsedHeaders: Record<string, string> | undefined;
-      try {
-        if (conn.headers) {
-          const parsed = JSON.parse(conn.headers);
-          if (
-            parsed &&
-            typeof parsed === "object" &&
-            !Array.isArray(parsed) &&
-            Object.keys(parsed).length > 0
-          ) {
-            parsedHeaders = parsed;
-          }
-        }
-      } catch {
-        // Invalid JSON — proceed without custom headers
+      let retryResult: { succeeded: boolean; lastError: string | null };
+      if (resolvedHeaders.ok) {
+        parsedHeaders =
+          Object.keys(resolvedHeaders.headers).length > 0 ? resolvedHeaders.headers : undefined;
+        // Retry-with-backoff ping (D-03)
+        retryResult = await pingWithRetries(conn.url, parsedHeaders);
+      } else {
+        retryResult = { succeeded: false, lastError: resolvedHeaders.error };
       }
-
-      // Retry-with-backoff ping (D-03)
-      const retryResult = await pingWithRetries(conn.url, parsedHeaders);
 
       // Fetch current catalog entry state
       const entry = await prisma.mcpCatalogEntry.findUnique({

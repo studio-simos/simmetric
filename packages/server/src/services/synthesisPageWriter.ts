@@ -176,6 +176,10 @@ export async function applyApprovedChanges(
           title: change.title,
           category: change.category || "entities",
           content: fullContent,
+          // Audit fix: honor the preview's target slug — re-deriving it from
+          // the title produced a suffixed duplicate ("title-2") instead of the
+          // page the preview promised.
+          ...(change.pageSlug ? { slug: change.pageSlug } : {}),
         }, userId);
       } else {
         await updatePage(archiveId, change.pageSlug, {

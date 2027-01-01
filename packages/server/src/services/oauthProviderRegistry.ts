@@ -436,7 +436,14 @@ export function resolveRedirectUri(env = getEnv()): string {
  * (pinned by oauthProviderRegistry.test.ts + mcpOauthRoutes.test.ts).
  */
 export function resolveConnectorRedirectUri(env = getEnv()): string {
-  return `${env.SERVER_URL}/api/connectors/oauth/callback`;
+  // Audit fix: honor the deployment base path (root deployments keep the
+  // historical root URL) — mirrors the MCP OAuth callback redirect helper.
+  const raw = (env.APP_BASE_PATH ?? "").trim().replace(/\/+$/, "");
+  const basePath =
+    raw === "" || (!raw.startsWith("//") && /^\/[A-Za-z0-9._~\-/]+$/.test(raw))
+      ? raw
+      : "";
+  return `${env.SERVER_URL}${basePath}/api/connectors/oauth/callback`;
 }
 
 /**

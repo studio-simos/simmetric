@@ -156,6 +156,7 @@ import { encrypt, decrypt } from "../services/encryptionService";
 import { createPinnedMcpProbeTarget } from "../services/mcpProbe";
 import {
   OAUTH_EXPIRING_WINDOW_MS,
+  OAUTH_PENDING_TTL_MS,
   effectiveOauthStatus,
   isOAuthAuthorizedRow,
 } from "../services/mcpOauthStatus";
@@ -1861,6 +1862,25 @@ describe("effectiveOauthStatus (shared 5-minute window)", () => {
         effectiveOauthStatus({ oauthStatus: status, tokenExpiresAt: new Date(now + 1_000) }, now),
       ).toBe(status);
     }
+  });
+
+  it("audit fix: a pending row past the OAuth state TTL is derived as none (abandoned flow)", () => {
+    expect(
+      effectiveOauthStatus(
+        {
+          oauthStatus: "pending",
+          tokenExpiresAt: null,
+          updatedAt: new Date(now - OAUTH_PENDING_TTL_MS - 1),
+        },
+        now,
+      ),
+    ).toBe("none");
+    expect(
+      effectiveOauthStatus(
+        { oauthStatus: "pending", tokenExpiresAt: null, updatedAt: new Date(now - 60_000) },
+        now,
+      ),
+    ).toBe("pending");
   });
 });
 
