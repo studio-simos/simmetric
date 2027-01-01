@@ -345,7 +345,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
         details: parsedBody.error.flatten().fieldErrors,
       });
     }
-    const { documentId, workspaceId, workspaceName, embeddingModel, docType, ocrModel, ocrMode, dispatchId } = parsedBody.data;
+    const { documentId, workspaceId, workspaceName, embeddingModel, docType, ocrModel, ocrMode, ocrSkipped: bodyOcrSkipped, dispatchId } = parsedBody.data;
     failedDocumentId = documentId;
     failedDispatchId = dispatchId;
 
@@ -515,7 +515,11 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
     // Step 6: Notify server of completion. Forward ocrSkipped (if the parser
     // set it) as the statusMessage so the server can surface the skip reason
     // to the user instead of silently completing with 0 chunks (CR-01 fix).
-    const ocrSkipped = parsed.metadata?.ocrSkipped;
+    // Audit fix: the dispatch's own ocrSkipped form field (the server knows
+    // WHY it routed the file to text extraction — e.g. "Vision OCR failed",
+    // "OCR skipped: disabled by config") wins over the parser's generic
+    // fallback reason when supplied.
+    const ocrSkipped = bodyOcrSkipped ?? parsed.metadata?.ocrSkipped;
     // Phase 216 (COST-01/03, D-02): the usage rides the COMPLETION notify —
     // the server settles the dispatch principal's hold with the REAL billing
     // tokens (one WorkspaceTokenUsage row, D-01). Local/ollama configs carry

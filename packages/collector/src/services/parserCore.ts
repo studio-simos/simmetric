@@ -343,9 +343,19 @@ async function parsePdf(
     // Outside the try: a page-cap rejection must not be swallowed as salvage.
     assertPdfPagesWithinCap(pages, source);
     logger.info(`[parser] PDF "${source}" OCR skipped (ocrMode=skip) — D-04 graceful degradation, salvaged ${text.length} chars`);
+    // Audit fix: a text PDF routed here by the server (text-only routing or
+    // OCR disabled) salvages its full text — surfacing "OCR skipped" as the
+    // status message would be misleading. Only a PDF with nothing salvageable
+    // (scanned/image-only) carries the skip reason.
     return {
       text,
-      metadata: { title: source, pages, source, ocrApplied: false, ocrSkipped: "OCR skipped: no vision model" },
+      metadata: {
+        title: source,
+        pages,
+        source,
+        ocrApplied: false,
+        ...(text.length === 0 ? { ocrSkipped: "OCR skipped: no vision model" } : {}),
+      },
     };
   }
 
