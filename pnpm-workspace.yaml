@@ -208,7 +208,7 @@ catalog:
   vitest: ^5.1.1
   web-push: ^3.6.7
   winston: ^3.19.0
-  ws: 8.23.3
+  ws: 8.23.4
   youtube-transcript-plus: ^2.0.5
   zod: ^4.6.7
   zustand: ^5.1.0
@@ -365,7 +365,26 @@ overrides:
   # made `pnpm peers check` report collector's ws@8.23.1 instance as an unmet
   # peer. The vulnerable 5.x direct dependency (thrift@0.23.0 -> ws ^5.2.3)
   # is still pinned to the fixed 5.2.8.
-  "ws@>=5.0.0 <5.2.8:prod": 5.2.8
+  # 2027-01-01 (SECURITY): the DoS batch GHSA-rx28-c24h-x234 /
+  # GHSA-w7p6-25gg-jppr / GHSA-8862-65x6-997w / GHSA-25qv-j4h4-x525 moves the
+  # fixed 5.x to 5.2.10 and the fixed 8.x to 8.23.4. The 8.x selector covers
+  # every 8.x copy in the production tree (server direct catalog, langsmith
+  # optional, thrift@0.24.0 -> ws ^8.21.0) and keeps the 5.x arm out of its
+  # range; thrift itself is bumped below so the 5.x copy disappears.
+  "ws@>=5.0.0 <5.2.10:prod": 5.2.10
+  "ws@>=8.0.0 <8.23.4": 8.23.4
+  # 2027-01-01 (SECURITY): js-yaml uncontrolled resource consumption
+  # (GHSA-2xrw-5p2q-h55j), fixed at 3.15.3 / 4.3.3. Consumers: gray-matter and
+  # @apidevtools/json-schema-ref-parser on the server (3.x / 4.x) and
+  # xmlbuilder2 under the tanstack start plugin (4.x).
+  js-yaml@3.15.2: 3.15.3
+  js-yaml@4.3.2: 4.3.3
+  # 2027-01-01 (SECURITY): thrift algorithmic complexity / resource
+  # exhaustion (GHSA-8cj2-994r-9fpq), fixed at 0.24.0. @shanghaikid/parquetjs
+  # 1.8.8 (exact pin under @zilliz/milvus2-sdk-node 2.6.17 on the server)
+  # requests thrift 0.23.0; the 3.x SDK already resolves parquetjs 1.8.9 ->
+  # thrift 0.24.0. thrift 0.24.0 uses ws ^8.21.0 (covered by the 8.x override).
+  thrift@0.23.0: 0.24.0
   # 2026-12-15 (SECURITY, Dependabot alerts 49/50/51): css-what < 8.1.0 —
   # stack overflow on deeply nested selectors/ASTs (parse/stringify) and
   # scope-escape injection in stringify. Dev-only chain of the widget build:
