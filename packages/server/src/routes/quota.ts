@@ -271,7 +271,15 @@ router.get("/rollup", requirePermission("agency:users:manage"), async (req: Requ
     // for non-admins — the set IS the scoping).
     const scope = await getVisibilityScope(req.userId!, req.user);
     const visibleUsers = await prisma.user.findMany({
-      where: scope.visibleUserIds === null ? {} : { id: { in: scope.visibleUserIds } },
+      where: {
+        ...(scope.visibleUserIds === null ? {} : { id: { in: scope.visibleUserIds } }),
+        // Audit fix: admin null-scope means the WHOLE ORG, not every org's
+        // users — User is a global identity table, so pin the live membership
+        // to the caller's organization.
+        organizationMemberships: {
+          some: { organizationId: req.organizationId!, deletedAt: null },
+        },
+      },
       select: { id: true, username: true },
     });
     const now = new Date();

@@ -821,10 +821,12 @@ export async function importChats(
             // every non-default org.
             ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
             createdAt: messageCreatedAt,
-            // D-03: same metadata.model key the export reads.
+            // Audit fix: persist `modelUsed` (the key assistant rows written by
+            // chat.ts carry and the UI renders); the export still reads
+            // `modelUsed ?? model` for legacy imported rows.
             metadata:
               typeof msg.model === "string" && msg.model.length > 0
-                ? JSON.stringify({ model: msg.model })
+                ? JSON.stringify({ modelUsed: msg.model })
                 : null,
           },
         });

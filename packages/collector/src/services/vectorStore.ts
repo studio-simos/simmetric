@@ -751,8 +751,18 @@ class QdrantProvider implements VectorStoreProvider {
       if (Array.isArray(filter.documentTypes) && filter.documentTypes.length > 0) {
         body.filter.must.push({ key: "documentType", match: { any: filter.documentTypes } });
       }
-      const dateFromMs = Number(filter.dateFromMs);
-      const dateToMs = Number(filter.dateToMs);
+      // Audit fix: fall back to parsing the ISO bounds when a caller omits
+      // the *Ms mirrors — the date filter must never be inert on Qdrant.
+      const dateFromMs = Number.isFinite(Number(filter.dateFromMs))
+        ? Number(filter.dateFromMs)
+        : typeof filter.dateFrom === "string"
+          ? Date.parse(filter.dateFrom)
+          : NaN;
+      const dateToMs = Number.isFinite(Number(filter.dateToMs))
+        ? Number(filter.dateToMs)
+        : typeof filter.dateTo === "string"
+          ? Date.parse(filter.dateTo)
+          : NaN;
       const range: { gte?: number; lte?: number } = {};
       if (Number.isFinite(dateFromMs)) range.gte = dateFromMs;
       if (Number.isFinite(dateToMs)) range.lte = dateToMs;

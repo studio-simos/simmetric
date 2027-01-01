@@ -1230,7 +1230,7 @@ describe("importChats", () => {
     expect(createdChatData().folderId).toBeNull();
   });
 
-  it("writes metadata.model when model is a non-empty string and null otherwise", async () => {
+  it("writes metadata.modelUsed when model is a non-empty string and null otherwise (audit fix)", async () => {
     mockPrisma.$transaction.mockResolvedValue([]);
     const data = {
       chats: [
@@ -1248,7 +1248,7 @@ describe("importChats", () => {
     await importChats("ws-1", "user-1", data, "simmetric");
 
     const msgs = createdMessageData();
-    expect(JSON.parse(msgs[0].metadata as string)).toEqual({ model: "gpt-4o" });
+    expect(JSON.parse(msgs[0].metadata as string)).toEqual({ modelUsed: "gpt-4o" });
     expect(msgs[1].metadata).toBeNull();
     expect(msgs[2].metadata).toBeNull();
   });

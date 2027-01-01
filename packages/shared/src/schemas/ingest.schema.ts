@@ -215,6 +215,12 @@ export const RagMetadataFilterSchema = z
       .optional(),
     dateFrom: isoDateString.optional(),
     dateTo: isoDateString.optional(),
+    // Audit fix: the server sends the epoch-ms mirrors of dateFrom/dateTo
+    // (HybridSearchFilters) for Qdrant/Milvus numeric-range payloads; the
+    // query schema used to strip them, making the date filter inert on those
+    // providers.
+    dateFromMs: z.number().int().nonnegative().optional(),
+    dateToMs: z.number().int().nonnegative().optional(),
     // Phase 278 (RBAC-04): visible-document allowlist from the server's access
     // predicate. Empty array is valid and reaches providers as "zero results".
     documentIds: z.array(safeIdSchema).max(MAX_RAG_DOCUMENT_IDS).optional(),

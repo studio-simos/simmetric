@@ -16,9 +16,9 @@ import { sendInternalServerError } from "../utils/httpError";
 const router = Router();
 
 // GET /api/templates — list all templates (any authenticated user can browse)
-router.get("/", authMiddleware, tenantContextMiddleware, async (_req: Request, res: Response) => {
+router.get("/", authMiddleware, tenantContextMiddleware, async (req: Request, res: Response) => {
   try {
-    const templates = await listTemplates();
+    const templates = await listTemplates(req.organizationId!);
     // Parse JSON fields for each template
     const parsed = templates.map((t) => ({
       ...t,
@@ -35,7 +35,7 @@ router.get("/", authMiddleware, tenantContextMiddleware, async (_req: Request, r
 // GET /api/templates/:templateId — get a single template
 router.get("/:templateId", authMiddleware, tenantContextMiddleware, async (req: Request, res: Response) => {
   try {
-    const template = await getTemplateById(req.params.templateId as string);
+    const template = await getTemplateById(req.params.templateId as string, req.organizationId!);
     if (!template) {
       res.status(404).json({ error: "Template not found" });
       return;
@@ -137,7 +137,7 @@ router.post("/", authMiddleware, tenantContextMiddleware, async (req: Request, r
 router.put("/:templateId", authMiddleware, tenantContextMiddleware, requireAdmin, async (req: Request, res: Response) => {
   try {
     const templateId = req.params.templateId as string;
-    const existing = await getTemplateById(templateId);
+    const existing = await getTemplateById(templateId, req.organizationId!);
 
     if (!existing) {
       res.status(404).json({ error: "Template not found" });
@@ -183,7 +183,7 @@ router.put("/:templateId", authMiddleware, tenantContextMiddleware, requireAdmin
 router.delete("/:templateId", authMiddleware, tenantContextMiddleware, requireAdmin, async (req: Request, res: Response) => {
   try {
     const templateId = req.params.templateId as string;
-    const existing = await getTemplateById(templateId);
+    const existing = await getTemplateById(templateId, req.organizationId!);
 
     if (!existing) {
       res.status(404).json({ error: "Template not found" });

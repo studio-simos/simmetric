@@ -169,8 +169,17 @@ function buildFilterTemplate(filter?: Record<string, any>): {
     clauses.push("documentType IN {docTypes}");
   }
 
-  const dateFromMs = Number(filter?.dateFromMs);
-  const dateToMs = Number(filter?.dateToMs);
+  // Audit fix: ISO fallback when the *Ms mirrors are absent.
+  const dateFromMs = Number.isFinite(Number(filter?.dateFromMs))
+    ? Number(filter?.dateFromMs)
+    : typeof filter?.dateFrom === "string"
+      ? Date.parse(filter.dateFrom)
+      : NaN;
+  const dateToMs = Number.isFinite(Number(filter?.dateToMs))
+    ? Number(filter?.dateToMs)
+    : typeof filter?.dateTo === "string"
+      ? Date.parse(filter.dateTo)
+      : NaN;
   if (Number.isFinite(dateFromMs)) {
     values.dateFromMs = dateFromMs;
     clauses.push("documentCreatedAtMs >= {dateFromMs}");

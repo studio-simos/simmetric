@@ -5,8 +5,10 @@
 
 import fs from "fs";
 import path from "path";
+import { DEFAULT_ORG_ID } from "@simmetric-chat/shared";
 import { logger } from "../utils/logger";
 import prisma from "../utils/prisma";
+import { bypassTenantScope } from "../utils/tenantContext";
 
 export interface TemplateConfig {
   slug: string;
@@ -75,6 +77,10 @@ export async function seedTemplates(): Promise<void> {
       },
       create: {
         slug: tmpl.slug,
+        // Audit fix: the shared built-in catalog lives in the default org
+        // explicitly (the column default already resolves there — stamped so
+        // the seed never depends on the schema default).
+        organizationId: DEFAULT_ORG_ID,
         name: tmpl.name,
         description: tmpl.description ?? null,
         icon: tmpl.icon ?? null,
@@ -109,17 +115,41 @@ export async function getTemplateForWorkspace(workspaceId: string): Promise<Temp
 /**
  * Get all templates (built-in + custom) from the database.
  */
-export async function listTemplates() {
-  return prisma.workspaceTemplate.findMany({
-    orderBy: [{ isBuiltIn: "desc" as const }, { name: "asc" as const }],
-  });
+export async function listTemplates(organizationId?: string) {
+  if (!organizationId) {
+    return prisma.workspaceTemplate.findMany({
+      orderBy: [{ isBuiltIn: "desc" as const }, { name: "asc" as const }],
+    });
+  }
+  // Audit fix: built-in templates are a shared catalog (seeded in the default
+  // org with a globally unique slug) — every organization must see them,
+  // while custom templates stay per-org. The tenant extension's org AND-merge
+  // would hide the built-ins from non-default orgs and, for the admin bypass,
+  // expose every org's custom templates — so the read is explicit under a
+  // bypass scope with the org filter written out.
+  return bypassTenantScope(() =>
+    prisma.workspaceTemplate.findMany({
+      where: { OR: [{ organizationId }, { isBuiltIn: true }] },
+      orderBy: [{ isBuiltIn: "desc" as const }, { name: "asc" as const }],
+    }),
+  );
 }
 
 /**
- * Get a single template by ID.
+ * Get a single template by ID. When `organizationId` is supplied, visibility
+ * is the same rule as listTemplates: own-org custom templates + every
+ * built-in template; anything else resolves as missing (non-enumerating).
  */
-export async function getTemplateById(id: string) {
-  return prisma.workspaceTemplate.findUnique({ where: { id } });
+export async function getTemplateById(id: string, organizationId?: string) {
+  if (!organizationId) {
+    return prisma.workspaceTemplate.findUnique({ where: { id } });
+  }
+  const row = await bypassTenantScope(() =>
+    prisma.workspaceTemplate.findUnique({ where: { id } }),
+  );
+  if (!row) return null;
+  if (row.organizationId !== organizationId && !row.isBuiltIn) return null;
+  return row;
 }
 
 /**

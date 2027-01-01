@@ -89,13 +89,24 @@ router.get("/models", async (req: Request, res: Response) => {
 
     const visibleUserIds = await resolveVisibleUserIds(req);
     // visibleSet: userId in scope (Phase 214 D-04 — grep-gate site)
+    // Audit fix: deterministic ORDER BY (newest rows first) — the take cap
+    // used to truncate an unordered result set; explicit org filter because
+    // the admin tenant bypass skips the extension's org AND-merge.
     const usage = await prisma.workspaceTokenUsage.findMany({
       where: {
+        organizationId: req.organizationId!,
         createdAt: { gte: since },
         ...(visibleUserIds !== null ? { userId: { in: visibleUserIds } } : {}),
       } as Record<string, unknown>,
+      orderBy: { createdAt: "desc" },
       take: 10000,
     });
+    if (usage.length === 10000) {
+      logger.warn("[analytics] /models hit the 10k row cap — aggregation covers the newest rows only", {
+        organizationId: req.organizationId,
+        days,
+      });
+    }
 
     const modelMap = new Map<string, { model: string; modelDisplayName: string | null; totalTokens: number; promptTokens: number; completionTokens: number; count: number }>();
     for (const entry of usage) {
@@ -138,13 +149,23 @@ router.get("/top-users", async (req: Request, res: Response) => {
 
     const visibleUserIds = await resolveVisibleUserIds(req);
     // visibleSet: userId in scope (Phase 214 D-04 — grep-gate site)
+    // Audit fix: deterministic ORDER BY (newest rows first) + explicit org
+    // filter (the admin tenant bypass skips the extension's org AND-merge).
     const usage = await prisma.workspaceTokenUsage.findMany({
       where: {
+        organizationId: req.organizationId!,
         createdAt: { gte: since },
         ...(visibleUserIds !== null ? { userId: { in: visibleUserIds } } : {}),
       } as Record<string, unknown>,
+      orderBy: { createdAt: "desc" },
       take: 10000,
     });
+    if (usage.length === 10000) {
+      logger.warn("[analytics] /top-users hit the 10k row cap — ranking covers the newest rows only", {
+        organizationId: req.organizationId,
+        days,
+      });
+    }
 
     const userMap = new Map<string, { userId: string; totalTokens: number; promptTokens: number; completionTokens: number; count: number }>();
     for (const entry of usage) {
