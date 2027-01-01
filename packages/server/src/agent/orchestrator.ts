@@ -227,6 +227,10 @@ export interface AgentRunResult {
   } | null;
   providerType?: string;
   resolvedModel?: string;
+  /** The resolved provider row id (absent on the env-var fallback tier).
+   *  Post-processing reuses it + resolvedModel to stay on the turn's own
+   *  provider/model instead of re-resolving a global default. */
+  resolvedProviderId?: string;
   /** Why the ReAct loop exited — set by budget.setAbortReason(). Consumed
    *  by chat.ts (plan 62-05) to branch on breaker trip (D-04).
    *  Values: "none" | "wallclock" | "token_budget" | "context_overflow" |
@@ -1102,6 +1106,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
       : null,
     providerType: providerConfig.type,
     resolvedModel: providerConfig.model,
+    resolvedProviderId: providerConfig.providerId,
     abortReason: budget.getAbortReason(),
     doneReason: finalDoneReason,
     pipeline: {
@@ -1942,6 +1947,7 @@ export async function runAgentStreaming(
       : null,
     providerType: providerConfig.type,
     resolvedModel: providerConfig.model,
+    resolvedProviderId: providerConfig.providerId,
     abortReason: budget.getAbortReason(),
     doneReason: finalDoneReason,
     pipeline: {

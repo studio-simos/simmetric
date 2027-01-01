@@ -435,3 +435,39 @@ describe("generateBatchedTitleTagsAndFollowUps", () => {
     expect(metadata.followUps).toEqual(["How to install TS?"]);
   });
 });
+describe("post-processing model target (no cloud default for local chats)", () => {
+  const target = { providerId: "prov-local", model: "qwen2.5:7b", principalUserId: "user-1" };
+
+  it("generateAutoTitle reuses the turn's provider/model when auto_title_model is unset", async () => {
+    jest.clearAllMocks();
+    setupDefaultGates();
+    await generateAutoTitle(CHAT_ID, USER_MSG, ASSISTANT_MSG, target);
+    expect(mockResolveProviderConfig).toHaveBeenCalledWith("prov-local", "qwen2.5:7b", "user-1");
+  });
+
+  it("generateAutoTitle honors an explicit auto_title_model setting over the turn target", async () => {
+    jest.clearAllMocks();
+    setupDefaultGates();
+    mockGetSetting.mockImplementation((key: string) => {
+      if (key === "auto_title_enabled") return Promise.resolve({ key, value: "true", readOnly: false });
+      if (key === "auto_title_model") return Promise.resolve({ key, value: "gemma2:2b", readOnly: false });
+      return Promise.resolve({ key, value: "", readOnly: false });
+    });
+    await generateAutoTitle(CHAT_ID, USER_MSG, ASSISTANT_MSG, target);
+    expect(mockResolveProviderConfig).toHaveBeenCalledWith(undefined, "gemma2:2b", "user-1");
+  });
+
+  it("generateTagsAndFollowUps reuses the turn's provider/model when auto_title_model is unset", async () => {
+    jest.clearAllMocks();
+    setupTagsGates();
+    await generateTagsAndFollowUps(CHAT_ID, MSG_ID, USER_MSG, ASSISTANT_MSG, target);
+    expect(mockResolveProviderConfig).toHaveBeenCalledWith("prov-local", "qwen2.5:7b", "user-1");
+  });
+
+  it("generateBatchedTitleTagsAndFollowUps reuses the turn's provider/model when auto_title_model is unset", async () => {
+    jest.clearAllMocks();
+    setupBatchedGates();
+    await generateBatchedTitleTagsAndFollowUps(CHAT_ID, MSG_ID, USER_MSG, ASSISTANT_MSG, target);
+    expect(mockResolveProviderConfig).toHaveBeenCalledWith("prov-local", "qwen2.5:7b", "user-1");
+  });
+});

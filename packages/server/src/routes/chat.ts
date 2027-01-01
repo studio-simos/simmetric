@@ -2138,9 +2138,18 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       const batchEnabled = (await getSetting("auto_batch_title_tags")).value === "true";
       const titleOn = (await getSetting("auto_title_enabled")).value === "true";
       const tagsOn = (await getSetting("auto_tags_enabled")).value === "true";
+      // Post-processing defaults to the provider/model that served THIS turn
+      // (same key principal as the turn: widget runs never use personal keys),
+      // so a local chat never gets an online title/tags call from the global
+      // default model. An explicit auto_title_model setting still overrides.
+      const postProcessingTarget = {
+        providerId: result.resolvedProviderId,
+        model: result.resolvedModel,
+        principalUserId: isWidgetSource ? undefined : req.userId!,
+      };
       if (batchEnabled && titleOn && tagsOn) {
         // Phase 281 (D-05): post-processing consumes the masked message only.
-        void generateBatchedTitleTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse).catch(
+        void generateBatchedTitleTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse, postProcessingTarget).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Batched generation failed", {
               chatId: activeChat.id,
@@ -2148,14 +2157,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
             }),
         );
       } else {
-        void generateAutoTitle(activeChat.id, processedMessage, fullResponse).catch((err: unknown) =>
+        void generateAutoTitle(activeChat.id, processedMessage, fullResponse, postProcessingTarget).catch((err: unknown) =>
           logger.warn("[post-proc] Auto title generation failed", {
             chatId: activeChat.id,
             error: err instanceof Error ? err.message : String(err),
           }),
         );
         // D-06: Tag + follow-up gen — fire-and-forget, parallel with title gen.
-        void generateTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse).catch(
+        void generateTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse, postProcessingTarget).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Tag/follow-up generation failed", {
               chatId: activeChat.id,
