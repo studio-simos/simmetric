@@ -18,12 +18,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ApiError, apiPost } from "@/lib/api";
 import { settingsValueMap } from "@/lib/system-settings-normalize";
 import {
   INTERNAL_SEARXNG_BASE_URL,
   INTERNAL_SEARXNG_TEMPLATE,
+  normalizeWebSearchTestResult,
   resolveSearchProvider,
+  webSearchTestMessageKey,
   type SearchProvider,
+  type WebSearchTestOutcome,
 } from "@/lib/web-search";
 import { useMe } from "@/queries/use-auth";
 import { useSystemSettings, useUpdateSystemSettings } from "@/queries/use-system-settings";
@@ -61,13 +65,20 @@ export function WebSearchPanel() {
   // mirrors the server, so a refetch re-seeds it and typing is never wiped.
   const [draft, setDraft] = useState<{ provider: string; url: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [, setTestOutcome] = useState<null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testOutcome, setTestOutcome] = useState<WebSearchTestOutcome | null>(null);
 
   const provider =
     draft?.provider ?? (resolved.kind === "known" ? resolved.provider : resolved.value);
   const url = draft?.url ?? storedUrl;
-  const setProvider = (next: string) => setDraft({ provider: next, url });
-  const setUrl = (next: string) => setDraft({ provider, url: next });
+  const setProvider = (next: string) => {
+    setDraft({ provider: next, url });
+    setTestOutcome(null);
+  };
+  const setUrl = (next: string) => {
+    setDraft({ provider, url: next });
+    setTestOutcome(null);
+  };
 
   // The preset writes the draft only (D-10): the operator still confirms with Save.
   const applyPreset = () => {
@@ -158,11 +169,62 @@ export function WebSearchPanel() {
         return;
       }
       // Back to following the server: the next read is the truth again.
+      setTestOutcome(null);
       setDraft(null);
       toast.success(t("settings.webSearch.saved"));
     } catch {
       setProblem(t("settings.webSearch.saveError"));
     }
+  };
+
+  const runTest = async () => {
+    setTestOutcome(null);
+    setTesting(true);
+    const startedAt = Date.now();
+    try {
+      const raw = await apiPost<unknown>(
+        "/system/settings/web-search-test",
+        url.trim() === "" ? {} : { url: url.trim() },
+      );
+      const result = normalizeWebSearchTestResult(raw);
+      const ms = Math.max(0, Date.now() - startedAt);
+      setTestOutcome(
+        result === null
+          ? { kind: "failure", key: "settings.webSearch.testFailed" }
+          : { kind: "result", result, ms },
+      );
+    } catch (error) {
+      setTestOutcome({
+        kind: "failure",
+        key:
+          error instanceof ApiError && (error.status === 401 || error.status === 403)
+            ? "settings.adminOnly"
+            : "settings.webSearch.testFailed",
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const renderTestOutcome = () => {
+    if (testOutcome === null) return null;
+    if (testOutcome.kind === "failure") {
+      return (
+        <p role="status" className="break-words text-sm text-destructive">
+          {t(testOutcome.key)}
+        </p>
+      );
+    }
+    const { key, params } = webSearchTestMessageKey(testOutcome.result, testOutcome.ms);
+    const ok = testOutcome.result.ok && testOutcome.result.code === "ok";
+    return (
+      <p
+        role="status"
+        className={ok ? "break-words text-sm" : "break-words text-sm text-destructive"}
+      >
+        {params === undefined ? t(key) : t(key, params)}
+      </p>
+    );
   };
 
   return (
@@ -237,6 +299,31 @@ export function WebSearchPanel() {
               </p>
             ) : null}
           </div>
+          {providerIsUnknown ? null : (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={testing}
+                  aria-describedby="searxng-test-hint"
+                  onClick={() => void runTest()}
+                >
+                  {testing
+                    ? t("settings.webSearch.testing")
+                    : t("settings.webSearch.test")}
+                </Button>
+                <p
+                  id="searxng-test-hint"
+                  className="min-w-0 break-words text-xs text-muted-foreground"
+                >
+                  {t("settings.webSearch.testHint")}
+                </p>
+              </div>
+              {renderTestOutcome()}
+            </div>
+          )}
         </>
       ) : (
         <p className="text-xs text-muted-foreground">{t("settings.webSearch.tavilyHint")}</p>
