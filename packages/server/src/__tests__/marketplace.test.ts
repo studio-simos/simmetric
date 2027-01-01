@@ -84,6 +84,14 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
 jest.mock("../services/oauthProviderRegistry", () => ({
   resolveProvider: jest.fn(),
   hasRowOAuthClientCredentials: jest.fn(() => false),
+  // Phase 293 (MCP-01): routes mounted by createApp import these helpers.
+  hasClientConfigured: jest.fn(() => false),
+  needsClientSecret: jest.fn(() => true),
+  resolveMcpClientCredentials: jest.fn(() => ({ clientId: "", clientSecret: "", source: null })),
+  buildAuthorizeUrl: jest.fn(() => ""),
+  resolveScopes: jest.fn(() => []),
+  resolveRedirectUri: jest.fn(() => ""),
+  listProviderIds: jest.fn(() => []),
 }));
 
 // Conditional auth middleware: supports admin and non-admin tokens

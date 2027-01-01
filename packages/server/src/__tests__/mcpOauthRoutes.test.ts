@@ -154,6 +154,8 @@ import { connectMCPServer, disconnectMCPServer } from "../agent/mcpClient";
 import { logEvent } from "../services/eventLogService";
 import { getEnv } from "../config/env";
 import { resolveProvider, listProviderIds } from "../services/oauthProviderRegistry";
+import { encrypt } from "../services/encryptionService";
+import { encryptTokenBlob } from "../services/oauthTokenLifecycle";
 import {
   signOAuthState,
   __clearPkceVerifiersForTest,
@@ -212,6 +214,7 @@ function pendingConnection(overrides: Record<string, unknown> = {}) {
     oauthStatus: "pending",
     oauthError: null,
     oauthClientId: null,
+    oauthClientSecretEncrypted: null,
     ...overrides,
   };
 }
@@ -511,6 +514,83 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
 
     // Reconnect kick fired (D-09).
     expect(connectMCPServer).toHaveBeenCalledWith(CONN_ID);
+  });
+
+  it("exchanges with a complete per-connection row override and no provider env (Phase 293 D-03)", async () => {
+    const rowSecret = "row-oauth-secret-sentinel";
+    // No GOOGLE_CLIENT_* env at all: a complete row override drives the exchange.
+    envMock.mockReturnValue({
+      ...DEFAULT_TEST_ENV,
+      APP_BASE_PATH: undefined,
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+    });
+    try {
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
+        pendingConnection({
+          oauthClientId: "row-client-id",
+          oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: rowSecret })),
+        })
+      );
+
+      const res = await request(app)
+        .get("/api/mcp-connections/oauth/callback")
+        .query({ code: "auth-code-row", state: validState() });
+
+      expect(res.headers.location).toBe("/mcp-connections?oauth=authorized");
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      const fetchCall = (globalThis.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+      const body = String(fetchCall[1].body);
+      expect(body).toContain("client_id=row-client-id");
+      expect(body).toContain(`client_secret=${encodeURIComponent(rowSecret)}`);
+      expect(body).not.toContain("test-google-client-id");
+      expect(JSON.stringify(res.headers)).not.toContain(rowSecret);
+    } finally {
+      envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: undefined });
+    }
+  });
+
+  it("fails closed on a partial row override with provider env present (never mixes identities, D-02)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
+      pendingConnection({ oauthClientId: "row-client-id", oauthClientSecretEncrypted: null })
+    );
+
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/callback")
+      .query({ code: "auth-code-partial", state: validState() });
+
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.updateMany).toHaveBeenCalledWith({
+      where: { id: CONN_ID, oauthStatus: "pending" },
+      data: {
+        oauthStatus: "error",
+        oauthError: "OAuth provider client not configured",
+      },
+    });
+  });
+
+  it("completes the exchange for a public-client provider with a lone row client id (D-02 carve-out)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
+      pendingConnection({
+        oauthProvider: "higgsfield",
+        oauthClientId: "public-client-id",
+        oauthClientSecretEncrypted: null,
+      })
+    );
+
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/callback")
+      .query({ code: "auth-code-public", state: validState() });
+
+    expect(res.headers.location).toBe("/mcp-connections?oauth=authorized");
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    const fetchCall = (globalThis.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+    expect(String(fetchCall[0])).toBe("https://mcp.higgsfield.ai/oauth2/token");
+    const params = new URLSearchParams(String(fetchCall[1].body));
+    expect(params.get("client_id")).toBe("public-client-id");
+    expect(params.get("client_secret")).toBeNull();
+    expect((fetchCall[1].headers as Record<string, string>)["Authorization"]).toBeUndefined();
   });
 
   it("rejects a REPLAYED callback (row no longer pending) → error redirect (D-10)", async () => {
@@ -865,6 +945,44 @@ describe("DELETE /api/mcp-connections/:connectionId/oauth (D-14/D-15)", () => {
     );
   });
 
+  it("DELETE /oauth revokes provider-side through the def revokeUrl and wipes the grant (D-04)", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({}),
+    } as unknown as Response);
+    try {
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
+        pendingConnection({
+          credentialsEncrypted: encryptTokenBlob({
+            accessToken: "delete-revoke-token-sentinel",
+            refreshToken: "rt",
+            scope: "s",
+            obtainedAt: new Date().toISOString(),
+          }),
+        })
+      );
+
+      const res = await request(app)
+        .delete(`/api/mcp-connections/${CONN_ID}/oauth`)
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ revoked: true });
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        expect.stringContaining("https://oauth2.googleapis.com/revoke?token="),
+        expect.objectContaining({ method: "POST" }),
+      );
+      const revokeUrl = (globalThis.fetch as jest.Mock).mock.calls[0][0] as string;
+      expect(revokeUrl).toContain(encodeURIComponent("delete-revoke-token-sentinel"));
+      const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+      expect(data.credentialsEncrypted).toBeNull();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("is idempotent on an already-revoked row (empty blob): no credential_cleared, still enabled=false", async () => {
     (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
       pendingConnection({ credentialsEncrypted: null, oauthStatus: "none", enabled: false })
@@ -921,6 +1039,137 @@ describe("DELETE /api/mcp-connections/:connectionId/oauth (D-14/D-15)", () => {
 
     expect(res.status).toBe(403);
     __mockRbac.deny = false;
+  });
+});
+
+// ─── PUT /:connectionId — best-effort provider revoke on grant invalidation ──
+
+describe("PUT /api/mcp-connections/:connectionId — best-effort revoke on grant invalidation (Phase 293 D-04)", () => {
+  const originalFetch = globalThis.fetch;
+  const grantSecretSentinel = "put-revoke-token-sentinel";
+
+  function oauthGrantRow(overrides: Record<string, unknown> = {}) {
+    return pendingConnection({
+      authType: "oauth",
+      oauthStatus: "authorized",
+      oauthProvider: "google",
+      oauthClientId: "old-client-id",
+      oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: "old-client-secret" })),
+      credentialsEncrypted: encryptTokenBlob({
+        accessToken: grantSecretSentinel,
+        refreshToken: "rt",
+        scope: "s",
+        obtainedAt: new Date().toISOString(),
+      }),
+      tokenExpiresAt: new Date(Date.now() + 3_600_000),
+      enabled: false,
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __mockRbac.deny = false;
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({}),
+    } as unknown as Response);
+  });
+
+  afterAll(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it.each([
+    ["google", "https://oauth2.googleapis.com/revoke"],
+    ["zoom", "https://zoom.us/oauth/revoke"],
+  ])(
+    "credential change on %s calls the provider revokeUrl best-effort before clearing the grant",
+    async (provider, revokeUrl) => {
+      const existing = oauthGrantRow({ oauthProvider: provider });
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(existing);
+      (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => ({ ...existing, ...data })
+      );
+
+      const res = await request(app)
+        .put(`/api/mcp-connections/${CONN_ID}`)
+        .set(adminAuth())
+        .send({ oauthClientId: "new-client-id", oauthClientSecret: "new-client-secret" });
+
+      expect(res.status).toBe(200);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      const call = (globalThis.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+      expect(call[0]).toContain(`${revokeUrl}?token=`);
+      expect(call[0]).toContain(encodeURIComponent(grantSecretSentinel));
+      expect(call[1]).toEqual(expect.objectContaining({ method: "POST" }));
+      const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+      expect(data.credentialsEncrypted).toBeNull();
+      expect(data.tokenExpiresAt).toBeNull();
+      expect(data.oauthStatus).toBe("none");
+      // The revoke call and response never carry the client secret or ciphertext.
+      expect(JSON.stringify(res.body)).not.toContain("new-client-secret");
+      expect(JSON.stringify(res.body)).not.toContain(grantSecretSentinel);
+    }
+  );
+
+  it("a revoke failure never blocks the update (best-effort, local wipe proceeds)", async () => {
+    const existing = oauthGrantRow();
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(existing);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...existing, ...data })
+    );
+    (globalThis.fetch as jest.Mock).mockRejectedValue(new Error("revoke endpoint down"));
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${CONN_ID}`)
+      .set(adminAuth())
+      .send({ oauthClientId: "new-client-id", oauthClientSecret: "new-client-secret" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+  });
+
+  it("a provider without a compatible revokeUrl skips revoke and clears locally", async () => {
+    const existing = oauthGrantRow({ oauthProvider: "dropbox" });
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(existing);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...existing, ...data })
+    );
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${CONN_ID}`)
+      .set(adminAuth())
+      .send({ oauthClientId: "new-client-id", oauthClientSecret: "new-client-secret" });
+
+    expect(res.status).toBe(200);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+  });
+
+  it("a provider change revokes against the OLD provider def before clearing", async () => {
+    const existing = oauthGrantRow();
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(existing);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...existing, ...data })
+    );
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${CONN_ID}`)
+      .set(adminAuth())
+      .send({ oauthProvider: "microsoft" });
+
+    expect(res.status).toBe(200);
+    const call = (globalThis.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+    expect(call[0]).toContain("https://oauth2.googleapis.com/revoke?token=");
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.oauthStatus).toBe("none");
   });
 });
 

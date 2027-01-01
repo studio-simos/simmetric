@@ -317,6 +317,10 @@ describe("cross-cutting secret absence on OAuth surfaces (D-18, T-270-03)", () =
       });
 
     expect(res.status).toBe(201);
+    // Only the non-secret projection fields cross the boundary.
+    expect(res.body.oauthClientId).toBe("sentinel-client-id");
+    expect(res.body.clientConfigured).toBe(true);
+    expect(res.body.hasOAuthClientSecret).toBe(true);
     assertNoSecretKeys(res.body);
   });
 
@@ -332,6 +336,10 @@ describe("cross-cutting secret absence on OAuth surfaces (D-18, T-270-03)", () =
       .send({ url: "http://mcp-server.example.com/other" });
 
     expect(res.status).toBe(200);
+    // Only the non-secret projection fields cross the boundary.
+    expect(res.body.oauthClientId).toBe("sentinel-client-id");
+    expect(res.body.clientConfigured).toBe(true);
+    expect(res.body.hasOAuthClientSecret).toBe(true);
     assertNoSecretKeys(res.body);
   });
 });

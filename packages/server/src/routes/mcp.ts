@@ -619,6 +619,32 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       draftOAuthClientSecretProvided ||
       clearingExistingOAuthOverride;
     if (authTypeChanged || providerChanged || urlChanged || clientCredentialsChanged) {
+      // Phase 293 (MCP-01, D-04, Open Question 6 resolution): the grant is
+      // being invalidated — best-effort provider-side revoke through the OLD
+      // provider def when it exposes a compatible `?token=` revokeUrl (Google,
+      // Zoom). Providers without one (Dropbox, Canva, Higgsfield, Lovable)
+      // rely on the local blob wipe. Never blocks or throws: revoke/decrypt
+      // failures log the provider id only (never token/secret/ciphertext).
+      if (
+        existing.authType === "oauth" &&
+        existing.oauthProvider &&
+        existing.credentialsEncrypted
+      ) {
+        try {
+          const revokeDef = resolveProvider(existing.oauthProvider);
+          if (revokeDef?.revokeUrl) {
+            const decoded = decryptTokenBlob(existing.credentialsEncrypted);
+            if (decoded.ok) {
+              await revokeProviderToken(revokeDef, decoded.blob.accessToken);
+            }
+          }
+        } catch {
+          logger.warn("[mcp] provider revoke on grant invalidation failed", {
+            connectionId,
+            provider: existing.oauthProvider,
+          });
+        }
+      }
       updateData.credentialsEncrypted = null;
       updateData.tokenExpiresAt = null;
       updateData.oauthStatus = "none";
