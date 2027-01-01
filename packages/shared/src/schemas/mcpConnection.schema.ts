@@ -104,7 +104,7 @@ export const createMcpConnectionSchema = z
     authType: mcpAuthTypeEnum.optional(),
     oauthProvider: z.string().optional(),
     oauthScopes: z.string().optional(),
-    oauthClientId: z.string().optional(),
+    oauthClientId: z.string().max(4096).optional(),
     // Phase 293 (MCP-01, D-06): write-only per-connection OAuth client secret
     // and explicit clear flag; never returned by any route.
     oauthClientSecret: z.string().min(1).max(4096).optional(),
@@ -171,7 +171,7 @@ export const updateMcpConnectionSchema = z
     authType: mcpAuthTypeEnum.optional(),
     oauthProvider: z.string().optional(),
     oauthScopes: z.string().optional(),
-    oauthClientId: z.string().optional(),
+    oauthClientId: z.string().max(4096).optional(),
     // Phase 293 (MCP-01, D-06): write-only per-connection OAuth client
     // secret and explicit clear flag.
     oauthClientSecret: z.string().min(1).max(4096).optional(),
