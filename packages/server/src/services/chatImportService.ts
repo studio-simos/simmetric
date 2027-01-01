@@ -732,7 +732,7 @@ export async function importChats(
   userId: string,
   data: unknown,
   format: string,
-  options?: { userRoles?: string[] },
+  options?: { userRoles?: string[]; organizationId?: string },
 ): Promise<{ imported: number; skipped: number }> {
   let parsedChats: ParsedChat[];
   const dataArray = resolveImportItems(data, format);
@@ -816,6 +816,10 @@ export async function importChats(
             chatId,
             role: msg.role,
             content: msg.content,
+            // Explicit org stamp: tenant-scoped reads filter ChatMessage by
+            // organizationId — the schema @default hid imported chats in
+            // every non-default org.
+            ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
             createdAt: messageCreatedAt,
             // D-03: same metadata.model key the export reads.
             metadata:
@@ -836,6 +840,7 @@ export async function importChats(
               folderId,
               // Phase 274 (D-03): deterministic owner stamp — the importing user.
               createdBy: userId,
+              ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
               createdAt: chatCreatedAt,
               updatedAt: chatUpdatedAt,
             },

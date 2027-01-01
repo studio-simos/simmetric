@@ -184,7 +184,7 @@ describe("POST /api/users/me/personal-workspace (D-05 tracer)", () => {
     expect(prisma.workspaceAgentConfig.upsert).toHaveBeenCalledWith({
       where: { workspaceId: WIZARD_WORKSPACE.id },
       update: {},
-      create: { workspaceId: WIZARD_WORKSPACE.id },
+      create: { workspaceId: WIZARD_WORKSPACE.id, organizationId: ORG_ID },
     });
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: regularUser.id },

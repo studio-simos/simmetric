@@ -272,6 +272,9 @@ router.post("/", requirePermission("workspace:create"), requireFeatureLimit("max
       update: {},
       create: {
         workspaceId: workspace.id,
+        // Explicit org stamp: the schema @default lands in DEFAULT_ORG and the
+        // tenant-scoped reads/auto-create miss the row in every other org.
+        organizationId: req.organizationId!,
         systemPrompt: systemPrompt || "You are a helpful AI assistant with access to workspace documents and tools.",
         enabledSkills: enabledSkills || "[\"rag_search\",\"workspace_memory\"]",
         constraints: validated.constraints ? JSON.stringify(validated.constraints) : "{}",
@@ -455,6 +458,7 @@ router.put("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, 
         update: agentConfigData,
         create: {
           workspaceId: req.params.workspaceId as string,
+          organizationId: req.organizationId!,
           systemPrompt: agentConfigData.systemPrompt ?? "You are a helpful AI assistant with access to workspace documents and tools.",
           enabledSkills: agentConfigData.enabledSkills ?? "[\"rag_search\",\"workspace_memory\"]",
           constraints: agentConfigData.constraints ?? "{}",

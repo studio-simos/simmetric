@@ -104,7 +104,7 @@ export async function createPersonalWorkspace(
       await tx.workspaceAgentConfig.upsert({
         where: { workspaceId: workspace.id },
         update: {},
-        create: { workspaceId: workspace.id },
+        create: { workspaceId: workspace.id, organizationId },
       });
       await tx.user.update({
         where: { id: userId },
