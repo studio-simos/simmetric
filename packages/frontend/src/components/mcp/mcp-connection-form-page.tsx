@@ -208,19 +208,6 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
     seededProviderRef.current = marker;
   }, [authMode, oauthProvider, providerIdsKey, scopeOptions, connection]);
 
-  const handleProviderChange = (next: string) => {
-    setOauthProvider(next);
-    setOauthScopes([...(scopeOptions[next] ?? [])]);
-    seededProviderRef.current = `${connection?.id ?? "new"}:${next}`;
-    // Phase 293 (MCP-05, D-05): never carry one provider's saved client id to
-    // another — a saved override is cleared and the clear flag set on change.
-    if (connection?.oauthClientId || connection?.hasOAuthClientSecret) {
-      setOauthClientId("");
-      setOauthClientSecret("");
-      setClearOAuthClientCredentials(true);
-    }
-  };
-
   // OAuth credentials are not ours to rewrite from a rename: the field stays
   // off the wire entirely, so the stored row keeps what it had.
   const isOauthRow = connection?.authType === "oauth";
@@ -231,7 +218,36 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
     (entry) => entry.id === oauthProvider,
   );
   const requiresSecret = selectedProviderReadiness?.requiresSecret !== false;
-  const hasOAuthClientSecret = connection?.hasOAuthClientSecret === true;
+  // WR-01: the row's saved secret belongs to the row's own provider — once the
+  // selection moves to another provider it is no longer a valid secret to keep.
+  const providerMatchesSaved =
+    isOauthRow && oauthProvider === (connection?.oauthProvider ?? "");
+  const providerChangedFromSaved = isOauthRow && !providerMatchesSaved;
+  const hasOAuthClientSecret = connection?.hasOAuthClientSecret === true && providerMatchesSaved;
+  const savedHasOAuthClientOverride = Boolean(
+    connection?.oauthClientId || connection?.hasOAuthClientSecret,
+  );
+
+  const handleProviderChange = (next: string) => {
+    setOauthProvider(next);
+    setOauthScopes([...(scopeOptions[next] ?? [])]);
+    seededProviderRef.current = `${connection?.id ?? "new"}:${next}`;
+    // Phase 293 (MCP-05, D-05; WR-01): a provider switch always drops both
+    // credential drafts — one provider's client credentials must never carry
+    // over to another, including on a new connection with no saved row.
+    setOauthClientId("");
+    setOauthClientSecret("");
+    const returningToSavedProvider =
+      isOauthRow && next === (connection?.oauthProvider ?? "") && savedHasOAuthClientOverride;
+    if (returningToSavedProvider) {
+      // Round-trip back to the row's provider: restore the seeded id and do
+      // not clear the saved credentials.
+      setOauthClientId(connection?.oauthClientId ?? "");
+      setClearOAuthClientCredentials(false);
+    } else {
+      setClearOAuthClientCredentials(savedHasOAuthClientOverride);
+    }
+  };
   const trimmedOAuthClientId = oauthClientId.trim();
   const rowHasSavedOAuthOverride =
     Boolean(connection?.oauthClientId) || hasOAuthClientSecret;
@@ -711,7 +727,14 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
                     value={oauthClientId}
                     onChange={(event) => {
                       setOauthClientId(event.target.value);
-                      if (event.target.value.trim() !== "") {
+                      // WR-01: a pending provider change keeps the clear flag
+                      // until the new provider has a complete pair (a
+                      // secret-requiring provider needs the secret too; a
+                      // public client is complete with the id alone).
+                      if (
+                        event.target.value.trim() !== "" &&
+                        (!providerChangedFromSaved || requiresSecret === false)
+                      ) {
                         setClearOAuthClientCredentials(false);
                       }
                     }}

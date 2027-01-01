@@ -916,6 +916,99 @@ it("cambiare provider con un override salvato azzera le bozze e imposta il clear
   expect(body).not.toHaveProperty("oauthClientId");
 });
 
+it("cambiare provider su una nuova connessione azzera le bozze digitate", async () => {
+  const router = renderCreatePage();
+  await fillForm();
+  await pickDestination("project:p1", /Progetto A/);
+  fireEvent.click(screen.getByLabelText("OAuth"));
+
+  const providerSelect = await screen.findByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  await waitFor(() => expect(providerSelect).toHaveProperty("value", "google"));
+
+  fireEvent.change(screen.getByLabelText("Client ID OAuth"), {
+    target: { value: "google-id" },
+  });
+  fireEvent.change(screen.getByLabelText("Client secret OAuth"), {
+    target: { value: "google-secret" },
+  });
+  fireEvent.change(providerSelect, { target: { value: "microsoft" } });
+
+  expect((screen.getByLabelText("Client ID OAuth") as HTMLInputElement).value).toBe("");
+  expect((screen.getByLabelText("Client secret OAuth") as HTMLInputElement).value).toBe("");
+
+  fireEvent.click(screen.getByRole("button", { name: "Aggiungi connessione" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections")[0]?.[1].body));
+  expect(body.oauthProvider).toBe("microsoft");
+  expect(body).not.toHaveProperty("oauthClientId");
+  expect(body).not.toHaveProperty("oauthClientSecret");
+  expect(body).not.toHaveProperty("clearOAuthClientCredentials");
+});
+
+it("dopo un cambio provider un nuovo client ID non può riusare il secret del vecchio provider", async () => {
+  const router = renderEditPage("c4");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+
+  const providerSelect = screen.getByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  fireEvent.change(providerSelect, { target: { value: "microsoft" } });
+  expect(
+    await screen.findByText("Le credenziali salvate verranno rimosse quando salvi."),
+  ).toBeInTheDocument();
+  const secretInput = screen.getByLabelText("Client secret OAuth") as HTMLInputElement;
+  expect(secretInput.getAttribute("placeholder")).toBeNull();
+  expect(
+    screen.queryByText("Un secret è già configurato. Lascia vuoto per mantenerlo."),
+  ).toBeNull();
+
+  // Typing only the new id keeps the clear pending: the old provider's secret
+  // must not complete the new provider's pair.
+  fireEvent.change(screen.getByLabelText("Client ID OAuth"), {
+    target: { value: "ms-client-id" },
+  });
+  expect(
+    screen.getByText("Le credenziali salvate verranno rimosse quando salvi."),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c4")[0]?.[1].body));
+  expect(body.oauthProvider).toBe("microsoft");
+  expect(body.clearOAuthClientCredentials).toBe(true);
+  expect(body).not.toHaveProperty("oauthClientId");
+  expect(body).not.toHaveProperty("oauthClientSecret");
+});
+
+it("andata e ritorno sul provider originale non cancella le credenziali salvate", async () => {
+  const router = renderEditPage("c4");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+
+  const providerSelect = screen.getByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  fireEvent.change(providerSelect, { target: { value: "microsoft" } });
+  expect(
+    await screen.findByText("Le credenziali salvate verranno rimosse quando salvi."),
+  ).toBeInTheDocument();
+
+  fireEvent.change(providerSelect, { target: { value: "google" } });
+  expect(
+    screen.queryByText("Le credenziali salvate verranno rimosse quando salvi."),
+  ).toBeNull();
+  expect((screen.getByLabelText("Client ID OAuth") as HTMLInputElement).value).toBe("client-abc");
+  expect(
+    screen.getByText("Un secret è già configurato. Lascia vuoto per mantenerlo."),
+  ).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c4")[0]?.[1].body));
+  expect(body.oauthProvider).toBe("google");
+  expect(body.oauthClientId).toBe("client-abc");
+  expect(body).not.toHaveProperty("clearOAuthClientCredentials");
+  expect(body).not.toHaveProperty("oauthClientSecret");
+});
+
 it("mostra la riga di stato row quando la riga ha un override completo", async () => {
   renderEditPage("c4");
   expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
