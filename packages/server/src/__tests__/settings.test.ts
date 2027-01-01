@@ -2324,6 +2324,20 @@ describe("POST /api/system/settings/web-search-test", () => {
     expect(config.maxRedirects).toBe(0);
   });
 
+  it("config resolution failure answers the canonical 500 JSON envelope and makes no outbound call", async () => {
+    (prisma.systemConfig.findFirst as jest.Mock).mockRejectedValueOnce(
+      new Error("config db unavailable"),
+    );
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({ error: { code: "internal_error" } });
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
   it("empty body resolves the env URL http://searxng:8080 and probes /search", async () => {
     mockAxiosGet.mockResolvedValueOnce({ status: 200, data: { results: [] } });
     const res = await request(app)

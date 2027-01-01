@@ -900,11 +900,18 @@ router.post("/web-search-test", requireAdmin, async (req, res) => {
   // response body stays the classified result only (no duration, no body).
   const startTime = Date.now();
 
-  // Draft test-before-save; empty/absent resolves as the runtime does.
+  // Draft test-before-save; empty/absent resolves as the runtime does. A
+  // config-resolution failure answers the canonical JSON 500 envelope (never
+  // Express's default error handler) and makes no outbound call.
   const draftUrl = parsed.data.url?.trim() ?? "";
   let rawUrl = draftUrl;
   if (rawUrl === "") {
-    rawUrl = (await getSetting("searxng_url")).value || getEnv().SEARXNG_URL;
+    try {
+      rawUrl = (await getSetting("searxng_url")).value || getEnv().SEARXNG_URL;
+    } catch (err: unknown) {
+      sendInternalServerError(res, err);
+      return;
+    }
   }
 
   const normalized = normalizeSearxngUrl(rawUrl);
