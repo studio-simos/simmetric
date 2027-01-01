@@ -5,6 +5,14 @@
 
 export const SEARCH_PROVIDERS = ["searxng", "tavily"] as const;
 
+/**
+ * Internal SearXNG container on the compose network (D-10/D-11). The panel
+ * preset fills the draft with this base URL and previews the request the
+ * server derives from it: the base itself is never the request URL.
+ */
+export const INTERNAL_SEARXNG_BASE_URL = "http://searxng:8080";
+export const INTERNAL_SEARXNG_TEMPLATE = "http://searxng:8080/search?q=%s&format=json";
+
 export type SearchProvider = (typeof SEARCH_PROVIDERS)[number];
 
 export function isSearchProvider(value: unknown): value is SearchProvider {

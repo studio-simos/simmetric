@@ -19,13 +19,19 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { settingsValueMap } from "@/lib/system-settings-normalize";
-import { resolveSearchProvider, type SearchProvider } from "@/lib/web-search";
+import {
+  INTERNAL_SEARXNG_BASE_URL,
+  INTERNAL_SEARXNG_TEMPLATE,
+  resolveSearchProvider,
+  type SearchProvider,
+} from "@/lib/web-search";
 import { useMe } from "@/queries/use-auth";
 import { useSystemSettings, useUpdateSystemSettings } from "@/queries/use-system-settings";
 
 const PROVIDER_KEY = "web_search_provider";
 const URL_KEY = "searxng_url";
 const ADMIN_PERMISSION = "admin:settings";
+const SEARXNG_DOCS_URL: string = __SEARXNG_DOCS_URL__;
 
 const PROVIDER_LABEL: Record<SearchProvider, string> = {
   searxng: "SearXNG",
@@ -55,12 +61,23 @@ export function WebSearchPanel() {
   // mirrors the server, so a refetch re-seeds it and typing is never wiped.
   const [draft, setDraft] = useState<{ provider: string; url: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [, setTestOutcome] = useState<null>(null);
 
   const provider =
     draft?.provider ?? (resolved.kind === "known" ? resolved.provider : resolved.value);
   const url = draft?.url ?? storedUrl;
   const setProvider = (next: string) => setDraft({ provider: next, url });
   const setUrl = (next: string) => setDraft({ provider, url: next });
+
+  // The preset writes the draft only (D-10): the operator still confirms with Save.
+  const applyPreset = () => {
+    setDraft({ provider: "searxng", url: INTERNAL_SEARXNG_BASE_URL });
+    setProblem(null);
+    setTestOutcome(null);
+  };
+
+  const showInternalTemplate =
+    url.trim().replace(/\/+$/, "") === INTERNAL_SEARXNG_BASE_URL;
 
   if (me.isLoading || (isAdmin && settingsQuery.isLoading)) {
     return (
@@ -181,23 +198,46 @@ export function WebSearchPanel() {
       </div>
 
       {searchProvider === "searxng" ? (
-        <div className="space-y-1.5">
-          <Label htmlFor="searxng-url">{t("settings.webSearch.url")}</Label>
-          <Input
-            id="searxng-url"
-            aria-label={t("settings.webSearch.url")}
-            value={url}
-            disabled={urlReadOnly}
-            onChange={(event) => {
-              setUrl(event.target.value);
-              setProblem(null);
-            }}
-          />
-          <p className="text-xs text-muted-foreground">{t("settings.webSearch.urlHint")}</p>
-          {urlReadOnly ? (
-            <p className="text-xs text-muted-foreground">{t("settings.webSearch.readOnly")}</p>
-          ) : null}
-        </div>
+        <>
+          <div className="space-y-1.5">
+            <Label htmlFor="searxng-url">{t("settings.webSearch.url")}</Label>
+            <Input
+              id="searxng-url"
+              aria-label={t("settings.webSearch.url")}
+              value={url}
+              disabled={urlReadOnly}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                setProblem(null);
+              }}
+            />
+            <p className="text-xs text-muted-foreground">{t("settings.webSearch.urlHint")}</p>
+            {urlReadOnly ? (
+              <p className="text-xs text-muted-foreground">{t("settings.webSearch.readOnly")}</p>
+            ) : null}
+          </div>
+          <div className="space-y-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={providerReadOnly || urlReadOnly}
+              aria-describedby="searxng-preset-hint"
+              onClick={applyPreset}
+            >
+              {t("settings.webSearch.preset")}
+            </Button>
+            <p id="searxng-preset-hint" className="break-words text-xs text-muted-foreground">
+              {t("settings.webSearch.presetHint")}
+            </p>
+            {showInternalTemplate ? (
+              <p className="min-w-0 break-words text-xs text-muted-foreground">
+                {t("settings.webSearch.templateLabel")}{" "}
+                <code className="break-all font-mono">{INTERNAL_SEARXNG_TEMPLATE}</code>
+              </p>
+            ) : null}
+          </div>
+        </>
       ) : (
         <p className="text-xs text-muted-foreground">{t("settings.webSearch.tavilyHint")}</p>
       )}
@@ -210,7 +250,15 @@ export function WebSearchPanel() {
         </p>
       ) : null}
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <a
+          href={SEARXNG_DOCS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-xs text-primary hover:underline"
+        >
+          {t("settings.webSearch.docs")}
+        </a>
         <Button type="button" size="sm" onClick={() => void save()} disabled={update.isPending}>
           {t("settings.webSearch.save")}
         </Button>
