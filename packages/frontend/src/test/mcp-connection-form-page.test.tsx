@@ -13,7 +13,7 @@ import {
   createRouter,
   useParams,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -66,6 +66,9 @@ const documenti: McpConnection = {
   oauthErrorSummary: null,
   tokenExpiresAt: null,
   oauthScopes: [],
+  oauthClientId: null,
+  clientConfigured: false,
+  hasOAuthClientSecret: false,
   updatedAt: null,
 };
 
@@ -88,6 +91,26 @@ const oauthB: McpConnection = {
   id: "c3",
   name: "Wiki B",
   oauthScopes: ["https://www.googleapis.com/auth/gmail.send"],
+};
+
+const oauthOverride: McpConnection = {
+  ...oauth,
+  id: "c4",
+  name: "Wiki Override",
+  oauthClientId: "client-abc",
+  clientConfigured: true,
+  hasOAuthClientSecret: true,
+};
+
+const publicClient: McpConnection = {
+  ...oauth,
+  id: "c5",
+  name: "Wiki Pubblico",
+  oauthProvider: "lovable",
+  oauthScopes: ["project:read"],
+  oauthClientId: null,
+  clientConfigured: false,
+  hasOAuthClientSecret: false,
 };
 
 const providerPayload = {
@@ -155,7 +178,8 @@ function renderCreatePage(handler: Handler = () => undefined, permissions = ["ad
     const handled = handler(url, init);
     if (handled) return handled;
     if (url === "/api/auth/me") return ok(me(permissions));
-    if (url === "/api/mcp-connections/statuses") return ok([documenti, oauth]);
+    if (url === "/api/mcp-connections/statuses")
+      return ok([documenti, oauth, oauthB, oauthOverride, publicClient]);
     if (url === "/api/mcp-connections/oauth/providers") return ok(providerPayload);
     if (url === "/api/projects") return ok(projects);
     if (url === "/api/workspaces") return ok(workspaces);
@@ -176,7 +200,8 @@ function renderEditPage(
     const handled = handler(url, init);
     if (handled) return handled;
     if (url === "/api/auth/me") return ok(me(permissions));
-    if (url === "/api/mcp-connections/statuses") return ok([documenti, oauth]);
+    if (url === "/api/mcp-connections/statuses")
+      return ok([documenti, oauth, oauthB, oauthOverride, publicClient]);
     if (url === "/api/mcp-connections/oauth/providers") return ok(providerPayload);
     if (url === "/api/projects") return ok(projects);
     if (url === "/api/workspaces") return ok(workspaces);
@@ -712,4 +737,253 @@ it("in modifica non salva una connessione OAuth se tutti gli scope sono deselezi
   );
   expect(writeTo("/mcp-connections/c2")).toHaveLength(0);
   expect(router.state.location.pathname).toBe("/mcp-connections/c2/edit");
+});
+
+// ─── Phase 293 (MCP-01, D-02/D-05/D-06/D-09): write-only client credentials ──
+
+it("non precompila mai il client secret e mostra il placeholder quando è configurato", async () => {
+  renderEditPage("c4");
+
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+  const idInput = screen.getByLabelText("Client ID OAuth") as HTMLInputElement;
+  expect(idInput.value).toBe("client-abc");
+  expect(idInput).toHaveAttribute("autocomplete", "off");
+  const secretInput = screen.getByLabelText("Client secret OAuth") as HTMLInputElement;
+  expect(secretInput.type).toBe("password");
+  expect(secretInput.value).toBe("");
+  expect(secretInput).toHaveAttribute("autocomplete", "new-password");
+  expect(secretInput).toHaveAttribute("placeholder", "Lascia vuoto per mantenerlo");
+  expect(
+    screen.getByText("Un secret è già configurato. Lascia vuoto per mantenerlo."),
+  ).toBeInTheDocument();
+  expect(
+    document.getElementById("mcp-oauth-client-credentials-hint"),
+  ).toHaveTextContent("Facoltative. Se impostate valgono solo per questa connessione");
+});
+
+it("tiene il segreto solo nello stato del campo password e mai altrove", async () => {
+  const router = renderEditPage("c4");
+  await screen.findByLabelText("Nome");
+  const secretInput = screen.getByLabelText("Client secret OAuth") as HTMLInputElement;
+  fireEvent.change(secretInput, { target: { value: "SENTINEL-CLIENT-SECRET" } });
+
+  expect(secretInput.value).toBe("SENTINEL-CLIENT-SECRET");
+  expect(document.body.textContent).not.toContain("SENTINEL-CLIENT-SECRET");
+  // The only place the sentinel may exist in the DOM is the password input itself.
+  const htmlOutsideInput = document.body.innerHTML.replace(secretInput.outerHTML, "");
+  expect(htmlOutsideInput).not.toContain("SENTINEL-CLIENT-SECRET");
+  expect(JSON.stringify({ ...localStorage })).not.toContain("SENTINEL-CLIENT-SECRET");
+  expect(JSON.stringify({ ...sessionStorage })).not.toContain("SENTINEL-CLIENT-SECRET");
+  expect(window.location.href).not.toContain("SENTINEL-CLIENT-SECRET");
+
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c4")[0]?.[1].body));
+  expect(body.oauthClientSecret).toBe("SENTINEL-CLIENT-SECRET");
+  expect(body.oauthClientId).toBe("client-abc");
+  expect(body).not.toHaveProperty("clearOAuthClientCredentials");
+});
+
+it("non invia un secret vuoto né il flag di clear quando non si cancella", async () => {
+  const router = renderEditPage("c4");
+  await screen.findByLabelText("Nome");
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c4")[0]?.[1].body));
+  expect(body.oauthClientId).toBe("client-abc");
+  expect(body).not.toHaveProperty("oauthClientSecret");
+  expect(body).not.toHaveProperty("clearOAuthClientCredentials");
+});
+
+it("blocca una coppia parziale con oauthClientPartial", async () => {
+  const router = renderEditPage("c2");
+  await screen.findByLabelText("Nome");
+
+  fireEvent.change(screen.getByLabelText("Client ID OAuth"), { target: { value: "solo-id" } });
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Inserisci sia il client ID sia il client secret.",
+  );
+  expect(writeTo("/mcp-connections/c2")).toHaveLength(0);
+  expect(router.state.location.pathname).toBe("/mcp-connections/c2/edit");
+
+  fireEvent.change(screen.getByLabelText("Client ID OAuth"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Client secret OAuth"), {
+    target: { value: "solo-secret" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Inserisci sia il client ID sia il client secret.",
+    ),
+  );
+  expect(writeTo("/mcp-connections/c2")).toHaveLength(0);
+});
+
+it("consente una modifica del solo client ID quando un secret è già salvato", async () => {
+  const router = renderEditPage("c4");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+
+  fireEvent.change(screen.getByLabelText("Client ID OAuth"), {
+    target: { value: "client-nuovo" },
+  });
+  expect(await screen.findByRole("status")).toHaveTextContent(/cancella l'autorizzazione salvata/i);
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c4")[0]?.[1].body));
+  expect(body.oauthClientId).toBe("client-nuovo");
+  expect(body).not.toHaveProperty("oauthClientSecret");
+  expect(body).not.toHaveProperty("clearOAuthClientCredentials");
+});
+
+it("per un client pubblico nasconde il secret e accetta solo il client ID", async () => {
+  const lovableProviders = {
+    providers: [
+      { id: "google", configured: true, requiresSecret: true },
+      { id: "lovable", configured: false, requiresSecret: false },
+    ],
+    scopeOptions: {
+      ...providerPayload.scopeOptions,
+      lovable: ["project:read", "project:write"],
+    },
+  };
+  const router = renderEditPage("c5", (url) =>
+    url === "/api/mcp-connections/oauth/providers" ? ok(lovableProviders) : undefined,
+  );
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Pubblico");
+  expect(
+    await screen.findByText("Questo provider usa un client pubblico: serve solo il client ID."),
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText("Client secret OAuth")).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("Client ID OAuth"), { target: { value: "pub-id" } });
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c5")[0]?.[1].body));
+  expect(body.oauthClientId).toBe("pub-id");
+  expect(body).not.toHaveProperty("oauthClientSecret");
+  expect(body).not.toHaveProperty("clearOAuthClientCredentials");
+});
+
+it("Remove credentials chiede conferma, segna la rimozione e invia solo il flag di clear", async () => {
+  const router = renderEditPage("c4");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+
+  fireEvent.click(screen.getByRole("button", { name: "Rimuovi credenziali" }));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(within(dialog).getByText("Rimuovere le credenziali client OAuth?")).toBeInTheDocument();
+  expect(
+    within(dialog).getByText(/Le credenziali di questa connessione vengono rimosse/),
+  ).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Rimuovi credenziali" }));
+
+  expect(
+    await screen.findByText("Le credenziali salvate verranno rimosse quando salvi."),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Rimuovi credenziali" })).toBeNull();
+  expect((screen.getByLabelText("Client ID OAuth") as HTMLInputElement).value).toBe("");
+  expect((screen.getByLabelText("Client secret OAuth") as HTMLInputElement).value).toBe("");
+
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c4")[0]?.[1].body));
+  expect(body.clearOAuthClientCredentials).toBe(true);
+  expect(body).not.toHaveProperty("oauthClientId");
+  expect(body).not.toHaveProperty("oauthClientSecret");
+});
+
+it("cambiare provider con un override salvato azzera le bozze e imposta il clear", async () => {
+  const router = renderEditPage("c4");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+
+  const providerSelect = screen.getByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  fireEvent.change(providerSelect, { target: { value: "microsoft" } });
+
+  expect(
+    await screen.findByText("Le credenziali salvate verranno rimosse quando salvi."),
+  ).toBeInTheDocument();
+  expect((screen.getByLabelText("Client ID OAuth") as HTMLInputElement).value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections/c4")[0]?.[1].body));
+  expect(body.oauthProvider).toBe("microsoft");
+  expect(body.clearOAuthClientCredentials).toBe(true);
+  expect(body).not.toHaveProperty("oauthClientId");
+});
+
+it("mostra la riga di stato row quando la riga ha un override completo", async () => {
+  renderEditPage("c4");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+  expect(document.getElementById("mcp-oauth-client-status")).toHaveTextContent(
+    "Client configurato per questa connessione.",
+  );
+});
+
+it("mostra la riga di stato provider quando l'ambiente è configurato e la riga no", async () => {
+  renderEditPage("c2");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
+  await screen.findByRole("option", { name: "Microsoft" });
+  await waitFor(() =>
+    expect(document.getElementById("mcp-oauth-client-status")).toHaveTextContent(
+      "In uso le credenziali configurate per il provider.",
+    ),
+  );
+});
+
+it("mostra la riga di stato none quando né riga né ambiente sono configurati", async () => {
+  renderEditPage("c2", (url) =>
+    url === "/api/mcp-connections/oauth/providers"
+      ? ok({ providers: [{ id: "google", configured: false }], scopeOptions: providerPayload.scopeOptions })
+      : undefined,
+  );
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
+  await waitFor(() =>
+    expect(document.getElementById("mcp-oauth-client-status")).toHaveTextContent(
+      "Nessun client OAuth è configurato per questo provider.",
+    ),
+  );
+});
+
+it("mostra l'avviso ambra quando la bozza delle credenziali differisce dalla riga", async () => {
+  renderEditPage("c4");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki Override");
+  expect(screen.queryByText(/Cambiare le credenziali client OAuth/)).toBeNull();
+
+  const idInput = screen.getByLabelText("Client ID OAuth");
+  fireEvent.change(idInput, { target: { value: "client-altro" } });
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Cambiare le credenziali client OAuth cancella l'autorizzazione salvata. Dovrai riconnettere questa connessione dopo il salvataggio.",
+  );
+
+  fireEvent.change(idInput, { target: { value: "client-abc" } });
+  await waitFor(() =>
+    expect(screen.queryByText(/Cambiare le credenziali client OAuth/)).toBeNull(),
+  );
+});
+
+it("localizza i nuovi provider e degrada un id sconosciuto all'id", async () => {
+  renderCreatePage((url) =>
+    url === "/api/mcp-connections/oauth/providers"
+      ? ok({
+          providers: [
+            { id: "dropbox", configured: true },
+            { id: "mystery_provider", configured: true },
+          ],
+          scopeOptions: { dropbox: ["files.read"], mystery_provider: ["read"] },
+        })
+      : undefined,
+  );
+  await fillForm();
+  await pickDestination("project:p1", /Progetto A/);
+  fireEvent.click(screen.getByLabelText("OAuth"));
+
+  await screen.findByLabelText("Provider OAuth");
+  expect(await screen.findByRole("option", { name: "Dropbox" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "mystery_provider" })).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /settings\.mcp\.oauth\.provider/ })).toBeNull();
 });

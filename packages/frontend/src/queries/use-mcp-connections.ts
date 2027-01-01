@@ -144,6 +144,16 @@ function staticAuthFields(input: McpConnectionInput): Record<string, unknown> {
   // only on OAuth rows.
   if (input.oauthProvider !== undefined) fields["oauthProvider"] = input.oauthProvider;
   if (input.oauthScopes !== undefined) fields["oauthScopes"] = input.oauthScopes;
+  // Phase 293 (MCP-01, D-05/D-06): per-connection client credentials travel
+  // only when set; the secret is write-only and an empty value is never sent
+  // (omitted = unchanged), while the clear flag travels only when true.
+  if (input.oauthClientId !== undefined) fields["oauthClientId"] = input.oauthClientId;
+  if (typeof input.oauthClientSecret === "string" && input.oauthClientSecret.length > 0) {
+    fields["oauthClientSecret"] = input.oauthClientSecret;
+  }
+  if (input.clearOAuthClientCredentials === true) {
+    fields["clearOAuthClientCredentials"] = true;
+  }
   return fields;
 }
 

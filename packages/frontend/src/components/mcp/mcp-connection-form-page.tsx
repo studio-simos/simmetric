@@ -10,6 +10,16 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { FormPage } from "@/components/layout/form-page";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -100,6 +110,13 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
   const [authMode, setAuthMode] = useState<"none" | "static" | "oauth">("none");
   const [oauthProvider, setOauthProvider] = useState("");
   const [oauthScopes, setOauthScopes] = useState<string[]>([]);
+  // Phase 293 (MCP-01, D-05): per-connection OAuth client credentials. The
+  // client id is non-secret and seeded from the row; the secret is write-only
+  // and ALWAYS an empty input — never seeded, cached or persisted.
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthClientSecret, setOauthClientSecret] = useState("");
+  const [clearOAuthClientCredentials, setClearOAuthClientCredentials] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
   const [credential, setCredential] = useState("");
   const [authHeaderName, setAuthHeaderName] = useState("Authorization");
   const [authValuePrefix, setAuthValuePrefix] = useState("Bearer ");
@@ -132,6 +149,10 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
       );
       setOauthProvider(connection?.oauthProvider ?? "");
       setOauthScopes(connection ? [...connection.oauthScopes] : []);
+      setOauthClientId(connection?.oauthClientId ?? "");
+      setOauthClientSecret("");
+      setClearOAuthClientCredentials(false);
+      setClearOpen(false);
       setCredential("");
       setAuthHeaderName(connection?.authHeaderName ?? "Authorization");
       setAuthValuePrefix(connection?.authValuePrefix ?? "Bearer ");
@@ -191,11 +212,47 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
     setOauthProvider(next);
     setOauthScopes([...(scopeOptions[next] ?? [])]);
     seededProviderRef.current = `${connection?.id ?? "new"}:${next}`;
+    // Phase 293 (MCP-05, D-05): never carry one provider's saved client id to
+    // another — a saved override is cleared and the clear flag set on change.
+    if (connection?.oauthClientId || connection?.hasOAuthClientSecret) {
+      setOauthClientId("");
+      setOauthClientSecret("");
+      setClearOAuthClientCredentials(true);
+    }
   };
 
   // OAuth credentials are not ours to rewrite from a rename: the field stays
   // off the wire entirely, so the stored row keeps what it had.
   const isOauthRow = connection?.authType === "oauth";
+  // Phase 293 (MCP-01/MCP-02, D-05/D-09): selected provider readiness and the
+  // public-client carve-out (`requiresSecret === false`); an unreadable or
+  // missing readiness defaults to requiring a secret (fail-safe).
+  const selectedProviderReadiness = (providersQuery.data?.providers ?? []).find(
+    (entry) => entry.id === oauthProvider,
+  );
+  const requiresSecret = selectedProviderReadiness?.requiresSecret !== false;
+  const hasOAuthClientSecret = connection?.hasOAuthClientSecret === true;
+  const trimmedOAuthClientId = oauthClientId.trim();
+  const rowHasSavedOAuthOverride =
+    Boolean(connection?.oauthClientId) || hasOAuthClientSecret;
+  const savedOAuthPairComplete =
+    Boolean(connection?.oauthClientId) && (requiresSecret === false || hasOAuthClientSecret);
+  const draftOAuthPairComplete =
+    trimmedOAuthClientId !== "" &&
+    (requiresSecret === false || oauthClientSecret !== "" || hasOAuthClientSecret);
+  const oauthClientStatusCopy =
+    !clearOAuthClientCredentials && (savedOAuthPairComplete || draftOAuthPairComplete)
+      ? t("settings.mcp.dialog.oauthClientStatusRow")
+      : selectedProviderReadiness?.configured === true
+        ? t("settings.mcp.dialog.oauthClientStatusProvider")
+        : t("settings.mcp.dialog.oauthClientStatusNone");
+  const credentialsDraftChanged =
+    isOauthRow &&
+    (trimmedOAuthClientId !== (connection?.oauthClientId ?? "").trim() ||
+      oauthClientSecret !== "" ||
+      clearOAuthClientCredentials);
+  const showRemoveCredentials =
+    connection !== null && rowHasSavedOAuthOverride && !clearOAuthClientCredentials;
   // WR-03: only a static row's stored blob is a reusable static credential —
   // an OAuth token blob is not, so an OAuth→static switch must type one.
   const hasReusableStaticCredential =
@@ -252,6 +309,25 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
       setError(t("settings.mcp.dialog.oauthScopesRequired"));
       return;
     }
+    // Phase 293 (MCP-01, D-02/D-05): client-side pair validation is UX only;
+    // the server create/update pair rules remain authoritative. Clearing is
+    // always valid; a public client accepts a lone id; a row with a saved
+    // secret accepts an id-only edit.
+    if (authMode === "oauth" && !clearOAuthClientCredentials) {
+      const typedId = trimmedOAuthClientId !== "";
+      const typedSecret = oauthClientSecret !== "";
+      if (requiresSecret !== false) {
+        const anyTyped = typedId || typedSecret;
+        if (anyTyped && !typedId) {
+          setError(t("settings.mcp.dialog.oauthClientPartial"));
+          return;
+        }
+        if (anyTyped && !typedSecret && !hasOAuthClientSecret) {
+          setError(t("settings.mcp.dialog.oauthClientPartial"));
+          return;
+        }
+      }
+    }
 
     const headerMap: Record<string, string> = {};
     for (const row of headers) {
@@ -266,12 +342,22 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
     // provider + the explicit scope selection and omit headers/static fields
     // entirely. WR-03: always send the selection (validation above guarantees
     // it is non-empty), never omit it and let the server expand to defaults.
+    // Phase 293 (MCP-01, D-02/D-05): the clear flag travels only when
+    // clearing; otherwise a trimmed id and a non-empty secret are sent and an
+    // empty secret is never sent (omitted = unchanged).
+    const oauthClientCredentialFields = clearOAuthClientCredentials
+      ? { clearOAuthClientCredentials: true }
+      : {
+          ...(trimmedOAuthClientId !== "" ? { oauthClientId: trimmedOAuthClientId } : {}),
+          ...(oauthClientSecret !== "" ? { oauthClientSecret } : {}),
+        };
     const authFields =
       authMode === "oauth"
         ? {
             authType: "oauth" as const,
             oauthProvider,
             oauthScopes: oauthScopes.join(" "),
+            ...oauthClientCredentialFields,
           }
         : {
             authType: authMode,
@@ -544,12 +630,14 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
                   <option value="">—</option>
                   {oauthProvider !== "" && !providerIds.includes(oauthProvider) ? (
                     <option value={oauthProvider}>
-                      {t(`settings.mcp.oauth.provider.${oauthProvider}`)}
+                      {t(`settings.mcp.oauth.provider.${oauthProvider}`, {
+                        defaultValue: oauthProvider,
+                      })}
                     </option>
                   ) : null}
                   {providerIds.map((id) => (
                     <option key={id} value={id}>
-                      {t(`settings.mcp.oauth.provider.${id}`)}
+                      {t(`settings.mcp.oauth.provider.${id}`, { defaultValue: id })}
                     </option>
                   ))}
                 </NativeSelect>
@@ -596,6 +684,120 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
                     })}
                   </div>
                 )}
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-sm font-medium">
+                  {t("settings.mcp.dialog.oauthClientCredentials")}
+                </p>
+                <p
+                  id="mcp-oauth-client-credentials-hint"
+                  className="break-words text-xs text-muted-foreground"
+                >
+                  {t("settings.mcp.dialog.oauthClientCredentialsHint")}
+                </p>
+                <p
+                  id="mcp-oauth-client-status"
+                  className="break-words text-xs text-muted-foreground"
+                >
+                  {oauthClientStatusCopy}
+                </p>
+                <div className="space-y-2">
+                  <Label htmlFor="mcp-oauth-client-id">
+                    {t("settings.mcp.dialog.oauthClientId")}
+                  </Label>
+                  <Input
+                    id="mcp-oauth-client-id"
+                    value={oauthClientId}
+                    onChange={(event) => {
+                      setOauthClientId(event.target.value);
+                      if (event.target.value.trim() !== "") {
+                        setClearOAuthClientCredentials(false);
+                      }
+                    }}
+                    autoComplete="off"
+                    aria-describedby="mcp-oauth-client-credentials-hint mcp-oauth-client-status"
+                  />
+                </div>
+                {requiresSecret !== false ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="mcp-oauth-client-secret">
+                      {t("settings.mcp.dialog.oauthClientSecret")}
+                    </Label>
+                    <Input
+                      id="mcp-oauth-client-secret"
+                      type="password"
+                      autoComplete="new-password"
+                      value={oauthClientSecret}
+                      placeholder={
+                        hasOAuthClientSecret
+                          ? t("settings.mcp.dialog.oauthClientSecretPlaceholder")
+                          : undefined
+                      }
+                      onChange={(event) => {
+                        setOauthClientSecret(event.target.value);
+                        if (event.target.value !== "") {
+                          setClearOAuthClientCredentials(false);
+                        }
+                      }}
+                      aria-describedby="mcp-oauth-client-secret-hint"
+                    />
+                    <p
+                      id="mcp-oauth-client-secret-hint"
+                      className="break-words text-xs text-muted-foreground"
+                    >
+                      {hasOAuthClientSecret
+                        ? t("settings.mcp.dialog.oauthClientSecretConfiguredHint")
+                        : t("settings.mcp.dialog.oauthClientSecretHint")}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="break-words text-xs text-muted-foreground">
+                    {t("settings.mcp.dialog.oauthPublicClientHint")}
+                  </p>
+                )}
+                {clearOAuthClientCredentials ? (
+                  <p role="status" className="text-xs text-muted-foreground">
+                    {t("settings.mcp.dialog.oauthClientClearPending")}
+                  </p>
+                ) : null}
+                {showRemoveCredentials ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setClearOpen(true)}
+                  >
+                    {t("settings.mcp.dialog.oauthClientClear")}
+                  </Button>
+                ) : null}
+                {connection !== null && rowHasSavedOAuthOverride ? (
+                  <AlertDialog open={clearOpen} onOpenChange={setClearOpen}>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>
+                          {t("settings.mcp.dialog.oauthClientClearTitle")}
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                          {t("settings.mcp.dialog.oauthClientClearBody")}
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+                        <AlertDialogAction
+                          onClick={() => {
+                            setClearOAuthClientCredentials(true);
+                            setOauthClientId("");
+                            setOauthClientSecret("");
+                            setClearOpen(false);
+                          }}
+                        >
+                          {t("settings.mcp.dialog.oauthClientClearConfirm")}
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                ) : null}
               </div>
             </div>
           ) : authMode === "static" ? (
@@ -703,6 +905,15 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
             className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300"
           >
             {t("settings.mcp.dialog.oauthRetargetWarning")}
+          </p>
+        ) : null}
+
+        {credentialsDraftChanged ? (
+          <p
+            role="status"
+            className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300"
+          >
+            {t("settings.mcp.dialog.oauthCredentialsChangeWarning")}
           </p>
         ) : null}
 
