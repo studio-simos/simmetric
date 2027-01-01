@@ -512,11 +512,12 @@ export type McpClientCredentials = {
 
 /**
  * Phase 293 (MCP-01/MCP-02, D-02 including the public-client carve-out, D-07):
- * a provider requires a secret unless its def declares tokenAuthMethod "none".
- * Unknown providers fail safe (true).
+ * the provider def's declared `requiresSecret` is the single source of truth
+ * (kept in lockstep with tokenAuthMethod by the registry invariants); unknown
+ * providers fail safe (true).
  */
 export function requiresClientSecret(def: OAuthProviderDef | null): boolean {
-  return def?.tokenAuthMethod !== "none";
+  return def?.requiresSecret !== false;
 }
 
 /** True iff the provider's registry def requires a client secret. */
