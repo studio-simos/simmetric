@@ -99,13 +99,18 @@ jest.mock("../middleware/auth", () => ({
       res.status(401).json({ error: "Authentication required" });
       return;
     }
-    req.userId = "admin-001";
+    // Audit fix: non-admin principal toggle for the archive visibility tests.
+    const nonAdmin = req.headers["x-test-role"] === "user";
+    req.userId = nonAdmin ? "user-002" : "admin-001";
     req.user = {
-      id: "admin-001",
+      id: req.userId,
       roles: [{
         role: {
-          name: "admin",
+          name: nonAdmin ? "user" : "admin",
           permissions: [
+            // isAdmin() resolves through admin:settings — the admin principal
+            // must carry it (archive visibility bypass via assertArchiveAccess).
+            ...(nonAdmin ? [] : [{ permissionName: "admin:settings" }]),
             { permissionName: "archive:read" },
             { permissionName: "archive:write" },
             { permissionName: "archive:delete" },
@@ -127,6 +132,16 @@ import * as ocrJobService from "../services/ocrJobService";
 
 const prisma = prismaModule.default as any;
 const mockOcrJobService = ocrJobService as jest.Mocked<typeof ocrJobService>;
+
+// Audit fix: the OCR job routes assert archive visibility (assertArchiveAccess).
+// Default fixture: an active archive visible to the image-route test principal
+// ("orga-user", non-admin) — admin callers pass via the admin bypass instead.
+(prisma.archive.findUnique as jest.Mock).mockResolvedValue({
+  id: "11111111-1111-4111-8111-111111111111",
+  createdBy: "orga-user",
+  deletedAt: null,
+  organizationId: "org-default",
+});
 
 // Handle to the factory-created redisService mock (see jest.mock above).
 const { getRedis: mockGetRedis } = jest.requireMock("../services/redisService") as {
@@ -652,5 +667,107 @@ describe("OCR Routes", () => {
 
       expect(res.body.error).toBe("Account is disabled");
     });
+  });
+});
+
+// ─── Audit fix: archive visibility scope on OCR job routes ───────────────────
+describe("OCR job routes — archive visibility scope (audit fix)", () => {
+  const archiveId = "33333333-3333-4333-8333-333333333333";
+  const jobId = "44444444-4444-4444-8444-444444444444";
+  const scopedApp = createApp();
+  const asUser = (role: "user" | "admin") => ({
+    Authorization: "Bearer test-token",
+    ...(role === "user" ? { "x-test-role": "user" } : {}),
+  });
+  const jobFixture = () => ({ id: jobId, archiveId, status: "COMPLETED", result: {} });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Tenant slot resolves the caller's org via the D-01 membership lookup.
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+      organizationId: "org-default",
+    });
+    // Visibility scope: no sponsored sub-users (self scope).
+    (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  it("non-admin cannot read a job of another user's archive (404 Job not found)", async () => {
+    (prisma.archive.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: archiveId,
+      createdBy: "owner-999",
+      deletedAt: null,
+      organizationId: "org-default",
+    });
+    (mockOcrJobService.getOcrJob as jest.Mock).mockResolvedValue(jobFixture());
+
+    const res = await request(scopedApp)
+      .get(`/api/archives/${archiveId}/jobs/${jobId}`)
+      .set(asUser("user"));
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Job not found");
+  });
+
+  it("non-admin cannot list jobs of another user's archive (404 Archive not found)", async () => {
+    (prisma.archive.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: archiveId,
+      createdBy: "owner-999",
+      deletedAt: null,
+      organizationId: "org-default",
+    });
+
+    const res = await request(scopedApp)
+      .get(`/api/archives/${archiveId}/jobs`)
+      .set(asUser("user"));
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Archive not found");
+    expect(mockOcrJobService.getOcrJobsByArchive).not.toHaveBeenCalled();
+  });
+
+  it("non-admin cannot approve another user's job (404 Job not found)", async () => {
+    (prisma.archive.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: archiveId,
+      createdBy: "owner-999",
+      deletedAt: null,
+      organizationId: "org-default",
+    });
+    (mockOcrJobService.getOcrJob as jest.Mock).mockResolvedValue(jobFixture());
+
+    const res = await request(scopedApp)
+      .post(`/api/archives/${archiveId}/jobs/${jobId}/approve`)
+      .set(asUser("user"))
+      .send({});
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Job not found");
+  });
+
+  it("the archive creator keeps access (200)", async () => {
+    (prisma.archive.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: archiveId,
+      createdBy: "user-002",
+      deletedAt: null,
+      organizationId: "org-default",
+    });
+    (mockOcrJobService.getOcrJob as jest.Mock).mockResolvedValue(jobFixture());
+
+    const res = await request(scopedApp)
+      .get(`/api/archives/${archiveId}/jobs/${jobId}`)
+      .set(asUser("user"));
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(jobId);
+  });
+
+  it("admin keeps access to any archive (200)", async () => {
+    (prisma.archive.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: archiveId,
+      createdBy: "owner-999",
+      deletedAt: null,
+      organizationId: "org-default",
+    });
+    (mockOcrJobService.getOcrJob as jest.Mock).mockResolvedValue(jobFixture());
+
+    const res = await request(scopedApp)
+      .get(`/api/archives/${archiveId}/jobs/${jobId}`)
+      .set(asUser("admin"));
+    expect(res.status).toBe(200);
   });
 });

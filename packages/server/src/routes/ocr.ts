@@ -17,6 +17,7 @@ import {
 import { authMiddleware, sendAccountDisabled, sendPasswordRotationRequired } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requirePermission } from "../middleware/rbac";
+import { assertArchiveAccess } from "../middleware/archiveAccess";
 import { verifyToken, getUserWithRoles, isTokenBeforeCredentialEpoch } from "../services/authService";
 import { isTokenRevoked } from "../services/tokenRevocation";
 import {
@@ -42,6 +43,21 @@ import {
 import type { OcrPrompt, BuildOcrPromptParams } from "../ocr/promptTemplates";
 
 const router = Router();
+
+/**
+ * Audit fix — archive visibility scope for OCR job routes.
+ *
+ * The job routes only compared `job.archiveId` to the path `:id`; any caller
+ * with `archive:read`/`archive:write` could read, approve or delete jobs of an
+ * archive they cannot see (another user's archive in the same org). Routes
+ * map a denial to the same non-enumerating 404 as a missing job (or a missing
+ * archive on the list route).
+ */
+async function archiveVisibleToCaller(req: Request, archiveId: string): Promise<boolean> {
+  if (!req.userId) return false;
+  const access = await assertArchiveAccess(archiveId, req.userId, req.user);
+  return access.ok;
+}
 
 const imageRouter = Router();
 
@@ -83,6 +99,14 @@ imageRouter.get(
           res.status(404).json({ error: "Job not found" });
           return;
         }
+      }
+
+      // Audit fix: archive visibility scope — the org assertion keeps tenants
+      // apart; within the org an unrelated member must not fetch another
+      // user's scanned pages.
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
+        res.status(404).json({ error: "Job not found" });
+        return;
       }
 
       const result = parseOcrJobResult(job.result);
@@ -417,6 +441,11 @@ router.get(
         res.status(404).json({ error: "Job not found" });
         return;
       }
+      // Audit fix: archive visibility scope (denial = same 404 as a missing job).
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
+        res.status(404).json({ error: "Job not found" });
+        return;
+      }
 
       res.json(job);
     } catch (err: unknown) {
@@ -434,6 +463,12 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const archiveId = String(req.params.id);
+
+      // Audit fix: archive visibility scope before listing any job.
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
+        res.status(404).json({ error: "Archive not found" });
+        return;
+      }
 
       const jobs = await getOcrJobsByArchive(archiveId);
       res.json(jobs);
@@ -466,6 +501,11 @@ router.post(
 
       const job = await getOcrJob(jobId);
       if (!job || job.archiveId !== archiveId) {
+        res.status(404).json({ error: "Job not found" });
+        return;
+      }
+      // Audit fix: archive visibility scope (denial = same 404 as a missing job).
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
         res.status(404).json({ error: "Job not found" });
         return;
       }
@@ -596,6 +636,11 @@ router.post(
         res.status(404).json({ error: "Job not found" });
         return;
       }
+      // Audit fix: archive visibility scope (denial = same 404 as a missing job).
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
+        res.status(404).json({ error: "Job not found" });
+        return;
+      }
 
       if (
         job.status === "CANCELLED" ||
@@ -653,6 +698,11 @@ router.post(
 
       const job = await getOcrJob(jobId);
       if (!job || job.archiveId !== archiveId) {
+        res.status(404).json({ error: "Job not found" });
+        return;
+      }
+      // Audit fix: archive visibility scope (denial = same 404 as a missing job).
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
         res.status(404).json({ error: "Job not found" });
         return;
       }
@@ -726,6 +776,11 @@ router.post(
 
       const job = await getOcrJob(jobId);
       if (!job || job.archiveId !== archiveId) {
+        res.status(404).json({ error: "Job not found" });
+        return;
+      }
+      // Audit fix: archive visibility scope (denial = same 404 as a missing job).
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
         res.status(404).json({ error: "Job not found" });
         return;
       }
@@ -803,6 +858,12 @@ router.delete(
     try {
       const archiveId = String(req.params.id);
       const jobId = String(req.params.jobId);
+
+      // Audit fix: archive visibility scope before deleting any job.
+      if (!(await archiveVisibleToCaller(req, archiveId))) {
+        res.status(404).json({ error: "Job not found" });
+        return;
+      }
 
       const deleted = await deleteOcrJob(jobId, archiveId);
       if (!deleted) {
