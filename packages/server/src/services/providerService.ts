@@ -1330,7 +1330,12 @@ export async function resolveProviderConfig(
       // with a dead model name. Byte-identical when the model IS found.
       // 260919: the degraded config carries `degradedFrom` so the strict
       // resolver can reject it for user-facing chats.
-      const foundModel = model ? provider.models.find((m) => m.name === model && !m.isImage) : undefined;
+      // Only an enabled+available model counts as a hit (tiers 1b/2/3 filter
+      // the same way); a disabled or stale model degrades instead of being
+      // dispatched.
+      const foundModel = model
+        ? provider.models.find((m) => m.name === model && !m.isImage && m.isEnabled && m.isAvailable)
+        : undefined;
       const resolvedModel = foundModel ??
         (model
           ? degradeToAvailableModel(provider.models.filter((m) => !m.isImage), model, provider.name)
@@ -1509,6 +1514,9 @@ export async function resolveProviderConfig(
         presetNativeTools,
       ).includes("nativeTools");
       return {
+        // Same resolved-provider id tiers 1/1b/2 carry: the usage-write cost
+        // seam keys pricing on it (without it every cost resolves null).
+        providerId: anyProvider.id,
         type: effectiveType,
         baseUrl: effectiveType === "ollama" ? resolveOllamaEndpoint(anyProvider.baseUrl, resolvedModel.isLocal) : anyProvider.baseUrl,
         apiKey,
