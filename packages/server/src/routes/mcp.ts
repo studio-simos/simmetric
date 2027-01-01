@@ -436,6 +436,23 @@ router.post("/", async (req: Request, res: Response) => {
       });
     }
 
+    // Phase 293 (MCP-01, D-04/D-19; WR-02): per-connection OAuth client
+    // credentials set at create time leave the same metadata-only audit trail
+    // as the update path — never the id, secret or ciphertext values.
+    if (hasOAuthClientId || hasOAuthClientSecret) {
+      await logEvent(
+        "mcp_connection",
+        connection.id,
+        "mcp.oauth_client_credentials_changed",
+        req.userId!,
+        {
+          provider: connection.oauthProvider ?? "",
+          hasClientId: Boolean(connection.oauthClientId),
+          hasClientSecret: Boolean(connection.oauthClientSecretEncrypted),
+        },
+      );
+    }
+
     // Auto-connect if enabled. Phase 270 (CONN-04 D-11): a freshly created
     // OAuth row has no grant yet — never probe it until authorized.
     if (connection.enabled && connection.authType !== "oauth") {

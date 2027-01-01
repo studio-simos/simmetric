@@ -2166,6 +2166,15 @@ describe("Phase 293 — per-connection OAuth client credentials (routes)", () =>
     expect(res.body.hasOAuthClientSecret).toBe(true);
     expect("oauthClientSecretEncrypted" in res.body).toBe(false);
     expect(JSON.stringify(res.body)).not.toContain(SENTINEL_SECRET);
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.oauth_client_credentials_changed",
+      "admin-001",
+      { provider: "google", hasClientId: true, hasClientSecret: true },
+    );
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain(SENTINEL_SECRET);
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain(ROW_CLIENT_ID);
     const mockedLogger = logger as unknown as {
       info: jest.Mock;
       warn: jest.Mock;
