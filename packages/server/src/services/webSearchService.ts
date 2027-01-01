@@ -7,10 +7,11 @@
  * Web Search Service (Phase 99, WEB-01)
  *
  * SearXNG primary (air-gap, axios GET /search?format=json) + Tavily optional
- * cloud (Plan 02). Double gate: ALLOW_WEB_SEARCH env (deploy-time hard gate,
- * default false) → web_search_provider SystemConfig (admin-editable, default
- * "searxng"). Phase 140 (EPA-02) removed the web_search LICENSE flag — web
- * search is always-ON by license when the env hard-gate allows it.
+ * cloud (Plan 02). Gated by the runtime `ALLOW_WEB_SEARCH` setting →
+ * `web_search_provider` SystemConfig (admin-editable, default "searxng").
+ * No license gate since Phase 140 (EPA-02); Phase 282 promoted
+ * ALLOW_WEB_SEARCH to a SystemConfig runtime setting (default false), so the
+ * deploy-time env value is only its default.
  *
  * Results map to SourceCitation[] with source: "web" (Phase 90 widened union).
  * Snippets are marked [untrusted] in the tool response data (Pitfall 12
@@ -63,7 +64,8 @@ interface TavilySearchResponse {
 
 /**
  * Search the web via SearXNG (air-gap primary) or Tavily (Plan 02).
- * Triple-gated: env + license + SystemConfig provider. Returns SkillResult with
+ * Gated by the runtime `ALLOW_WEB_SEARCH` setting → `web_search_provider`
+ * SystemConfig; no license gate since Phase 140. Returns SkillResult with
  * SourceCitation[] (source: "web") and [untrusted]-marked snippets.
  */
 export async function searchWeb(
@@ -79,9 +81,9 @@ export async function searchWeb(
   }
 
   // Phase 140 (EPA-02): the web_search LICENSE flag gate is removed — web
-  // search is always-ON by license when the env hard-gate allows it. The
-  // env gate above is the deploy-time control; the SystemConfig provider
-  // selection below is the admin runtime control.
+  // search is always-ON by license when the runtime ALLOW_WEB_SEARCH setting
+  // allows it (Phase 282 promoted it to SystemConfig; no env-only gate). The
+  // SystemConfig provider selection below is the admin runtime control.
 
   // Gate 2: SystemConfig provider selection (D-07 — default "searxng")
   const providerSetting = await getSetting("web_search_provider");
