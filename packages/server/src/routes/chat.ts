@@ -1245,9 +1245,16 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
   let finalForUserStream: string | null = null;
   let assistantRedactedAfterVaultFailure = false;
   const abortController = new AbortController();
-  req.on("close", () => {
-    clientDisconnected = true;
-    abortController.abort();
+  // Audit fix (Node ≥ 16): `req` 'close' fires when the REQUEST stream ends —
+  // i.e. as soon as the POST body is consumed — not when the client
+  // disconnects, so the abort could be missed and an orphaned LLM run kept
+  // streaming (cost leak). The RESPONSE's 'close' is the disconnect signal:
+  // abort only when the response did not finish normally.
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+      abortController.abort();
+    }
   });
 
   // D-03: chatId for Redis pub/sub — set after chat is created/found inside

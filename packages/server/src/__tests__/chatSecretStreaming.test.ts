@@ -1793,12 +1793,39 @@ describe("chatSecretStreaming — route-level SSE contract (Phase 281 plan 04 Ta
     expect(decryptValue(vault[0]!.originalEncrypted)).toBe(SENTINEL);
   });
 
+  it("audit fix: req 'close' (request stream end) does not abort the run or suppress SSE writes", async () => {
+    let exchange: ReturnType<typeof fakeStreamExchange> | null = null;
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken("Hello");
+        exchange!.req.emit("close");
+        return {
+          response: "Hello",
+          sources: [],
+          toolCalls: [],
+          iterations: 1,
+          tokenUsage: null,
+          resolvedModel: "gemma:latest",
+          providerType: "ollama",
+          cost: null,
+        };
+      },
+    );
+    exchange = fakeStreamExchange({ message: CLEAN_USER });
+
+    await handleChatStream(exchange.req, exchange.res, WORKSPACE_ID);
+
+    expect(exchange.writes.join("")).toContain("event: done");
+  });
+
   it("a client disconnect after partial tokens still persists the masked canonical and vault", async () => {
     let exchange: ReturnType<typeof fakeStreamExchange> | null = null;
     (runAgentStreaming as jest.Mock).mockImplementation(
       async (_p: unknown, onToken: (t: string) => void) => {
         onToken(`Partial ${SENTINEL} tail`);
-        exchange!.req.emit("close");
+        // Audit fix: client disconnect is the RESPONSE 'close' (req 'close'
+        // fires when the request body stream ends, Node >= 16).
+        exchange!.res.emit("close");
         return {
           response: "x",
           sources: [],
