@@ -3,7 +3,14 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import type { MarketplaceEntry } from "./marketplace-types";
+import {
+  MCP_AVAILABILITY_STATUSES,
+  MCP_CATEGORY_IDS,
+  normalizeMcpCategory,
+} from "@simmetric-chat/shared/constants/mcpCategories";
+import type { McpCategoryId } from "@simmetric-chat/shared/constants/mcpCategories";
+
+import type { AvailabilityStatus, MarketplaceEntry } from "./marketplace-types";
 
 function asRecord(raw: unknown): Record<string, unknown> | null {
   return raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
@@ -15,6 +22,27 @@ function asText(value: unknown): string | null {
 
 function asOptionalText(value: unknown): string | null {
   return typeof value === "string" ? value : null;
+}
+
+/** Trimmed non-empty string, or null — for data fields shown as-is. */
+function asTrimmedText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Phase 293 (MCP-03, D-14/D-16) — fail-closed availability. An absent field is
+ * the server column default ("available"); a value in the closed enum passes
+ * through; anything else (unknown string, null, number, object) becomes
+ * "unavailable" so an unreadable status is never offered as installable.
+ */
+function asAvailabilityStatus(value: unknown): AvailabilityStatus {
+  if (value === undefined) return "available";
+  return typeof value === "string" &&
+    (MCP_AVAILABILITY_STATUSES as readonly string[]).includes(value)
+    ? (value as AvailabilityStatus)
+    : "unavailable";
 }
 
 /**
@@ -29,13 +57,15 @@ function normalizeEntry(raw: unknown): MarketplaceEntry | null {
   const name = asText(record["name"]);
   const url = asText(record["url"]);
   if (!id || !name || !url) return null;
+  const categoryRaw = asTrimmedText(record["category"]);
   return {
     id,
     name,
     url,
     transportType: asText(record["transportType"]) ?? "sse",
     description: asOptionalText(record["description"]),
-    category: asOptionalText(record["category"]),
+    categoryId: normalizeMcpCategory(categoryRaw),
+    categoryRaw,
     version: asOptionalText(record["version"]),
     author: asOptionalText(record["author"]),
     authType: asText(record["authType"]) ?? "none",
@@ -51,6 +81,8 @@ function normalizeEntry(raw: unknown): MarketplaceEntry | null {
     // marketplace-dead-mcp-entries).
     healthStatus: asText(record["healthStatus"]) ?? "unknown",
     lastHealthError: asOptionalText(record["lastHealthError"]),
+    availabilityStatus: asAvailabilityStatus(record["availabilityStatus"]),
+    availabilityNote: asTrimmedText(record["availabilityNote"]),
     isInstalled: record["isInstalled"] === true,
   };
 }
@@ -69,24 +101,38 @@ export function normalizeMarketplaceCatalog(raw: unknown): MarketplaceEntry[] | 
   return entries;
 }
 
-/** The categories the catalog actually offers, alphabetically. */
-export function catalogCategories(entries: readonly MarketplaceEntry[]): string[] {
-  const seen = new Set<string>();
-  for (const entry of entries) {
-    if (entry.category) seen.add(entry.category);
-  }
-  return [...seen].sort((left, right) => left.localeCompare(right));
+/**
+ * Phase 293 (MCP-04, D-15/D-16) — the canonical categories the catalog
+ * actually offers, in canonical vocabulary order (`other` last). Never
+ * alphabetical: the section order follows `MCP_CATEGORY_IDS`.
+ */
+export function catalogCategories(entries: readonly MarketplaceEntry[]): McpCategoryId[] {
+  const present = new Set<McpCategoryId>();
+  for (const entry of entries) present.add(entry.categoryId);
+  return MCP_CATEGORY_IDS.filter((id) => present.has(id));
+}
+
+/**
+ * Phase 293 (D-16) — badge variant for an availability state. Reserved for
+ * non-available badges in the UI (`available` is the quiet default).
+ */
+export function availabilityVariant(
+  status: AvailabilityStatus,
+): "secondary" | "outline" | "destructive" {
+  if (status === "available") return "secondary";
+  if (status === "unavailable") return "destructive";
+  return "outline";
 }
 
 /** Search over the name and the description, case-insensitive. */
 export function filterCatalog(
   entries: readonly MarketplaceEntry[],
   query: string,
-  category: string | null,
+  category: McpCategoryId | null,
 ): MarketplaceEntry[] {
   const needle = query.trim().toLowerCase();
   return entries.filter((entry) => {
-    if (category !== null && entry.category !== category) return false;
+    if (category !== null && entry.categoryId !== category) return false;
     if (needle.length === 0) return true;
     return (
       entry.name.toLowerCase().includes(needle) ||

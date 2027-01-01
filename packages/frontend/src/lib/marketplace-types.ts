@@ -12,6 +12,11 @@
  * page must pass the active one and say so in the UI.
  */
 
+import type {
+  McpAvailabilityStatus,
+  McpCategoryId,
+} from "@simmetric-chat/shared/constants/mcpCategories";
+
 export const MARKETPLACE_TRANSPORTS = ["sse", "streamable-http"] as const;
 export type MarketplaceTransport = (typeof MARKETPLACE_TRANSPORTS)[number];
 
@@ -21,13 +26,19 @@ export type VerificationTier = (typeof VERIFICATION_TIERS)[number];
 const HEALTH_STATUSES = ["unknown", "healthy", "stale", "down"] as const;
 type HealthStatus = (typeof HEALTH_STATUSES)[number];
 
+/** Phase 293 (MCP-03/MCP-04, D-15/D-16): honest availability state of an entry. */
+export type AvailabilityStatus = McpAvailabilityStatus;
+
 export interface MarketplaceEntry {
   id: string;
   name: string;
   url: string;
   transportType: string;
   description: string | null;
-  category: string | null;
+  /** Canonical category id — never null; non-canonical/legacy raw values map to "other". */
+  categoryId: McpCategoryId;
+  /** Trimmed non-empty raw category value from the server, or null (never rewritten server-side). */
+  categoryRaw: string | null;
   version: string | null;
   author: string | null;
   authType: string;
@@ -38,6 +49,10 @@ export interface MarketplaceEntry {
   verificationTier: string;
   healthStatus: string;
   lastHealthError: string | null;
+  /** Honest availability state; an unreadable/unknown value fails closed to "unavailable". */
+  availabilityStatus: AvailabilityStatus;
+  /** Stored English explanation of a non-available state (data, not localized copy). */
+  availabilityNote: string | null;
   isInstalled: boolean;
 }
 

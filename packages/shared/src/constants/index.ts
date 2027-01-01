@@ -125,6 +125,16 @@ export type {
 export { WEB_SEARCH_ERROR_CODES } from "./webSearch";
 export type { WebSearchErrorCode } from "./webSearch";
 
+// Phase 293 (MCP-03/MCP-04, D-11/D-15) — canonical marketplace category
+// vocabulary and honest availability states shared by the seed and the UI.
+export {
+  MCP_CATEGORY_IDS,
+  MCP_AVAILABILITY_STATUSES,
+  isCanonicalMcpCategory,
+  normalizeMcpCategory,
+} from "./mcpCategories";
+export type { McpCategoryId, McpAvailabilityStatus } from "./mcpCategories";
+
 // DEFAULT_ORG_SLUG / ROLE_IN_ORG_VALUES are NOT re-exported here: knip
 // (quick-260921-o5z) proved neither has a consumer through this barrel —
 // the default-org slug contract is pinned by the M1 migration's SQL literal
