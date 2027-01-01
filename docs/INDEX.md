@@ -40,6 +40,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | [SCALING.md](SCALING.md) | Horizontal scaling: Redis layer, SSE fan-out, pg-boss, provider topologies, Milvus §8 |
 | [REPO_BOUNDARIES.md](REPO_BOUNDARIES.md) | The 4-repo boundary map (AGPL core vs private plugins) — CI-enforced |
 | [TYPESCRIPT7_SPIKE.md](TYPESCRIPT7_SPIKE.md) | TypeScript 7.1.2 compatibility spike: per-tool matrix, failing evidence and dated verdict |
+| [OLLAMA_INTEGRATION_TESTS.md](OLLAMA_INTEGRATION_TESTS.md) | Dated evaluation of Ollama's upstream integration tests vs the air-gap CI, with verdict and opt-in proposal |
 
 ---
 

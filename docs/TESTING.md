@@ -23,6 +23,7 @@ Simmetric Chat runs **six test tasks across seven packages**: **vitest 5** (`^5.
 The Jest configs (four project configs plus three integration configs) transform TypeScript with **`@swc/jest`**; no other transformer is declared in devDependencies. The frontend runs through Vite's own transform pipeline (`vitest.config.ts`), so it needs neither `@swc/jest` nor another TypeScript transformer. Both Rust crates (`wasm-core` and the desktop shell) use cargo's built-in test harness; neither has a Jest/vitest config.
 
 The dated TypeScript 7.1.2 compatibility spike and its verdict are recorded in [TYPESCRIPT7_SPIKE.md](TYPESCRIPT7_SPIKE.md).
+The dated evaluation of Ollama's upstream integration tests and its app-level opt-in proposal are recorded in [OLLAMA_INTEGRATION_TESTS.md](OLLAMA_INTEGRATION_TESTS.md).
 
 ### Package test runners
 
@@ -363,6 +364,7 @@ CI always runs `pnpm db:generate` before test steps because Jest module mappings
 ## See also
 
 - [WASM Pipeline](./WASM.md) — architecture of the Rust/WASM/native core and the parity contract
+- [Ollama integration tests](./OLLAMA_INTEGRATION_TESTS.md) — dated upstream evaluation, verdict and app-level opt-in proposal
 - [Desktop Application](./TAURI_DESKTOP.md) — the packaged desktop shell the Tauri smoke harness exercises
 - [Development Guide](./DEVELOPMENT.md)
 - [Configuration](./CONFIGURATION.md)
