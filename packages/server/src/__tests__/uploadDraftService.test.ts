@@ -37,6 +37,8 @@ jest.mock("../utils/prisma", () => ({
     // FT-1 + QT-4: the KB leg stamps the workspaceId into the ocrJob's result
     // JSON (the usage-ledger arm keys it) — the mock needs the method.
     ocrJob: { update: jest.fn(async () => ({})) },
+    // Audit fix: AIJ creation inherits the archive's organizationId.
+    archive: { findUnique: jest.fn(async () => ({ organizationId: "org-abc" })) },
   },
   withSoftDelete: (where: unknown) => where,
 }));

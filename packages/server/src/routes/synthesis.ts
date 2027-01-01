@@ -194,6 +194,8 @@ router.post(
           createdBy: req.userId!,
           previewJson: {},
           name: defaultWikiGraphRunName({ name: archive.name }, new Date()),
+          // Audit fix: explicit org stamp (mirrors the /trigger route above).
+          organizationId: req.organizationId!,
         },
       });
 

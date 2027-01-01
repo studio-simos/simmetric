@@ -17,6 +17,9 @@ jest.mock("../utils/prisma", () => ({
       updateMany: jest.fn(),
       count: jest.fn(),
     },
+    // Audit fix: createOcrJob inherits the archive's organizationId — the
+    // lookup must be mocked (default: a non-default org to prove stamping).
+    archive: { findUnique: jest.fn().mockResolvedValue({ organizationId: "org-arc" }) },
   },
 }));
 
@@ -89,6 +92,8 @@ describe("ocrJobService", () => {
         expect.objectContaining({
           data: expect.objectContaining({
             archiveId,
+            // Audit fix: org stamped from the parent archive (not DEFAULT_ORG_ID).
+            organizationId: "org-arc",
             type: "OCR",
             status: "PENDING",
             createdBy: userId,

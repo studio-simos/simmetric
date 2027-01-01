@@ -26,6 +26,7 @@ import { forwardToCollector } from "../routes/documents";
 import { dispatchUploadToArchive } from "./archiveImportService";
 import { attachHoldToDocument, type QuotaHoldAttach } from "./costQuotaService";
 import { createOcrJob, cancelOcrJob } from "./ocrJobService";
+import { resolveArchiveOrganizationId } from "./archiveOrg";
 import { getSetting } from "./systemConfigService";
 import { attributionHorizonExpiry } from "./quotaService"; // storage gap-close (2026-10-06): durable attribution horizon
 import { getStorageProvider } from "./storageProvider";
@@ -368,6 +369,9 @@ export async function dispatchKbLeg(draft: UploadDraft, archiveId: string): Prom
   const aij = await prisma.archiveImportJob.create({
     data: {
       archiveId,
+      // Audit fix: inherit the archive's org explicitly (the column defaults
+      // to DEFAULT_ORG_ID, which hid the row from its own tenant).
+      organizationId: await resolveArchiveOrganizationId(archiveId),
       documentId: null,
       status: "PROCESSING",
       sourceFileName: draft.originalName,
@@ -543,6 +547,8 @@ export async function dispatchKbLegUrl(
   const aij = await prisma.archiveImportJob.create({
     data: {
       archiveId,
+      // Audit fix: inherit the archive's org explicitly.
+      organizationId: await resolveArchiveOrganizationId(archiveId),
       documentId: null,
       status: "PROCESSING",
       sourceFileName: draft.originalName,

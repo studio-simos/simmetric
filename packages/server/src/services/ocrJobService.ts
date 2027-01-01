@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { logEvent } from "./eventLogService";
+import { resolveArchiveOrganizationId } from "./archiveOrg";
 // quick 20261006-ingest-hold-channels (QT-2): the OCR ingest wall — the vision
 // pipeline consumes PAID tokens per page; the reserve/settle ride the user's
 // hold-and-settle budget (estimate-grade metering).
@@ -124,6 +125,9 @@ export async function createOcrJob(
   // refactor. The `result` sub-field is JSON, narrowed via InputJsonValue.
   const data: Prisma.OcrJobUncheckedCreateInput = {
     archiveId,
+    // Audit fix: inherit the archive's org explicitly — the column defaults
+    // to DEFAULT_ORG_ID, which hid the row from its own tenant.
+    organizationId: await resolveArchiveOrganizationId(archiveId),
     type,
     status: "PENDING",
     createdBy: userId,

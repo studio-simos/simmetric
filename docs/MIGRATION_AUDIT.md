@@ -1,6 +1,6 @@
 ## Migration Audit Report
 
-**Total:** 74 migrations · **Additive:** 74 · **Destructive:** 0
+**Total:** 75 migrations · **Additive:** 75 · **Destructive:** 0
 
 | Migration | Date | Type | Operations |
 |-----------|------|------|------------|
@@ -78,3 +78,4 @@
 | 20261228120000_ldap_group_sync | 2026-12-28 | additive | none |
 | 20261231120000_mcp_connection_last_error | 2026-12-31 | additive | none |
 | 20270101120000_mcp_oauth_client_secret_and_catalog_availability | 2027-01-01 | additive | none |
+| 20270101150000_archive_child_org_backfill | 2027-01-01 | additive | none |
