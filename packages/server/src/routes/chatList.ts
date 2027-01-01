@@ -237,8 +237,8 @@ router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Res
       // by passing its id. Applies to both legacy and envelope modes.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursor-mode AND-composition over the typed base where
       where: cursorWhere
-        ? ({ chatId, chat: { workspaceId, deletedAt: null }, AND: [cursorWhere] } as any)
-        : { chatId, chat: { workspaceId, deletedAt: null } },
+        ? ({ chatId, chat: { workspaceId, deletedAt: null }, deletedAt: null, AND: [cursorWhere] } as any)
+        : { chatId, chat: { workspaceId, deletedAt: null }, deletedAt: null },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }] as const,
       take: envelopeMode ? limit + 1 : CHAT_MESSAGES_MAX,
     });

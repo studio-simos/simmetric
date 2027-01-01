@@ -773,6 +773,8 @@ describe("unbounded-query safety caps (no pagination)", () => {
     expect(arg.where).toEqual({
       chatId: "chat-1",
       chat: { workspaceId: WS_ID, deletedAt: null },
+      // Retention-reaped (soft-deleted) rows must stay out of the listing.
+      deletedAt: null,
     });
     expect(arg.take).toBe(5000);
     expect(arg.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
@@ -812,6 +814,8 @@ describe("GET /messages — opt-in cursor pagination (envelope mode)", () => {
     expect(arg.where).toEqual({
       chatId: "chat-1",
       chat: { workspaceId: WS_ID, deletedAt: null },
+      // Retention-reaped (soft-deleted) rows must stay out of the listing.
+      deletedAt: null,
     });
     expect(arg.take).toBe(4);
     expect(arg.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);

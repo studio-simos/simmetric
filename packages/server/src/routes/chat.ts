@@ -697,7 +697,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // dropped the recent ones. Read the latest window, then restore order.
     const messages = (
       await prisma.chatMessage.findMany({
-        where: { chatId: chat.id },
+        // Retention-reaped rows (soft-deleted by the reaper) must neither be
+        // shown nor sent to the provider as conversation context.
+        where: { chatId: chat.id, deletedAt: null },
         orderBy: { createdAt: "desc" } as const,
         take: 20,
       })
@@ -1551,7 +1553,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // dropped the recent ones. Read the latest window, then restore order.
     const messages = (
       await prisma.chatMessage.findMany({
-        where: { chatId: chat.id },
+        // Retention-reaped rows (soft-deleted by the reaper) must neither be
+        // shown nor sent to the provider as conversation context.
+        where: { chatId: chat.id, deletedAt: null },
         orderBy: { createdAt: "desc" } as const,
         take: 20,
       })

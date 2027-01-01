@@ -81,7 +81,10 @@ export async function exportWorkspaceChats(
     messages: chat.messages.map((m) => {
       // CSW-04: parseMetadata returns {} on null/undefined/malformed JSON —
       // the `if (m.metadata)` guard and inline try/catch are no longer needed.
-      const model = (parseMetadata(m.metadata).model as string | null | undefined) ?? null;
+      // Assistant rows persist `modelUsed` (chat.ts); older rows / imported
+      // chats carry `model` — read both so exports keep model attribution.
+      const meta = parseMetadata(m.metadata);
+      const model = ((meta.modelUsed ?? meta.model) as string | null | undefined) ?? null;
       return {
         role: m.role as "user" | "assistant" | "system",
         content: m.content,
@@ -148,7 +151,10 @@ export async function exportSingleChat(
     // CSW-04: parseMetadata returns {} on null/undefined/malformed JSON,
     // so the `if (m.metadata)` guard and the inline try/catch are no
     // longer needed — `model` resolves to `undefined ?? null` => null.
-    const model = (parseMetadata(m.metadata).model as string | null | undefined) ?? null;
+    // Assistant rows persist `modelUsed` (chat.ts); older rows / imported
+    // chats carry `model` — read both so exports keep model attribution.
+    const meta = parseMetadata(m.metadata);
+    const model = ((meta.modelUsed ?? meta.model) as string | null | undefined) ?? null;
     return {
       role: m.role as "user" | "assistant" | "system",
       content: m.content,
