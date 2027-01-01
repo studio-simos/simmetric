@@ -358,14 +358,20 @@ describe("revokeAndWipeCredentials (Phase 197 D-08)", () => {
       blob: { accessToken: "zoom-at-token", scope: "s", obtainedAt: new Date().toISOString() },
     });
 
-    await revokeAndWipeCredentials({
+    // The real callers pass full Prisma rows, so the row may carry the Phase
+    // 293 client-credential columns structurally even though the helper never
+    // reads them (IN-01). A variable keeps that row-shape coverage without
+    // re-adding dead fields to McpConnectionForRevokeWipe.
+    const row = {
       id: CONN_ID,
       authType: "oauth",
       oauthProvider: "zoom",
       credentialsEncrypted: "iv:tag:ct",
       oauthClientId: "row-client-id",
       oauthClientSecretEncrypted: "row-secret-blob",
-    });
+    };
+
+    await revokeAndWipeCredentials(row);
 
     expect(resolveProvider).toHaveBeenCalledWith("zoom");
     expect(revokeProviderToken).toHaveBeenCalledWith(zoomDef, "zoom-at-token");
@@ -380,16 +386,17 @@ describe("revokeAndWipeCredentials (Phase 197 D-08)", () => {
   it("row with per-connection fields still fail-opens on decrypt failure (never blocks wipe)", async () => {
     (decryptTokenBlob as jest.Mock).mockReturnValue({ ok: false, errorDescription: "undecryptable" });
 
-    await expect(
-      revokeAndWipeCredentials({
-        id: CONN_ID,
-        authType: "oauth",
-        oauthProvider: "google",
-        credentialsEncrypted: "iv:tag:ct",
-        oauthClientId: "row-client-id",
-        oauthClientSecretEncrypted: "row-secret-blob",
-      }),
-    ).resolves.toBeUndefined();
+    // Extra structural columns ride along from the full Prisma row (IN-01).
+    const row = {
+      id: CONN_ID,
+      authType: "oauth",
+      oauthProvider: "google",
+      credentialsEncrypted: "iv:tag:ct",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: "row-secret-blob",
+    };
+
+    await expect(revokeAndWipeCredentials(row)).resolves.toBeUndefined();
 
     expect(revokeProviderToken).not.toHaveBeenCalled();
   });
