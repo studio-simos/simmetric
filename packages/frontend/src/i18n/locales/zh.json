@@ -2108,7 +2108,6 @@
   "settings.mcp.oauth.provider.zoom": "Zoom",
   "settings.mcp.oauth.provider.higgsfield": "Higgsfield",
   "settings.mcp.oauth.provider.lovable": "Lovable",
-  "settings.mcp.oauth.provider.trip_com": "Trip.com",
   "settings.mcp.oauth.scopes": "已授予的范围",
   "settings.mcp.oauth.noScopes": "未授予任何范围",
   "settings.mcp.oauth.stalePendingHint": "此授权已等待超过 10 分钟。请重试或撤销。",

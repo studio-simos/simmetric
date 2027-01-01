@@ -2136,7 +2136,6 @@
   "settings.mcp.oauth.provider.zoom": "Zoom",
   "settings.mcp.oauth.provider.higgsfield": "Higgsfield",
   "settings.mcp.oauth.provider.lovable": "Lovable",
-  "settings.mcp.oauth.provider.trip_com": "Trip.com",
   "settings.mcp.oauth.scopes": "Permisos concedidos",
   "settings.mcp.oauth.noScopes": "Ningún permiso concedido",
   "settings.mcp.oauth.stalePendingHint": "Esta autorización lleva más de 10 minutos pendiente. Reinténtala o revócala.",

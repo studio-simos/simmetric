@@ -2136,7 +2136,6 @@
   "settings.mcp.oauth.provider.zoom": "Zoom",
   "settings.mcp.oauth.provider.higgsfield": "Higgsfield",
   "settings.mcp.oauth.provider.lovable": "Lovable",
-  "settings.mcp.oauth.provider.trip_com": "Trip.com",
   "settings.mcp.oauth.scopes": "Portées accordées",
   "settings.mcp.oauth.noScopes": "Aucune portée accordée",
   "settings.mcp.oauth.stalePendingHint": "Cette autorisation est en attente depuis plus de 10 minutes. Réessayez ou révoquez-la.",

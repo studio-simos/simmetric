@@ -2108,7 +2108,6 @@
   "settings.mcp.oauth.provider.zoom": "Zoom",
   "settings.mcp.oauth.provider.higgsfield": "Higgsfield",
   "settings.mcp.oauth.provider.lovable": "Lovable",
-  "settings.mcp.oauth.provider.trip_com": "Trip.com",
   "settings.mcp.oauth.scopes": "Erteilte Berechtigungen",
   "settings.mcp.oauth.noScopes": "Keine Berechtigungen erteilt",
   "settings.mcp.oauth.stalePendingHint": "Diese Autorisierung ist seit mehr als 10 Minuten ausstehend. Erneut versuchen oder widerrufen.",
