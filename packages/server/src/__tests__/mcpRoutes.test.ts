@@ -232,6 +232,20 @@ describe("GET /api/mcp-connections", () => {
 
     expect(res.status).toBe(401);
   });
+
+  it("scopes the list query to the caller org even for admins (tenant bypass guard)", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(app)
+      .get("/api/mcp-connections")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(prisma.mCPConnection.findMany).toHaveBeenCalledWith({
+      where: { organizationId: "org-default" },
+      orderBy: { createdAt: "desc" },
+    });
+  });
 });
 
 // ─── GET /api/mcp-connections/statuses ────────────────────────────────
@@ -239,6 +253,20 @@ describe("GET /api/mcp-connections", () => {
 describe("GET /api/mcp-connections/statuses", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it("scopes the statuses query to the caller org even for admins (tenant bypass guard)", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(prisma.mCPConnection.findMany).toHaveBeenCalledWith({
+      where: { organizationId: "org-default" },
+      orderBy: { createdAt: "desc" },
+    });
   });
 
   it("returns 200 with enriched status list", async () => {

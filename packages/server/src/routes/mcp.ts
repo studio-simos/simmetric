@@ -203,9 +203,13 @@ function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unk
 }
 
 // Route 1: GET / — List all MCP connections
-router.get("/", async (_req: Request, res: Response) => {
+router.get("/", async (req: Request, res: Response) => {
   try {
+    // Explicit org filter: the admin bypass on tenant scoping skips the
+    // extension's org AND-merge, so without it an org admin would list every
+    // organization's connections.
     const connections = await prisma.mCPConnection.findMany({
+      where: { organizationId: req.organizationId! },
       orderBy: { createdAt: "desc" } as const,
     });
     res.json(connections.map(c => sanitizeMcpConnection(c)));
@@ -247,9 +251,11 @@ router.get("/oauth/providers", requirePermission("mcp:oauth:manage"), async (_re
 });
 
 // Route 2: GET /statuses — Live connection status (MUST be before /:connectionId)
-router.get("/statuses", async (_req: Request, res: Response) => {
+router.get("/statuses", async (req: Request, res: Response) => {
   try {
+    // Explicit org filter — same admin-bypass rationale as GET /.
     const connections = await prisma.mCPConnection.findMany({
+      where: { organizationId: req.organizationId! },
       orderBy: { createdAt: "desc" } as const,
     });
     const runtimeStatuses = getConnectionStatuses();

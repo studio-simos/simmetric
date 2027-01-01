@@ -1192,7 +1192,12 @@ describe("GET /:entryId isInstalled (quick 261117-s7p)", () => {
       .set(nonAdminAuth());
 
     expect(prisma.mCPConnection.findFirst).toHaveBeenCalledWith({
-      where: { catalogEntryId: mockCatalogEntry.id, workspaceId: WORKSPACE_ID, source: "marketplace" },
+      where: {
+        catalogEntryId: mockCatalogEntry.id,
+        workspaceId: WORKSPACE_ID,
+        source: "marketplace",
+        organizationId: "org-default",
+      },
       select: { id: true },
     });
   });
@@ -1825,5 +1830,65 @@ describe("Phase 293 — GET list/detail carry availability fields without secret
     expect(res.body.availabilityNote).toBe("Partner access required.");
     expect("oauthClientSecretEncrypted" in res.body).toBe(false);
     expect("credentialsEncrypted" in res.body).toBe(false);
+  });
+});
+
+// ====================================================================
+// Admin tenant-bypass guards — MCP marketplace carries the caller org
+// ====================================================================
+
+describe("MCP marketplace — explicit org scoping (admin tenant-bypass guard)", () => {
+  const ENTRY_ID = "550e8400-e29b-41d4-a716-446655440001";
+  const WS = "550e8400-e29b-41d4-a716-446655440003";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("install duplicate lookup is scoped to the caller org", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue(mockCatalogEntry);
+    (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .post(`/api/mcp-marketplace/${ENTRY_ID}/install`)
+      .set(adminAuth())
+      .send({ workspaceId: WS });
+
+    expect(res.status).toBe(201);
+    expect(prisma.mCPConnection.findFirst).toHaveBeenCalledWith({
+      where: { catalogEntryId: ENTRY_ID, workspaceId: WS, source: "marketplace", organizationId: "org-default" },
+    });
+  });
+
+  it("uninstall lookup is scoped to the caller org (cross-org connection → 404, no delete)", async () => {
+    // A real DB returns null when the org filter excludes the row.
+    (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await request(app)
+      .post(`/api/mcp-marketplace/${ENTRY_ID}/uninstall`)
+      .set(adminAuth())
+      .send({ workspaceId: WS });
+
+    expect(res.status).toBe(404);
+    expect(prisma.mCPConnection.findFirst).toHaveBeenCalledWith({
+      where: { catalogEntryId: ENTRY_ID, workspaceId: WS, source: "marketplace", organizationId: "org-default" },
+    });
+    expect(prisma.mCPConnection.delete).not.toHaveBeenCalled();
+  });
+
+  it("catalog list installed-state lookup is scoped to the caller org", async () => {
+    (prisma.mcpCatalogEntry.findMany as jest.Mock).mockResolvedValue([mockCatalogEntry]);
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(app)
+      .get(`/api/mcp-marketplace?workspaceId=${WS}`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(prisma.mCPConnection.findMany).toHaveBeenCalledWith({
+      where: { workspaceId: WS, source: "marketplace", organizationId: "org-default" },
+      select: { catalogEntryId: true },
+    });
   });
 });

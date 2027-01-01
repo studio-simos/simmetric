@@ -136,7 +136,8 @@ router.get("/", authMiddleware, tenantContextMiddleware, async (req: Request, re
 
     if (workspaceId) {
       const connections = await prisma.mCPConnection.findMany({
-        where: { workspaceId, source: "marketplace" },
+        // Explicit org filter: the admin bypass skips the tenant extension.
+        where: { workspaceId, source: "marketplace", organizationId: req.organizationId! },
         select: { catalogEntryId: true },
       });
       installedSet = new Set(
@@ -202,7 +203,7 @@ router.get("/:entryId", authMiddleware, tenantContextMiddleware, async (req: Req
       // sharing this catalogEntryId must not make the catalog offer Uninstall,
       // which would 404 on the uninstall route.
       const connection = await prisma.mCPConnection.findFirst({
-        where: { catalogEntryId: entryId, workspaceId, source: "marketplace" },
+        where: { catalogEntryId: entryId, workspaceId, source: "marketplace", organizationId: req.organizationId! },
         select: { id: true },
       });
       isInstalled = connection !== null;
@@ -368,7 +369,7 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
     // eligibility predicate. Without this, a manual MCPConnection sharing a
     // catalogEntryId would 409 on install but 404 on uninstall.
     const existing = await prisma.mCPConnection.findFirst({
-      where: { catalogEntryId: entryId, workspaceId, source: "marketplace" },
+      where: { catalogEntryId: entryId, workspaceId, source: "marketplace", organizationId: req.organizationId! },
     });
     if (existing) {
       res.status(409).json({
@@ -546,7 +547,7 @@ router.post("/:entryId/uninstall", async (req: Request, res: Response) => {
 
     // 3. Find MCPConnection by catalogEntryId + workspaceId (only marketplace-installed)
     const connection = await prisma.mCPConnection.findFirst({
-      where: { catalogEntryId: entryId, workspaceId, source: "marketplace" },
+      where: { catalogEntryId: entryId, workspaceId, source: "marketplace", organizationId: req.organizationId! },
     });
     if (!connection) {
       res.status(404).json({

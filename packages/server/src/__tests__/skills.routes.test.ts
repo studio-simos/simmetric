@@ -510,6 +510,7 @@ describe("PUT/DELETE /api/skills/:id — lifecycle gates", () => {
       where: {
         id: CUSTOM_ROW_ID,
         deletedAt: null,
+        organizationId: "org-default",
         OR: [{ userId: skillUser.id }, { userId: null, workspaceId: null }],
       },
     });
@@ -542,14 +543,16 @@ describe("PUT/DELETE /api/skills/:id — lifecycle gates", () => {
     expect(hiddenRes.status).toBe(404);
   });
 
-  it("WR-01: admins read any org row directly (no visibility OR-arm)", async () => {
+  it("WR-01: admins read any row of their org directly (no visibility OR-arm, org filter still applied)", async () => {
     (prisma.agentSkill.findFirst as jest.Mock).mockResolvedValue(
       makeCustomRow({ createdBy: "someone-else", userId: "someone-else" }),
     );
     const res = await request(app).get(`/api/skills/${CUSTOM_ROW_ID}`).set(adminAuth());
     expect(res.status).toBe(200);
+    // The admin bypass skips the tenant extension, so the route carries the
+    // caller org explicitly — a cross-org row matches nothing (404).
     expect(prisma.agentSkill.findFirst).toHaveBeenCalledWith({
-      where: { id: CUSTOM_ROW_ID, deletedAt: null },
+      where: { id: CUSTOM_ROW_ID, deletedAt: null, organizationId: "org-default" },
     });
   });
 
@@ -565,6 +568,7 @@ describe("PUT/DELETE /api/skills/:id — lifecycle gates", () => {
       where: {
         id: OTHER_USER_CUSTOM_ID,
         deletedAt: null,
+        organizationId: "org-default",
         OR: [{ userId: skillUser.id }, { userId: null, workspaceId: null }],
       },
     });
@@ -602,15 +606,16 @@ describe("GET /api/skills — list visibility (D-20 + SKIL-03 accessible arm)", 
       where: {
         deletedAt: null,
         type: "custom",
+        organizationId: "org-default",
         OR: [{ userId: skillUser.id }, { userId: null, workspaceId: null }],
       },
     });
   });
 
-  it("admin visibility filter carries no user OR-arm, type custom ONLY (CR-01)", async () => {
+  it("admin visibility filter carries no user OR-arm, type custom ONLY, scoped to the caller org (CR-01 + bypass guard)", async () => {
     await request(app).get("/api/skills").set(adminAuth());
     expect(prisma.agentSkill.findMany).toHaveBeenCalledWith({
-      where: { deletedAt: null, type: "custom" },
+      where: { deletedAt: null, type: "custom", organizationId: "org-default" },
     });
   });
 
@@ -866,5 +871,88 @@ describe("GET /api/agent/skills — byte-identical read-only surface (Pitfall 2)
     // the count) is the invariant here — the count matrix lives in the
     // workspace suites that share the real registry.
     expect(Array.isArray(res.body)).toBe(true);
+  });
+});
+// ─── Admin tenant-bypass guards (MCP/skills bypass audit) ────────────────
+
+describe("admin tenant-bypass guards — skills CRUD carries the caller org explicitly", () => {
+  it("PUT by admin looks the row up inside the caller org (cross-org rows fail closed)", async () => {
+    (prisma.agentSkill.findFirst as jest.Mock).mockResolvedValue(
+      makeCustomRow({ createdBy: "someone-else", userId: "someone-else" }),
+    );
+    const res = await request(app)
+      .put(`/api/skills/${CUSTOM_ROW_ID}`)
+      .set(adminAuth())
+      .send({ description: "admin patch" });
+    expect(res.status).toBe(200);
+    expect(prisma.agentSkill.findFirst).toHaveBeenCalledWith({
+      where: { id: CUSTOM_ROW_ID, deletedAt: null, organizationId: "org-default" },
+    });
+  });
+
+  it("DELETE by admin looks the row up inside the caller org (cross-org rows fail closed)", async () => {
+    (prisma.agentSkill.findFirst as jest.Mock).mockResolvedValue(
+      makeCustomRow({ createdBy: "someone-else", userId: "someone-else" }),
+    );
+    const res = await request(app)
+      .delete(`/api/skills/${CUSTOM_ROW_ID}`)
+      .set(adminAuth());
+    expect(res.status).toBe(200);
+    expect(prisma.agentSkill.findFirst).toHaveBeenCalledWith({
+      where: { id: CUSTOM_ROW_ID, deletedAt: null, organizationId: "org-default" },
+    });
+  });
+
+  it("admin workspace-scoped create validates the workspace belongs to the caller org", async () => {
+    const res = await request(app)
+      .post("/api/skills")
+      .set(adminAuth())
+      .send({
+        slug: "wsskill",
+        name: "WS Skill",
+        description: "desc",
+        skillMode: "prompt",
+        config: { template: "Say {{input}}", injectAs: "user" },
+        inputSchema: { properties: { input: { type: "string" } } },
+        scope: "workspace",
+        workspaceId: WS_ID,
+      });
+    expect(res.status).toBe(201);
+    expect(prisma.workspace.findFirst).toHaveBeenCalledWith({
+      where: { id: WS_ID, organizationId: "org-default", deletedAt: null },
+      select: { id: true },
+    });
+  });
+
+  it("admin workspace-scoped create into a workspace outside the caller org → 404", async () => {
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const res = await request(app)
+      .post("/api/skills")
+      .set(adminAuth())
+      .send({
+        slug: "wsskill",
+        name: "WS Skill",
+        description: "desc",
+        skillMode: "prompt",
+        config: { template: "Say {{input}}", injectAs: "user" },
+        inputSchema: { properties: { input: { type: "string" } } },
+        scope: "workspace",
+        workspaceId: OTHER_WS_ID,
+      });
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Workspace not found");
+    expect(prisma.agentSkill.create).not.toHaveBeenCalled();
+  });
+
+  it("admin PUT moving a skill to a workspace outside the caller org → 404", async () => {
+    (prisma.agentSkill.findFirst as jest.Mock).mockResolvedValue(makeCustomRow());
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const res = await request(app)
+      .put(`/api/skills/${CUSTOM_ROW_ID}`)
+      .set(adminAuth())
+      .send({ scope: "workspace", workspaceId: OTHER_WS_ID });
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Workspace not found");
+    expect(prisma.agentSkill.update).not.toHaveBeenCalled();
   });
 });
