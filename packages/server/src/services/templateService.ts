@@ -173,7 +173,14 @@ export async function resolveSkills(
  * reads all .json files from the templates directory on startup.
  */
 export function saveTemplateToFile(config: TemplateConfig): void {
-  const filePath = path.join(TEMPLATES_DIR, `${config.slug}.json`);
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/i.test(config.slug)) {
+    throw new Error("Invalid template slug");
+  }
+  const templatesRoot = path.resolve(TEMPLATES_DIR);
+  const filePath = path.resolve(templatesRoot, `${config.slug}.json`);
+  if (!filePath.startsWith(templatesRoot + path.sep)) {
+    throw new Error("Template path escapes the templates directory");
+  }
   fs.writeFileSync(filePath, JSON.stringify(config, null, 2) + "\n", "utf-8");
   logger.info(`[templates] Saved template file: ${filePath}`);
 }

@@ -92,6 +92,7 @@ function toRowJson(row: {
   id: string;
   slug: string;
   name: string;
+  displayName?: string | null;
   description: string;
   skillMode: string;
   isEnabled: boolean;
@@ -124,7 +125,10 @@ function toRowJson(row: {
   return {
     id: row.id,
     slug: row.slug,
-    name: row.name,
+    // Wire `name` is the user-visible label (displayName): custom rows store
+    // the internal registry name `custom_<slug>` in `name`, so returning it
+    // showed custom_<slug> in the list and edit form.
+    name: row.displayName || row.name,
     description: row.description,
     skillMode: row.skillMode,
     scope: row.workspaceId !== null ? ("workspace" as const) : row.userId !== null ? ("personal" as const) : ("global" as const),
@@ -438,7 +442,7 @@ skillsCrudRouter.put("/:id", requirePermission("skill:write"), async (req: Reque
     }
 
     const data: Record<string, unknown> = {};
-    if (name !== undefined) data.name = `custom_${row.slug}`;
+    if (name !== undefined) data.displayName = name;
     if (description !== undefined) data.description = description;
     if (config !== undefined) data.config = JSON.stringify(config);
     if (inputSchema !== undefined) data.inputSchema = JSON.stringify(inputSchema);
