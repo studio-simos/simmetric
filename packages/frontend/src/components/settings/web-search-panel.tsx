@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -69,24 +69,32 @@ export function WebSearchPanel() {
   const [problem, setProblem] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testOutcome, setTestOutcome] = useState<WebSearchTestOutcome | null>(null);
+  // Generation of the in-flight test request: any draft change or successful
+  // save invalidates it so a stale response cannot repopulate the outcome.
+  const testRequestId = useRef(0);
+  const clearTestOutcome = () => {
+    testRequestId.current += 1;
+    setTestOutcome(null);
+    setTesting(false);
+  };
 
   const provider =
     draft?.provider ?? (resolved.kind === "known" ? resolved.provider : resolved.value);
   const url = draft?.url ?? storedUrl;
   const setProvider = (next: string) => {
+    clearTestOutcome();
     setDraft({ provider: next, url });
-    setTestOutcome(null);
   };
   const setUrl = (next: string) => {
+    clearTestOutcome();
     setDraft({ provider, url: next });
-    setTestOutcome(null);
   };
 
   // The preset writes the draft only (D-10): the operator still confirms with Save.
   const applyPreset = () => {
+    clearTestOutcome();
     setDraft({ provider: "searxng", url: INTERNAL_SEARXNG_BASE_URL });
     setProblem(null);
-    setTestOutcome(null);
   };
 
   const showInternalTemplate =
@@ -172,7 +180,7 @@ export function WebSearchPanel() {
         return;
       }
       // Back to following the server: the next read is the truth again.
-      setTestOutcome(null);
+      clearTestOutcome();
       setDraft(null);
       toast.success(t("settings.webSearch.saved"));
     } catch {
@@ -181,6 +189,7 @@ export function WebSearchPanel() {
   };
 
   const runTest = async () => {
+    const requestId = ++testRequestId.current;
     setTestOutcome(null);
     setTesting(true);
     const startedAt = Date.now();
@@ -189,6 +198,8 @@ export function WebSearchPanel() {
         "/system/settings/web-search-test",
         url.trim() === "" ? {} : { url: url.trim() },
       );
+      // Ignore a response invalidated by a draft change / successful save.
+      if (requestId !== testRequestId.current) return;
       const result = normalizeWebSearchTestResult(raw);
       const ms = Math.max(0, Date.now() - startedAt);
       setTestOutcome(
@@ -197,6 +208,7 @@ export function WebSearchPanel() {
           : { kind: "result", result, ms },
       );
     } catch (error) {
+      if (requestId !== testRequestId.current) return;
       setTestOutcome({
         kind: "failure",
         key:
@@ -205,7 +217,9 @@ export function WebSearchPanel() {
             : "settings.webSearch.testFailed",
       });
     } finally {
-      setTesting(false);
+      if (requestId === testRequestId.current) {
+        setTesting(false);
+      }
     }
   };
 

@@ -625,4 +625,25 @@ describe("WebSearchPanel", () => {
     await screen.findByText(copyPattern("settings.webSearch.testOk", { status: "200" }));
     expect(screen.getByRole("button", { name: "Test ricerca web" })).toBeEnabled();
   });
+
+  it("cambiare l'URL mentre il test è in corso non mostra l'esito del vecchio indirizzo", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubFetch({ testGate: gate });
+    renderPanel();
+
+    const url = await screen.findByLabelText("Indirizzo SearXNG");
+    fireEvent.click(screen.getByRole("button", { name: "Test ricerca web" }));
+    await screen.findByRole("button", { name: "Verifica in corso…" });
+
+    fireEvent.change(url, { target: { value: "http://searx:8888" } });
+    release();
+    // Let the resolved stale request run through its promise chain.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("button", { name: "Test ricerca web" })).toBeEnabled();
+  });
 });
