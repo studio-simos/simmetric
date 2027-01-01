@@ -324,7 +324,7 @@ Attribution:
 shared/server/frontend/collector **Postgres-free unit suites** with
 `NETWORK_EGRESS_BLOCKED=1` (lines 824-842), plus the named image egress proof
 (lines 843-855). [TESTING.md](TESTING.md) describes the same job in its CI
-section (`docs/TESTING.md:334`).
+section (`docs/TESTING.md:339`).
 
 Two facts bound what the air-gap job can prove:
 
@@ -364,7 +364,7 @@ boundary offline.
 ### Existing opt-in integration suites
 
 Two server integration suites already contact a real Ollama daemon, and both
-self-skip when the explicit gate is unset (CI never sets it; `docs/TESTING.md:332`
+self-skip when the explicit gate is unset (CI never sets it; `docs/TESTING.md:337`
 calls them "the 2 external-LLM-gated suites"):
 
 1. `packages/server/src/__tests__/nativeToolsIntegration.integration.test.ts`:
