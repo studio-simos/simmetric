@@ -152,6 +152,11 @@ export async function submitLead(
     name,
     transcript,
     sessionId,
+    // The shared widgetLeadSubmitSchema requires the literal true on BOTH
+    // hops: the widget route already validated the visitor's consent
+    // (ChatPanel sends privacyConsented: true), so the server-side forward
+    // must carry it too — without it every lead 400s.
+    privacyConsented: true,
   }, {
     headers: {
       "X-Api-Key": env.WIDGET_API_KEY,

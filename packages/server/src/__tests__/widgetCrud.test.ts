@@ -572,6 +572,11 @@ describe("Widget CRUD API", () => {
       // Route-level widget_enabled gate (Community freeze) — flip ON.
       (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+      // Workspace whitelist validation: both ids must exist in the widget's org.
+      (prisma.workspace.findMany as jest.Mock).mockResolvedValue([
+        { id: "workspace-001" },
+        { id: "workspace-002" },
+      ]);
       (prisma.widgetWorkspace.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
       (prisma.widgetWorkspace.createMany as jest.Mock).mockResolvedValue({ count: 2 });
       // $transaction receives an array of Prisma operations; just resolve it
