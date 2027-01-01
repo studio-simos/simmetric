@@ -24,13 +24,19 @@ import {
 // routes/chat.ts:120). These mocks mirror the real inbound request — no
 // `x-api-key` — so the assertions exercise the production keying path, not a
 // synthetic header that never occurs in production.
-const chatReq = (originalUrl: string, opts: { headers?: Record<string, string>; ip?: string } = {}) =>
+const chatReq = (
+  originalUrl: string,
+  opts: { headers?: Record<string, string>; ip?: string; socketRemoteAddress?: string } = {},
+) =>
   ({
     originalUrl,
     headers: opts.headers ?? {},
     // Default to a concrete IP only when the caller omits the key entirely;
     // an explicit `ip: undefined` must propagate (exercises the "unknown" fallback).
     ip: Object.prototype.hasOwnProperty.call(opts, "ip") ? opts.ip : "1.2.3.4",
+    // Audit fix: CF-Connecting-IP is only trusted from a private/loopback
+    // reverse-proxy peer (the production proxy hop).
+    socket: { remoteAddress: opts.socketRemoteAddress ?? "10.0.3.2" },
   }) as any;
 
 describe("Widget Rate Limiters", () => {
@@ -186,5 +192,17 @@ describe("leadKeyGenerator (20261014-ipfix)", () => {
 
   it("falls back to req.ip when Cloudflare is not in the chain", () => {
     expect(leadKeyGenerator(chatReq("/api/lead", { ip: "10.0.3.2" }))).toBe("10.0.3.2");
+  });
+
+  it("audit fix: ignores CF-Connecting-IP from a public socket peer (no spoofing)", () => {
+    expect(
+      leadKeyGenerator(
+        chatReq("/api/lead", {
+          ip: "198.51.100.9",
+          headers: { "cf-connecting-ip": "203.0.113.5" },
+          socketRemoteAddress: "198.51.100.9",
+        }),
+      ),
+    ).toBe("198.51.100.9");
   });
 });

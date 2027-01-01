@@ -46,6 +46,11 @@ export async function getWidgetConfig(
     const { data } = await axios.get(`${env.SERVER_URL}/api/internal/widget/${widgetId}/config`, {
       headers: {
         "X-Api-Key": env.WIDGET_API_KEY,
+        // Audit fix: every upstream widget call identifies the widget so the
+        // server's global apiRateLimiter skips it (the widget service's own
+        // per-widget limiters are authoritative) instead of piling every
+        // widget onto one bucket keyed by the service's IP.
+        "X-Widget-Id": widgetId,
         ...originHeaders(visitorOrigin),
       },
     });
@@ -82,6 +87,7 @@ export async function createSession(
     }, {
       headers: {
         "X-Api-Key": env.WIDGET_API_KEY,
+        "X-Widget-Id": widgetId,
         ...originHeaders(visitorOrigin),
       },
     });
@@ -127,6 +133,7 @@ export async function searchWidgetWorkspaces(
   }, {
     headers: {
       "X-Api-Key": env.WIDGET_API_KEY,
+      "X-Widget-Id": widgetId,
       ...originHeaders(visitorOrigin),
     },
     timeout: 30000,
@@ -144,6 +151,7 @@ export async function submitLead(
   transcript: Array<{ role: string; content: string; timestamp?: string }>,
   sessionId: string | null,
   visitorOrigin: string | null,
+  visitorIp?: string,
 ): Promise<{ id: string; email: string; createdAt: string }> {
   const env = getEnv();
   const { data } = await axios.post(`${env.SERVER_URL}/api/internal/widget/lead`, {
@@ -160,6 +168,11 @@ export async function submitLead(
   }, {
     headers: {
       "X-Api-Key": env.WIDGET_API_KEY,
+      "X-Widget-Id": widgetId,
+      // Audit fix: the server's lead limiter keys per visitor per widget —
+      // forward the resolved visitor IP so all widgets' visitors do not share
+      // one 3/h bucket keyed on the widget service's own IP.
+      ...(visitorIp ? { "X-Visitor-IP": visitorIp } : {}),
       "Content-Type": "application/json",
       ...originHeaders(visitorOrigin),
     },

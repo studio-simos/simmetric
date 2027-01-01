@@ -85,20 +85,57 @@ export const apiRateLimiter: RateLimitRequestHandler = rateLimit({
   // full-battery-triage-v028.md) — harness-only skip, prod posture intact.
   // Merged with the SEC-02 D-08 widget skip (single `skip` predicate — an
   // object literal cannot carry two `skip` keys, TS1117): widget-originated
-  // upstream calls are throttled by the widget service's widgetChatLimiter
-  // (30/min per hashed apiKey) — the server's per-IP 200/min bucket would
-  // otherwise throttle first because all widget traffic shares the widget
-  // service's IP, and with 7+ active widgets the shared bucket exhausts
-  // before the per-widget limiter does. X-Widget-Id is sent on every widget
-  // upstream call (packages/widget/src/routes/chat.ts:121).
-  skip: (req) => isE2ERun || Boolean(req.headers["x-widget-id"]),
+  // upstream calls are throttled by the widget service's own limiters — the
+  // server's per-IP 200/min bucket would otherwise throttle first because all
+  // widget traffic shares the widget service's IP, and with 7+ active widgets
+  // the shared bucket exhausts before the per-widget limiter does. X-Widget-Id
+  // is sent on every widget upstream call; the internal widget API arm
+  // (server-to-server, X-Api-Key authenticated, token-addressed routes such as
+  // session validate/increment cannot name a widget) is also skipped so it
+  // never piles every widget onto the shared service-IP bucket.
+  skip: (req) =>
+    isE2ERun ||
+    Boolean(req.headers["x-widget-id"]) ||
+    (Boolean(req.headers["x-api-key"]) &&
+      typeof req.path === "string" &&
+      req.path.startsWith("/api/internal/widget")),
   store: createRedisStore("rl:api:"),
 });
 
-// Lead submission: 3 per IP per hour (strict to prevent spam per RESEARCH.md)
+/**
+ * Audit fix — lead limiter key: per widget + per visitor.
+ *
+ * express-rate-limit's default key is req.ip; on the internal widget API that
+ * is the widget service's own IP, so every visitor of every widget shared a
+ * single 3/h bucket. The widget service forwards the visitor IP it resolved
+ * (`X-Visitor-IP`, trusted because the internal surface is X-Api-Key gated);
+ * without it the key falls back to the session id, then to a per-widget
+ * bucket — never one global bucket across widgets.
+ */
+export function widgetLeadKeyGenerator(req: {
+  headers: Record<string, string | string[] | undefined>;
+  body?: unknown;
+}): string {
+  const body = (req.body ?? {}) as { widgetId?: unknown; sessionId?: unknown };
+  const widgetId =
+    typeof body.widgetId === "string" && body.widgetId.length > 0 ? body.widgetId : "unknown";
+  const rawVisitor = req.headers["x-visitor-ip"];
+  const visitor = String(Array.isArray(rawVisitor) ? rawVisitor[0] ?? "" : rawVisitor ?? "").trim();
+  if (/^[0-9a-fA-F:.]{1,45}$/.test(visitor)) {
+    return `widget:${widgetId}:${visitor}`;
+  }
+  if (typeof body.sessionId === "string" && body.sessionId.length > 0) {
+    return `widget:${widgetId}:session:${body.sessionId}`;
+  }
+  return `widget:${widgetId}`;
+}
+
+// Lead submission: 3 per visitor per widget per hour (strict to prevent spam
+// per RESEARCH.md) — key via widgetLeadKeyGenerator (see above).
 export const widgetLeadLimiter: RateLimitRequestHandler = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: isDev ? 30 : 3,
+  keyGenerator: widgetLeadKeyGenerator as never,
   message: { error: "Too many lead submissions. Please try again later." },
   standardHeaders: true,
   legacyHeaders: false,

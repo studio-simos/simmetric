@@ -28,13 +28,44 @@ function isPlausibleIp(value: string): boolean {
   return value.length > 0 && value.length <= 45 && /^[0-9a-fA-F:.]+$/.test(value);
 }
 
+/** Private/loopback peer detection on the TCP socket address. */
+function isPrivateOrLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const addr = address.trim().toLowerCase();
+  const v4 = addr.startsWith("::ffff:") ? addr.slice(7) : addr;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v4)) {
+    const [a, b] = v4.split(".").map(Number) as [number, number];
+    if (a > 255 || b > 255) return false;
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254)
+    );
+  }
+  if (addr === "::1") return true;
+  if (/^f[cd][0-9a-f]{0,2}:/.test(addr)) return true; // ULA fc00::/7
+  if (/^fe[89ab][0-9a-f]?:/.test(addr)) return true; // link-local fe80::/10
+  return false;
+}
+
+// Audit fix: CF-Connecting-IP is only trustworthy when the request actually
+// arrived through the LOCAL reverse-proxy hop (Cloudflare → Traefik → nginx →
+// widget): the TCP peer is then a private/loopback address. A direct caller
+// could otherwise forge the header (and dodge the per-visitor limits). The
+// decision inspects the socket address — never `req.ip`, which `trust proxy`
+// derives from the forgeable X-Forwarded-For.
 export function resolveClientIp(req: {
   headers: Record<string, string | string[] | undefined>;
   ip?: string;
+  socket?: { remoteAddress?: string };
 }): string | undefined {
-  const raw = req.headers["cf-connecting-ip"];
-  const first = Array.isArray(raw) ? raw[0] ?? "" : raw ?? "";
-  const cf = String(first).trim();
-  if (cf && isPlausibleIp(cf)) return cf;
+  if (isPrivateOrLoopbackAddress(req.socket?.remoteAddress)) {
+    const raw = req.headers["cf-connecting-ip"];
+    const first = Array.isArray(raw) ? raw[0] ?? "" : raw ?? "";
+    const cf = String(first).trim();
+    if (cf && isPlausibleIp(cf)) return cf;
+  }
   return req.ip || undefined;
 }
