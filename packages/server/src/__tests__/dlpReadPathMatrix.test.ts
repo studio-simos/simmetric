@@ -951,6 +951,8 @@ describe("Row 14 — Project export (routes/projects.ts GET /:projectId/export)"
 describe("Row 15 — KB copy-from-doc (services/archiveImportService.ts reconstructDocumentText)", () => {
   it("reconstructDocumentText over masked chunks produces a masked archive page — inheritance proof", async () => {
     const mockPrisma = {
+      // Audit fix: AIJ creation inherits the archive org (resolveArchiveOrganizationId).
+      archive: { findUnique: jest.fn().mockResolvedValue({ organizationId: "org-default" }) },
       archiveImportJob: {
         create: jest.fn().mockResolvedValue({ id: "aij-1", documentId: DOC_ID }),
         update: jest.fn().mockResolvedValue({}),

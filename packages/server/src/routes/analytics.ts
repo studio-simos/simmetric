@@ -88,10 +88,10 @@ router.get("/models", async (req: Request, res: Response) => {
     since.setDate(since.getDate() - days);
 
     const visibleUserIds = await resolveVisibleUserIds(req);
-    // visibleSet: userId in scope (Phase 214 D-04 — grep-gate site)
     // Audit fix: deterministic ORDER BY (newest rows first) — the take cap
     // used to truncate an unordered result set; explicit org filter because
     // the admin tenant bypass skips the extension's org AND-merge.
+    // visibleSet: userId in scope (Phase 214 D-04 — grep-gate site)
     const usage = await prisma.workspaceTokenUsage.findMany({
       where: {
         organizationId: req.organizationId!,
@@ -148,9 +148,9 @@ router.get("/top-users", async (req: Request, res: Response) => {
     since.setDate(since.getDate() - days);
 
     const visibleUserIds = await resolveVisibleUserIds(req);
-    // visibleSet: userId in scope (Phase 214 D-04 — grep-gate site)
     // Audit fix: deterministic ORDER BY (newest rows first) + explicit org
     // filter (the admin tenant bypass skips the extension's org AND-merge).
+    // visibleSet: userId in scope (Phase 214 D-04 — grep-gate site)
     const usage = await prisma.workspaceTokenUsage.findMany({
       where: {
         organizationId: req.organizationId!,

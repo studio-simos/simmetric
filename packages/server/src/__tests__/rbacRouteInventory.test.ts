@@ -1413,7 +1413,7 @@ export const BASELINE_SNAPSHOT: Record<string, { count: number; sha256: string }
   "routes/chatCrud.ts": { count: 9, sha256: "51e8ba1cfb85f50f44a4836a15a3eca7aed1adf4fbbce50c2739e5f50aa1f5c6" },
   "routes/chatExport.ts": { count: 2, sha256: "d95c9b32ca3f7e80c0fbfb8e83007a9cb0b47afac17b891cd625ce24c16b3287" },
   "routes/chatImport.ts": { count: 2, sha256: "41410099d69441c633e85f696becb426a400c04105c8715167734c4b5a17af06" },
-  "routes/chatList.ts": { count: 2, sha256: "6fa9fcad993b50e25b9b669fb70fe5ab04f810971f2b7a59ba9e57a151d4bd4f" },
+  "routes/chatList.ts": { count: 3, sha256: "7b84b3d3a96de75eff2ec7e4460675a44f34b4761c0d7114ea3efc584b2e8d86" },
   "routes/chatPrivacyLedger.ts": { count: 4, sha256: "c9789a866fded15f2a713187b75651dfaf75f6e44da807aef59a32e786768104" },
   "routes/chatRetention.ts": { count: 1, sha256: "d19a754f60ab02a146464e5db4411dc292cce20e4101741228d4cf917968f78a" },
   "routes/chatSearch.ts": { count: 0, sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
