@@ -525,9 +525,25 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       return;
     }
 
+    // CR-01: a provider change on an OAuth row invalidates the stored
+    // per-connection client credentials — the old provider's pair must never
+    // become the client identity for the new provider. It also makes the old
+    // pair unusable for the pair validation below.
+    const authTypeChanged =
+      parsed.data.authType !== undefined && parsed.data.authType !== existing.authType;
+    const providerChanged =
+      existing.authType === "oauth" &&
+      parsed.data.oauthProvider !== undefined &&
+      parsed.data.oauthProvider !== existing.oauthProvider;
+    const leavingOAuth = authTypeChanged && effectiveAuthType !== "oauth";
     const existingHasOAuthClientId =
-      typeof existing.oauthClientId === "string" && existing.oauthClientId.trim().length > 0;
+      existing.authType === "oauth" &&
+      !providerChanged &&
+      typeof existing.oauthClientId === "string" &&
+      existing.oauthClientId.trim().length > 0;
     const existingHasOAuthClientSecret =
+      existing.authType === "oauth" &&
+      !providerChanged &&
       typeof existing.oauthClientSecretEncrypted === "string" &&
       existing.oauthClientSecretEncrypted.length > 0;
     const effectiveOAuthProvider = parsed.data.oauthProvider ?? existing.oauthProvider ?? "";
@@ -568,12 +584,20 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
 
     const updateData: Record<string, unknown> = { ...updatePayload };
 
-    // Phase 293 (MCP-01, D-02/D-04): persist the validated pair/clear; the
-    // write-only secret only ever lands encrypted as { clientSecret }.
+    // Phase 293 (MCP-01, D-02/D-04; CR-01): persist the validated pair/clear;
+    // the write-only secret only ever lands encrypted as { clientSecret }.
+    // A provider change or leaving oauth wipes the old pair first — any fresh
+    // pair supplied in the same request was validated against itself above
+    // and is persisted after the wipe.
+    const clearClientCreds = providerChanged || leavingOAuth;
     if (clearOAuthClientCredentials) {
       updateData.oauthClientId = null;
       updateData.oauthClientSecretEncrypted = null;
     } else {
+      if (clearClientCreds) {
+        updateData.oauthClientId = null;
+        updateData.oauthClientSecretEncrypted = null;
+      }
       if (draftOAuthClientIdProvided) {
         updateData.oauthClientId = draftOAuthClientId;
       }
@@ -594,12 +618,6 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
     // Security review: a provider write only invalidates the blob on an OAuth
     // row. On a static row the blob is the API key; a stray oauthProvider
     // write must not destroy it.
-    const authTypeChanged =
-      parsed.data.authType !== undefined && parsed.data.authType !== existing.authType;
-    const providerChanged =
-      existing.authType === "oauth" &&
-      parsed.data.oauthProvider !== undefined &&
-      parsed.data.oauthProvider !== existing.oauthProvider;
     // Phase 270 (CONN-04 D-10): retargeting the URL of an OAuth row would
     // point the stored grant at a different target — clear it in the same
     // update. Only OAuth rows: on static rows a url edit keeps the API key.
@@ -614,7 +632,10 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       draftOAuthClientId !== (existing.oauthClientId ?? "").trim();
     const existingHadOAuthOverride = existingHasOAuthClientId || existingHasOAuthClientSecret;
     const clearingExistingOAuthOverride = clearOAuthClientCredentials && existingHadOAuthOverride;
+    // CR-01: a provider change / leaving oauth also invalidates the stored pair
+    // (clearClientCreds), so it must fire the metadata-only audit event too.
     const clientCredentialsChanged =
+      clearClientCreds ||
       oauthClientIdChanged ||
       draftOAuthClientSecretProvided ||
       clearingExistingOAuthOverride;

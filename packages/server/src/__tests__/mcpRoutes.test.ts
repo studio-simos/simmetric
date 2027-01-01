@@ -1893,10 +1893,19 @@ describe("PUT anti-retargeting on URL/provider/authType (CONN-04, D-10)", () => 
   });
 
   it("PUT provider change on an OAuth row still clears and audits", async () => {
-    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    const rowWithOverride = {
+      ...mockConnection,
+      oauthClientId: "old-provider-client-id",
+      oauthClientSecretEncrypted: encrypt(
+        JSON.stringify({ clientSecret: "old-provider-client-secret" }),
+      ),
+    };
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(rowWithOverride);
     (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
       ...clearedOAuthRow,
       oauthProvider: "microsoft",
+      oauthClientId: null,
+      oauthClientSecretEncrypted: null,
     });
 
     const res = await request(app)
@@ -1910,12 +1919,22 @@ describe("PUT anti-retargeting on URL/provider/authType (CONN-04, D-10)", () => 
     expect(data.tokenExpiresAt).toBeNull();
     expect(data.oauthStatus).toBe("none");
     expect(data.oauthError).toBeNull();
+    // CR-01: the old provider's client identity must not survive the switch.
+    expect(data.oauthClientId).toBeNull();
+    expect(data.oauthClientSecretEncrypted).toBeNull();
     expect(logEvent).toHaveBeenCalledWith(
       "mcp_connection",
       connId,
       "mcp.credential_cleared",
       "admin-001",
       expect.any(Object),
+    );
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.oauth_client_credentials_changed",
+      "admin-001",
+      { provider: "microsoft", hasClientId: false, hasClientSecret: false },
     );
   });
 
@@ -2295,6 +2314,62 @@ describe("Phase 293 — per-connection OAuth client credentials (routes)", () =>
       "clearOAuthClientCredentials cannot be combined with oauthClientId or oauthClientSecret",
     );
     expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT provider change on a row with an override wipes the old pair and accepts only a fresh complete pair", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(savedRow);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...savedRow, ...data }),
+    );
+
+    // CR-01: an id-only write for the new provider is rejected — the old
+    // provider's stored secret must not complete the new provider's pair.
+    const partial = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ oauthProvider: "microsoft", oauthClientId: "new-client-id" });
+    expect(partial.status).toBe(400);
+    expect(partial.body.error).toBe(
+      "OAuth client credentials override requires both client id and secret",
+    );
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({
+        oauthProvider: "microsoft",
+        oauthClientId: "new-client-id",
+        oauthClientSecret: "new-client-secret",
+      });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.oauthClientId).toBe("new-client-id");
+    expect(typeof data.oauthClientSecretEncrypted).toBe("string");
+    expect(JSON.parse(decrypt(data.oauthClientSecretEncrypted))).toEqual({
+      clientSecret: "new-client-secret",
+    });
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+  });
+
+  it("PUT authType leaving oauth wipes the stored pair as well as the grant", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(savedRow);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...savedRow, ...data }),
+    );
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ authType: "none" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.oauthClientId).toBeNull();
+    expect(data.oauthClientSecretEncrypted).toBeNull();
+    expect(data.credentialsEncrypted).toBeNull();
   });
 
   it("oauth/start resolves the client id from a complete row override without env", async () => {
