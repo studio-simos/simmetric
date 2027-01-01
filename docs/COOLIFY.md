@@ -19,11 +19,11 @@ Le operazioni **manuali** (fuori dal alcance di un compose) sono raccolte qui pa
 | Montaggio plugin Enterprise in `/simmetric-enterprise:ro` | `/opt/simmetric-enterprise` hardcoded (il clone Coolify non ha sibling; Coolify rifiuta `${...}` nei volumi) |
 | Montaggio plugin SaaS in `/simmetric-saas:ro` | `/opt/simmetric-saas` hardcoded — dir assente/vuota = `[saas] Community build — no SaaS package found (...) no-op` a log info = boot libero valido |
 | Risoluzione dipendenze plugin (`passport`, `node-saml`, … / SAAS billing) | `NODE_PATH` QUADRUPLO: `/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules:/simmetric-web-studio/node_modules` |
-| Migrations + seed al boot | `docker/entrypoint-server.sh` (`prisma migrate deploy` + `db seed` — la chain applica TUTTE le migrazioni: core 65 + quelle del plugin, PG con `vector` richiesto: `pgvector/pgvector:0.8.7-pg19` ✓ (il volume `pgdata` è montato su `/var/lib/postgresql`; un volume PG16 esistente richiede il [runbook Compose/Coolify](./MIGRATION_SAFETY.md#postgresql-major-upgrade-compose-and-coolify))) |
-| Provisioning `ENCRYPTION_KEY` + `API_KEY_HMAC_SECRET` | entrypoint → file nel volume `server-storage` (NON interpolare mai queste due — trappola documentata in `docker/docker-compose.coolify.yml:30-33` e, per `ENCRYPTION_KEY`, in `docker/docker-compose.yml:118-121`) |
+| Migrations + seed al boot | `docker/entrypoint-server.sh` (`prisma migrate deploy` + `db seed` — la chain applica TUTTE le migrazioni: core 74 + quelle del plugin, PG con `vector` richiesto: `pgvector/pgvector:0.8.7-pg19` ✓ (il volume `pgdata` è montato su `/var/lib/postgresql`; un volume PG16 esistente richiede il [runbook Compose/Coolify](./MIGRATION_SAFETY.md#postgresql-major-upgrade-compose-and-coolify))) |
+| Provisioning `ENCRYPTION_KEY` + `API_KEY_HMAC_SECRET` | entrypoint → file nel volume `server-storage` (NON interpolare mai queste due — trappola documentata in `docker/docker-compose.coolify.yml:30-33` e, per `ENCRYPTION_KEY`, in `docker/docker-compose.yml:133-136`) |
 | Reverse proxy interno (SPA + `/api` + `/widget` + SSE) | nginx HTTP-only (`nginx.coolify.conf`) — il proxy Coolify termina il TLS davanti |
 | Secret obbligatori rifiutati se vuoti | sintassi `:?` — Coolify pre-compila e blocca il deploy se mancano |
-| Rete interna + nomi servizio (`postgres`, `redis`, `ollama`, …) | compose senza `container_name` (Coolify li possiede) |
+| Rete interna + nomi servizio (`postgres`, `redis`, `ollama`, …) | compose senza `container_name` per i servizi applicativi (Coolify li possiede; unica eccezione: `searxng` con `container_name: simmetric-chat-searxng`, riga 487) |
 
 ---
 
@@ -87,7 +87,7 @@ Sintomi: `error mounting "…/docker/nginx.coolify.conf" to rootfs at "/etc/ngin
    rsync -a --delete simmetric-saas/ utente@server-coolify:/opt/simmetric-saas/
    ```
 3. **Senza questo mount il boot resta VALIDO**: il loader loggherà `[saas] Community build — no SaaS package found (no-op)` e montera solo il free-tier. Assenza ≠ errore (MODULE_NOT_FOUND = no-op); install PRESENTE ma rotto = exit-1 fail-loud (mai degradazione silenziosa di un plugin pagato).
-4. Config del piano SaaS (LemonSqueezy live, SMTP inviti, minting licenze tenanza): vedi il runbook dedicato del plugin — `simmetric-saas/docs/runbook-e2e.md` (capitoli in ordine di dipendenza HARD; il compose qui copre solo il trasporto). Riepilogo variabili nel § C-2.
+4. Config del piano SaaS (Stripe live, SMTP inviti, minting licenze tenanza): vedi il runbook dedicato del plugin — `simmetric-saas/docs/runbook-deploy.md` (capitoli in ordine di dipendenza HARD; il compose qui copre solo il trasporto). Riepilogo variabili nel § C-2.
 
 ### B. Creare la risorsa in Coolify
 
@@ -124,7 +124,7 @@ Consigliate: `LLM_MODEL` (default `gemma4:latest`), `EMBEDDING_MODEL`, `ALLOW_RE
 
 Tre famiglie INDIPENDENTI — mai mescolarle (le due paid are all-or-nothing: un set parziale NON bootta nulla e fallisce con `SaaSEnvError` che nomina la prima var mancante):
 
-1. **Paid LemonSqueezy** (6 var, all-or-nothing): `SAAS_LS_STORE_ID`, `SAAS_LS_VARIANT_ID_PRO`, `SAAS_LS_VARIANT_ID_TEAM`, `SAAS_LS_VARIANT_ID_ENTERPRISE` (dashboard LS → note gli id variante), `SAAS_LS_API_KEY`, `SAAS_LS_WEBHOOK_SECRET` (dashboard LS → la webhook DEVE esistere puntando a `https://<dominio>/api/saas/webhooks`; il plugin non crea webhook mai — dashboard-first)
+1. **Paid Stripe** (5 var, all-or-nothing, selettore `SAAS_BILLING_PROVIDER=stripe`): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `SAAS_STRIPE_PRICE_ID_PRO`, `SAAS_STRIPE_PRICE_ID_TEAM`, `SAAS_STRIPE_PRICE_ID_ENTERPRISE` (dashboard Stripe → note gli id prezzo); la webhook DEVE esistere puntando a `https://<dominio>/api/saas/webhooks/stripe` (il plugin non crea webhook mai — dashboard-first). Le vecchie variabili `SAAS_LS_*` (LemonSqueezy) sono ritirate: la loro presenza blocca il boot con `SaaSEnvError`
 2. **Invitation SMTP** (famiglia `SAAS_SMTP_HOST/PORT/USER/PASS/FROM` — all-or-nothing, two-tier implicit/explicit TLS — per gli inviti signup delle organizzazioni)
 3. **Tenant-license minting** (`SAAS_TENANT_LICENSE_KEY_ID` + `SAAS_TENANT_LICENSE_PRIVATE_KEY` — le licenze emesse alle tenanze; minting via `simmetric-license-tool`)
 
@@ -142,9 +142,9 @@ Coolify mostra come "obbligatorie" le variabili con `${VAR:?}` nel compose, ma u
 | `WEBSTUDIO_PREVIEW_PROXY_PORT` | Era cablata a mano nella vecchia istanza; ora è il default in-code del plugin (`41400`) e matcha la label Traefik — non serve impostarla |
 | `NGINX_MAX_UPLOAD_SIZE` | Derivata: il compose la calcola da `MAX_UPLOAD_SIZE_MB` (`NGINX_MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE_MB:-100}m`, lijn 86) e `docker/nginx-boot.sh` la deriva a sua volta da `MAX_UPLOAD_SIZE_MB` se non è impostata — impostare solo `MAX_UPLOAD_SIZE_MB` basta |
 | `MAX_UPLOAD_SIZE_MB` | Ha default `100` nel compose (`:-100`) e nello schema Zod del server — mancante = 100 MB, non un buco |
-| `WEBSTUDIO_PREVIEW_BIND` | Default `0.0.0.0` nel compose (riga 282) proprio perché Traefik gira in un altro container e non può raggiungere `127.0.0.1` del server |
+| `WEBSTUDIO_PREVIEW_BIND` | Default `0.0.0.0` nel compose (riga 288) proprio perché Traefik gira in un altro container e non può raggiungere `127.0.0.1` del server |
 | `WEBSTUDIO_PREVIEW_PORT_RANGE`, `WEBSTUDIO_MAX_CONCURRENT_PREVIEWS`, `WEBSTUDIO_PREVIEW_IDLE_TTL_MS`, `WEBSTUDIO_CHAT_LOCALE` | Default in-code (`41000-41999`, `4`, `1800000`, `it`) e passate nel compose con `:-`; impostale solo per sovrascrivere i default |
-| `WEBSTUDIO_ROOT_DIR` | Default `/app/webstudio` (named volume, riga 260) — il jail root del plugin |
+| `WEBSTUDIO_ROOT_DIR` | Default `/app/webstudio` (named volume, riga 266) — il jail root del plugin |
 | `WEBSTUDIO_PREVIEW_TOKEN_SECRET` | **Unica eccezione: va SEMPRE reinserita** (`openssl rand -base64 32`, ≥32 char) se monti il plugin Web Studio — con il plugin attivo e la var vuota il boot fallisce fail-loud namando la chiave. Senza plugin resta vuota di proposito |
 | `WEBSTUDIO_LICENSE_KEY` | Vuota = quota community (2 progetti per org); impostala solo con licenza `self` |
 
@@ -155,7 +155,7 @@ In sintesi: su una nuova istanza Coolify inserisci solo le **C-1/C-2/C-3** sopra
 1. Nella risorsa → servizio **frontend** → **Domains**
 2. Aggiungi il dominio (es. `chat.example.com`), **porta 8080**
 3. Coolify registra il label Traefik e termina il TLS; nginx interno risponde su :8080 e instrada API/widget
-4. (SaaS paid) la webhook `https://chat.example.com/api/saas/webhooks` raggiunge il server TRAMITE il frontend nginx già instradato (`/api` → server) — nessuna seconda dominio necessaria
+4. (SaaS paid) la webhook `https://chat.example.com/api/saas/webhooks/stripe` raggiunge il server TRAMITE il frontend nginx già instradato (`/api` → server) — nessuna seconda dominio necessaria
 
 ### E. Deploy + verifica
 
@@ -178,7 +178,7 @@ In sintesi: su una nuova istanza Coolify inserisci solo le **C-1/C-2/C-3** sopra
    - boot log del server (Coolify → Logs → server): NON deve comparire `[saas] Community build — no SaaS package found` se avevi montato /opt/simmetric-saas
    - superficie webhook raggiungibile:
      ```bash
-     curl -i https://chat.example.com/api/saas/webhooks -X POST -d '{}'
+     curl -i https://chat.example.com/api/saas/webhooks/stripe -X POST -d '{}'
      # free-tier (zero-config, nessuna pipeline billing): 503 {"error":"Webhook processing is not configured"}
      # (SaaSEnvError nasce solo da un set paid parziale in config/env.ts, mai da questo endpoint)
      # paid: firma/secret errato → 401/400 esplicito (mai silent)

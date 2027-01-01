@@ -194,7 +194,7 @@ Manage all your installed MCP connections from the MCP connections page.
 
 ### Finding Your Connections
 
-Navigate to **Tools → Platform → MCP connections** — the standalone route `/mcp-connections`. It is not a Settings sub-section in this build: the legacy `/settings/connessioni-mcp` path redirects to `/mcp-connections`, and the Settings rail has no MCP entry. The `GET /mcp-connections/statuses` endpoint applies no workspace filter, but the page shows only the connections of the active workspace (plus those carrying that workspace's project id) by default; the **Show all workspaces** switch reveals every connection in the system, and all are listed when no workspace is active. This covers both marketplace-installed and manually created ones.
+Navigate to **Tools → Platform → MCP connections** — the standalone route `/mcp-connections`. It is not a Settings sub-section in this build: the legacy `/settings/connessioni-mcp` path redirects to `/mcp-connections`, and the Settings rail has no MCP entry. The `GET /api/mcp-connections/statuses` endpoint applies no workspace filter, but the page shows only the connections of the active workspace (plus those carrying that workspace's project id) by default; the **Show all workspaces** switch reveals every connection in the system, and all are listed when no workspace is active. This covers both marketplace-installed and manually created ones.
 
 ### Connection Table
 
@@ -263,7 +263,7 @@ By default, all enabled MCP connections in your workspace make their tools avail
 
 ### Managing Pins
 
-This build ships no pinning control in the web interface. Pins are stored per chat in the database and are managed through the server API: `GET /chats/:chatId/pins` lists them, `POST /chats/:chatId/pins` adds one, and `DELETE /chats/:chatId/pins/:pinId` removes one. Any member with access to the chat's workspace can manage pins.
+This build ships no pinning control in the web interface. Pins are stored per chat in the database and are managed through the server API: `GET /api/chats/:chatId/pins` lists them, `POST /api/chats/:chatId/pins` adds one, and `DELETE /api/chats/:chatId/pins/:pinId` removes one. Any member with access to the chat's workspace can manage pins.
 
 ### Chat-Side MCP List
 
@@ -273,7 +273,7 @@ The status dot uses literal Tailwind utilities rather than Badge variants: green
 
 ### Persistence
 
-Pins survive page reloads, server restarts, and browser sessions. They are stored per-chat in the database and persist indefinitely until you change them. Pins are removed explicitly by `DELETE /chats/:chatId/pins/:pinId` (a single pin), by deleting the connection from the MCP connections page (`DELETE /api/mcp-connections/:connectionId`, which removes the pins before the hard delete), by the shared uninstall service (`services/mcpUninstallService.ts`, `uninstallMcpServer`), and by the tenant data purger when an organization is purged (`services/tenantDataPurger.ts`, the `chat_mcp_pins` step). Uninstalling the same server from the marketplace does not delete its pins. <!-- VERIFY: the marketplace uninstall route (POST /api/mcp-marketplace/:entryId/uninstall) inlines its own flow instead of calling uninstallMcpServer, hard-deletes the MCPConnection without deleting chat_mcp_pins, and chat_mcp_pins_connectionId_fkey is ON DELETE NO ACTION, so uninstalling a pinned connection can fail with P2003 instead of deleting its pins (suspect code defect, docs fact-check 2026-11-25) -->
+Pins survive page reloads, server restarts, and browser sessions. They are stored per-chat in the database and persist indefinitely until you change them. Pins are removed explicitly by `DELETE /api/chats/:chatId/pins/:pinId` (a single pin), by deleting the connection from the MCP connections page (`DELETE /api/mcp-connections/:connectionId`, which removes the pins before the hard delete), by the shared uninstall service (`services/mcpUninstallService.ts`, `uninstallMcpServer`), and by the tenant data purger when an organization is purged (`services/tenantDataPurger.ts`, the `chat_mcp_pins` step). Uninstalling the same server from the marketplace does not delete its pins. <!-- VERIFY: the marketplace uninstall route (POST /api/mcp-marketplace/:entryId/uninstall) inlines its own flow instead of calling uninstallMcpServer, hard-deletes the MCPConnection without deleting chat_mcp_pins, and chat_mcp_pins_connectionId_fkey is ON DELETE NO ACTION, so uninstalling a pinned connection can fail with P2003 instead of deleting its pins (suspect code defect, docs fact-check 2026-11-25) -->
 
 ### Empty State
 

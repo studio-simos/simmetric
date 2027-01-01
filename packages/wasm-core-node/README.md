@@ -11,6 +11,7 @@ Part of the [Simmetric Chat monorepo](../../README.md). The end-to-end WASM/RRF 
 - A Rust `cdylib` crate (`simmetric-wasm-core-node`) that links `simmetric-wasm-core` by path and is loaded by Node as a `.node` shared library.
 - A thin napi boundary only. Extraction and normalization of the input structs deliberately mirror the wasm wrapper, so the core receives identical `RankedItem` / `WorkspaceRankedItem` values on both paths.
 - Consumed in-process by `packages/server/src/services/rrfNative.ts`, which resolves `native/rrf.node` from `RRF_NATIVE_PATH` when set (the installed desktop tree points it at `runtime/server/native/rrf.node`), then from a repo-root-anchored absolute path (with repo-root-cwd and `packages/server`-cwd fallbacks). It throws a descriptive import-time error when the artifact is missing. **There is no TypeScript fallback by design** — a deployment must never silently rank with different semantics.
+- The TypeScript reference functions `rrfFuse` / `rrfFuseWorkspaces` stay exported from `hybridSearchService.ts` only as the parity-test reference; the server runtime calls the native addon.
 
 The package is private and is not published. Consumers do not install it from a registry; they build it from the monorepo.
 
@@ -34,7 +35,7 @@ pnpm --filter @simmetric-chat/wasm-core-node build
 3. Appends `-C target-feature=-crt-static` to `RUSTFLAGS` automatically for any `musl` target. musl's default static CRT is incompatible with a `cdylib`, and cargo otherwise refuses to produce the addon. Caller-provided `RUSTFLAGS` are preserved.
 4. Copies the cargo artifact to `native/rrf.node` and fails if it is missing or empty.
 
-`build.rs` calls `napi_build::setup()`, which supplies the platform linker flags a Node addon needs (notably `-undefined dynamic_lookup` on macOS).
+`build.rs` calls `napi_build::setup()`, which supplies the platform linker flags a Node addon needs (notably `-undefined dynamic_lookup` on macOS). On macOS it also pins the dylib install name to `@rpath/rrf.node`, so the build checkout path is never embedded in the artifact.
 
 The cargo artifact is named per target before the rename: `simmetric_wasm_core_node.dll` on Windows, `libsimmetric_wasm_core_node.dylib` on macOS/Apple targets, and `libsimmetric_wasm_core_node.so` everywhere else. Cross builds read from `target/<triple>/release`; host builds from `target/release`.
 
@@ -114,6 +115,9 @@ This package has no test script of its own. The addon is exercised by the server
 # Build the artifact first, then run the parity and loader contracts
 pnpm --filter @simmetric-chat/wasm-core-node build
 pnpm --filter server test
+
+# Or run only the native parity gate
+pnpm --filter server test rrfNativeParity
 ```
 
 - `packages/server/src/services/__tests__/rrfFuse.test.ts` pins the TypeScript reference semantics the native path must match — exact `1/(k + rank + 1)` scores, vector/fts source accumulation, duplicate-chunk handling, first-non-empty FTS fill, the score-DESC/documentId-ASC/chunkIndex-ASC tiebreaker, and the corpus-size `|| 1` guard. It does load the addon indirectly: it imports `hybridSearchService`, which imports `./rrfNative` at module scope, where `rrfNative.ts` calls `loadAddon()` at import time — so the suite fails at import when the artifact is absent.
@@ -127,8 +131,12 @@ Turbo wires `@simmetric-chat/wasm-core-node#build` as a dependency of the server
 
 - `turbo.json` (package) declares `build` with `inputs` covering `src/**`, `build.rs`, `Cargo.toml`, `Cargo.lock`, plus the path dependency's `packages/wasm-core/src/**`, `Cargo.toml`, and `Cargo.lock`, and `outputs: ["native/**"]`. A change to the shared Rust core invalidates the cached native build.
 - The root `turbo.json` also defines a cached `native:build` task with `outputs: ["native/**"]`. The server's `turbo.json` is the only consumer of the `@simmetric-chat/wasm-core-node#build` edge (`build`, `test`, `dev`), so no job runs the Rust build twice.
-- CI builds the addon explicitly wherever a job bypasses the turbo edge: server integration suites, the air-gap unit run (`NETWORK_EGRESS_BLOCKED=1`, which then loads the artifact from disk only), and the E2E job that boots the server with `tsx`. Jobs that run turbo's `build`/`test` get the addon through the `@simmetric-chat/wasm-core-node#build` edge.
+- CI builds the addon explicitly wherever a job bypasses the turbo edge: server integration suites, the air-gap unit run (`NETWORK_EGRESS_BLOCKED=1`, which then loads the artifact from disk only), and the E2E job that boots the server with `tsx`. The Tauri desktop builds (Linux, Windows, macOS) and the release workflow also run `pnpm --filter @simmetric-chat/wasm-core-node build` before staging the bundled runtime. Jobs that run turbo's `build`/`test` get the addon through the `@simmetric-chat/wasm-core-node#build` edge.
 - `docker/Dockerfile.server` and the all-in-one `docker/Dockerfile` each build the addon in a digest-pinned `rust:1.99-alpine` stage (`rrf-builder`), install `nodejs` with `apk`, copy the two Rust crates, run `node build.mjs`, and assert `test -s native/rrf.node`. `Dockerfile.server` stages the artifact into its builder and then copies it into the runtime image; the all-in-one `Dockerfile` copies it straight from `rrf-builder` into its final stage. The Alpine host is musl, so `build.mjs` adds the `-crt-static` override on its own.
+
+## Contributing
+
+See [CONTRIBUTING.md](../../CONTRIBUTING.md) for guidelines.
 
 ## License
 

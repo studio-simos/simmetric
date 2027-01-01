@@ -53,7 +53,7 @@ From the repo root, with `COLLECTOR_SECRET` and `SERVER_URL` set in the root `.e
    # {"status":"ok","service":"collector","timestamp":"2026-..."}
    ```
 
-3. Ingest a document (multipart; secret-gated). `documentId` and `embeddingModel` are required; `workspaceId` defaults to `global`, `docType` to `md`, and `ocrMode` to `auto`:
+3. Ingest a document (multipart; secret-gated). `documentId` and `embeddingModel` are required; `workspaceId` defaults to `global`, `docType` to `md`, and `ocrMode` to `auto`; an optional `dispatchId` (UUID) is echoed on the terminal status callback:
 
    ```bash
    curl -X POST http://localhost:3210/api/ingest \
@@ -63,7 +63,7 @@ From the repo root, with `COLLECTOR_SECRET` and `SERVER_URL` set in the root `.e
      -F "embeddingModel=Xenova/all-MiniLM-L6-v2"
    ```
 
-   The response carries the extracted chunk text and citation metadata. The collector also PUTs a completion status to `SERVER_URL` best-effort.
+   The response carries the extracted chunk text and citation metadata. The collector also PUTs a completion status to `SERVER_URL` best-effort (terminal notifies echo `dispatchId` when it was supplied).
 
 4. Query the workspace vectors (read-only but still secret-gated):
 
@@ -97,7 +97,7 @@ scripts/
 └── seed-reranker.ts      # Operator CLI: seed the reranker HF cache (--cache-dir, --revision)
 
 src/
-├── index.ts              # Express app setup and bootstrapping; health handshake (SIM_INSTANCE_NONCE) and SIGTERM/SIGINT graceful shutdown
+├── index.ts              # Express app setup and bootstrapping; health handshake (SIM_INSTANCE_NONCE) and SIGTERM/SIGINT/SIGBREAK graceful shutdown
 ├── config/
 │   └── env.ts            # Zod-validated environment variable loader and defaults
 ├── routes/
@@ -113,14 +113,14 @@ src/
 │   ├── reranker.ts       # CrossEncoder reranker (HF v4 AutoTokenizer/AutoModelForSequenceClassification, lazy singleton)
 │   ├── ollamaClient.ts   # Map-keyed lazy singleton factory for the official ollama-js client
 │   ├── vectorStore.ts    # Vector store strategy: LanceDB (default), Qdrant, Chroma, Milvus; pgvector in pgVectorProvider.ts
-│   ├── milvusProvider.ts # Milvus provider — @zilliz/milvus2-sdk-node ^3.0.10 (Qdrant-parity contract, Strong consistency, no trace/OTel interceptor)
+│   ├── milvusProvider.ts # Milvus provider — @zilliz/milvus2-sdk-node ^3.0.12 (Qdrant-parity contract, Strong consistency, no trace/OTel interceptor)
 │   └── pgVectorProvider.ts # pgvector provider (raw pg Pool, URL via runtime config)
 ├── smoke/
 │   └── ollamaJs.smoke.ts # Dual-runtime ollama resolution smoke checks
-├── __tests__/            # Jest suites: parseWorker, parserCaps, parser, parserOcrRouting, parserPdfMagicBytes, parserXlsx, zipGuard, embeddings, embeddingsUsage, env, hfLocalEmbedding airgap, ingest (progress + cancellation), ingest.rerank, reranker airgap, ollamaClient, ollamaKeepAliveEnv, envExampleParity, rawEnvReads, listenHost, vectorStore, chromaProvider, pgvectorHelper, pgVectorProvider, milvusProvider (+ integration suites + globalSetup/Teardown)
+├── __tests__/            # Jest suites: parseWorker, parserCaps, parser, parserOcrRouting, parserPdfMagicBytes, parserXlsx, zipGuard, embeddings, embeddingsUsage, env, envEditorParity, hfLocalEmbedding airgap, ingest (progress + cancellation + documentIds allowlist + dispatchId), ingest.rerank, reranker airgap, ollamaClient, ollamaKeepAliveEnv, envExampleParity, rawEnvReads, listenHost, vectorStore, chromaProvider, pgvectorHelper, pgVectorProvider (incl. documentIds allowlist), milvusProvider (incl. documentIds allowlist) (+ integration suites + globalSetup/Teardown)
 ├── utils/
 │   ├── logger.ts         # Winston logger
-│   ├── fileUtils.ts      # Filename sanitization and unique path resolution
+│   ├── fileUtils.ts      # Unique upload-file path resolution (shared sanitizeFileName + -N collision suffix)
 │   ├── retry.ts          # withRetry exponential-backoff helper
 │   └── pgvectorHelper.ts # Vendor pgvector serializer (toSql, dim-mismatch guard) for the pgvector provider
 └── types/
@@ -148,7 +148,7 @@ Untrusted uploads are parsed behind three layers of defense:
 
 **Max file size:** `MAX_UPLOAD_SIZE_MB` per upload (default 100, range 1–2048; multer `limits: { fileSize: ... }` in `src/routes/ingest.ts`, shared with the server's pre-dispatch cap).
 
-**Allowed extensions** (multer `fileFilter`): `.pdf`, `.md`, `.txt`, `.csv`, `.docx`, `.xlsx`, `.pptx`. Unsupported types are rejected with 415.
+**Allowed uploads** (multer `fileFilter`): extensions `.pdf`, `.md`, `.txt`, `.csv`, `.docx`, `.xlsx`, `.pptx`, or a matching allowlisted MIME type. Unsupported types are rejected with 415.
 
 ## Processing pipeline
 
@@ -158,7 +158,7 @@ Untrusted uploads are parsed behind three layers of defense:
 4. **Store** — Save vectors and citation metadata to the configured vector database (progress notify 95%).
 5. **Cancellation** — Before each boundary (pre-parse, post-parse, post-chunk, per-embed-slice, post-store) the collector polls the server's secret-authed `GET /api/documents/:id/status`; a `cancelled` status throws `IngestCancelledError` and the handler responds `200 { status: "cancelled" }` with **no** failed notify. Poll failures are fail-open (never fail the ingest). A cancellation detected after the vectors were written triggers a best-effort purge through the same deletion path as `DELETE /api/ingest/:documentId`.
 6. **Cleanup** — Delete the uploaded file from the fixed `storage/uploads/` directory (relative to the process cwd; this path is independent of `STORAGE_PATH`).
-7. **Callback** — Notify the main server of completion or failure via `PUT /api/documents/:id/status` (best-effort, 5000ms timeout). The completion notify carries the cloud-embedding token `usage` and a metadata-only `privacy` receipt for remote (openai/anthropic) embedding arms; local/HF/Ollama arms send neither.
+7. **Callback** — Notify the main server of completion or failure via `PUT /api/documents/:id/status` (best-effort, 5000ms timeout). The completion notify carries the cloud-embedding token `usage` and a metadata-only `privacy` receipt for remote (openai/anthropic) embedding arms; local/HF/Ollama arms send neither. When the ingest form supplied a `dispatchId`, terminal notifies (completed/failed) echo it; processing progress notifies omit it.
 
 ## Reranking
 
@@ -177,14 +177,14 @@ JSON body parsers are mounted **per route, after** the secret check: 2 MB for `/
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/health` | Service health check. The `src/index.ts` handler returns `{ status, service, timestamp }`; when raw `SIM_INSTANCE_NONCE` is set and the caller is loopback, it additionally returns `instanceNonce` (the desktop shell's readiness handshake — never exposed to non-loopback callers). The mounted router declares the same path without `timestamp`, but the earlier registration wins. Unauthenticated by design (liveness probe) |
-| `POST` | `/api/ingest` | Upload and process a document (multipart field `file`). Body validated by `IngestUploadBodySchema` — requires `documentId` and `embeddingModel`; optional `workspaceId`, `workspaceName`, `documentName` (max 255), `ocrModel`, `ocrSkipped`; `ocrMode` is a strict enum (`auto` \| `vision` \| `skip`, default `auto`), `docType` defaults to `md`. Gated by `requireCollectorSecret` (constant-time secret comparison) |
-| `POST` | `/api/ingest/query` | Vector search within a workspace. Body: `{ query, workspaceId, embeddingModel?, limit?, filters? }` (limit defaults to 5, capped at 100; optional `filters` support `documentTypes` (max 6, unique) + `dateFrom`/`dateTo` ISO bounds — RAG metadata filtering). Returns `{ results, dimension }` (`dimension` comes from the embedding provider, present even when the table is empty). Gated by `requireCollectorSecret` |
+| `POST` | `/api/ingest` | Upload and process a document (multipart field `file`). Body validated by `IngestUploadBodySchema` — requires `documentId` and `embeddingModel`; optional `workspaceId`, `workspaceName`, `documentName` (max 255), `ocrModel`, `ocrSkipped`, `dispatchId` (UUID); `ocrMode` is a strict enum (`auto` \| `vision` \| `skip`, default `auto`), `docType` defaults to `md`. Gated by `requireCollectorSecret` (constant-time secret comparison) |
+| `POST` | `/api/ingest/query` | Vector search within a workspace. Body: `{ query, workspaceId, workspaceName?, embeddingModel?, limit?, filters? }` (limit defaults to 5, capped at 100; optional `filters` support `documentTypes` (max 6, unique) + `dateFrom`/`dateTo` ISO bounds (dateFrom ≤ dateTo) + `documentIds` allowlist (max 5000, safe-id allowlist) — RAG metadata filtering; an empty `documentIds: []` fails closed and returns `{ results: [], dimension }` without embedding or querying the store). Returns `{ results, dimension }` (`dimension` comes from the embedding provider, present even when the table is empty). Gated by `requireCollectorSecret` |
 | `POST` | `/api/ingest/rerank` | CrossEncoder reranking of RRF-fused candidates. Body: `{ query, candidates: [{ chunkId, documentId, chunkText, score, source?, chunkIndex?, metadata? }] }` (Zod-validated via `RerankRequestSchema`, 1–100 candidates). Returns `{ results: [{ ...candidate, score }] }` sorted DESC by score (sigmoid 0..1). Read-only pure function; gated by `requireCollectorSecret` |
-| `GET` | `/api/ingest/chunks/:documentId` | Retrieve all chunks for a document from the vector store (query: `workspaceId` default `global`, `workspaceName?`). Returns `{ documentId, chunkCount, chunks }`. Validates IDs before they reach a LanceDB SQL `where` clause (injection guard). Gated by `requireCollectorSecret` |
+| `GET` | `/api/ingest/chunks/:documentId` | Retrieve all chunks for a document from the vector store (query: `workspaceId` default `global`, `workspaceName?`). Returns `{ documentId, chunkCount, chunks }`. Validates IDs against a safe-character allowlist before they reach a LanceDB SQL `where` clause (injection guard). Gated by `requireCollectorSecret` |
 | `POST` | `/api/ingest/reembed` | Re-embed an existing document's chunks with a (possibly different) `embeddingModel`. Idempotent: deletes existing vectors before writing new ones; an empty `chunks` array is a no-op. Optionally re-stamps `documentType`/`documentCreatedAt`(+Ms) when provided. Returns `{ documentId, chunkCount, embeddingModel, dimension }`. Gated by `requireCollectorSecret` |
 | `POST` | `/api/ingest/youtube` | Extract and ingest a YouTube transcript. Requires `url`, `documentId`, `embeddingModel`; returns `{ documentId, chunkCount, chunks, embeddingModel, table, videoId, status }` (422 when no transcript exists). Gated by `requireCollectorSecret` |
-| `POST` | `/api/ingest/wiki-pages` | Chunk, embed, and store wiki page vectors (Zod-validated body: `archiveId`, `pageId`, `slug`, `title`, `bodyText`, `contentHash`, optional `embeddingModel`). Pre-flights embedding-model availability and returns 503 with `{ error, embeddingModel, available: false }` if the local model is unavailable. Gated by `requireCollectorSecret` |
-| `POST` | `/api/ingest/archive-page` | Parse-only endpoint for the archive import pipeline (multipart file + `{ jobId, archiveId, documentId? }`). Does **not** chunk/embed/store — it parses the file and callbacks the server at `PUT /api/archives/import/:jobId/callback` with `{ status, extractedText, title }`, returning `{ jobId, status: "completed" }`. Gated by `requireCollectorSecret` |
+| `POST` | `/api/ingest/wiki-pages` | Chunk, embed, and store wiki page vectors (Zod-validated body: `archiveId`, `pageId`, `slug`, `title`, `bodyText`, `contentHash`, optional `embeddingModel`). Pre-flights embedding-model availability and returns 503 with `{ error, embeddingModel, available: false }` if the local model is unavailable. Returns `{ status, chunkCount, usage? }` (`usage` carries `{ embeddingTokens, model }` for cloud-embedding arms; omitted for local). Gated by `requireCollectorSecret` |
+| `POST` | `/api/ingest/archive-page` | Parse-only endpoint for the archive import pipeline (multipart file + `{ jobId, archiveId, documentId? }`). Does **not** chunk/embed/store — it parses the file and callbacks the server at `PUT /api/archives/import/:jobId/callback` with `{ status, extractedText, title }`, returning `{ jobId, status: "completed" }`. On parse failure it best-effort callbacks `{ status: "failed", error }` and returns 500. Gated by `requireCollectorSecret` |
 | `DELETE` | `/api/ingest/:documentId` | Remove document vectors (query: `workspaceId`, `workspaceName?`). Gated by `requireCollectorSecret` |
 | `DELETE` | `/api/ingest/wiki-pages/:pageId` | Remove wiki page vectors. Gated by `requireCollectorSecret` |
 
@@ -197,6 +197,8 @@ JSON body parsers are mounted **per route, after** the secret check: 2 MB for `/
 | `parseFile()` | `src/services/parser.ts` | Parse a file by extension, returns `ParsedDocument` |
 | `parseYoutubeUrl()` | `src/services/parser.ts` | Extract transcript from a YouTube URL |
 | `MAX_PDF_PAGES` / `MAX_TEXT_CHARS` / `MAX_DOCUMENT_BYTES` | `src/services/parserCore.ts` (re-exported by `parser.ts`) | Parser hard ceilings: 2000 PDF pages, 20M extracted characters, 100 MB on-disk document |
+| `ParserLimitExceededError` / `UnsupportedFileTypeError` | `src/services/parserCore.ts` (re-exported by `parser.ts`) | Cap and unsupported-type rejection classes |
+| `runParseInWorker()` / `ParseIsolationError` | `src/services/parserWorkerPool.ts` | Bounded Worker entry used by the `parseFile` facade; timeout/OOM/crash/worker-create failures reject as `ParseIsolationError` |
 | `chunkText()` | `src/services/chunker.ts` | Split text into `ChunkResult[]` with configurable size/overlap |
 | `getEmbeddingProvider()` | `src/services/embeddings.ts` | Async; resolves an `EmbeddingProvider` by model name (server config first, falls back to env) |
 | `checkEmbeddingModelAvailability()` | `src/services/embeddings.ts` | Async; O(1) file-presence pre-flight for `local`/`hf-local` caches (used by the wiki-pages route; returns 503-ready `EmbeddingModelAvailability`) |
@@ -210,15 +212,17 @@ JSON body parsers are mounted **per route, after** the secret check: 2 MB for `/
 
 ## Dependencies
 
+Package versions are declared with `catalog:` and pinned once in the root `pnpm-workspace.yaml` catalog (the versions below are the catalog pins).
+
 - **Express** ^5.3.0 — HTTP server framework
-- **@lancedb/lancedb** ^0.41.0 — Default vector database (local, air-gap compatible)
+- **@lancedb/lancedb** ^0.42.1 — Default vector database (local, air-gap compatible)
 - **@huggingface/transformers** ^4.3.2 — Local embedding runtime for both `local` and `hf-local` arms (the compose service defaults `EMBEDDING_MODEL` to `Xenova/all-MiniLM-L6-v2`, 384-dim, `dtype: "q8"`), plus the CrossEncoder reranker (`AutoTokenizer` + `AutoModelForSequenceClassification`)
-- **@langchain/textsplitters** ^1.0.2 + **@langchain/core** ^1.5.2 — Recursive character-based text splitting
-- **Parsing libraries** — `pdf-parse` ^1.1.1, `mammoth` ^1.13.0, `officeparser` ^8.4.1, `read-excel-file` ^9.3.20, `youtube-transcript-plus` ^2.0.5
+- **@langchain/textsplitters** ^1.0.2 + **@langchain/core** ^1.5.6 — Recursive character-based text splitting
+- **Parsing libraries** — `pdf-parse` ^1.1.1, `mammoth` ^1.13.1, `officeparser` ^8.4.1, `read-excel-file` ^9.3.29, `youtube-transcript-plus` ^2.0.5
 - **multer** ^2.5.0 — Multipart upload handling
 - **ollama** ^0.6.4 — Official ollama-js client (embeddings + smoke gate)
 - **chromadb** ^3.5.0 — Official Chroma SDK (vector store provider)
-- **@zilliz/milvus2-sdk-node** ^3.0.10 — Official Milvus SDK (`VECTOR_DB_PROVIDER=milvus`)
+- **@zilliz/milvus2-sdk-node** ^3.0.12 — Official Milvus SDK (`VECTOR_DB_PROVIDER=milvus`)
 - **pg** ^8.23.1 + **pgvector** ^0.3.1 — pgvector provider (raw Pool, no Prisma)
 - **apache-arrow** 21.2.0 (pinned) — Arrow runtime for the LanceDB SDK
 - **cors** ^2.8.6 — CORS middleware
@@ -234,9 +238,9 @@ Strategy pattern with the `EmbeddingProvider` interface (`embed`, `getDimension`
 
 | Provider | Class | Config | Notes |
 |----------|-------|--------|-------|
-| Local (default) | `LocalEmbeddingProvider` | `EMBEDDING_PROVIDER=local`, `EMBEDDING_MODEL`, `XENOVA_CACHE_DIR` | `@huggingface/transformers` v4 pipeline with `dtype: "q8"` (moved off `@xenova` v2 in the 2026-10-13 HF v4 migration; same Xenova model IDs/dims and `_quantized` cache filenames, so existing seeds need no migration). Remote downloads gated by `HF_ALLOW_REMOTE_MODELS` (default `true`; set `false` for air-gap). Cache dir overridable via `XENOVA_CACHE_DIR` |
+| Local (default) | `LocalEmbeddingProvider` | `EMBEDDING_PROVIDER=local`, `EMBEDDING_MODEL`, `XENOVA_CACHE_DIR` | `@huggingface/transformers` v4 pipeline with `dtype: "q8"` (moved off `@xenova` v2 in the 2026-10-13 HF v4 migration; same Xenova model IDs/dims and `_quantized` cache filenames, so existing seeds need no migration). Remote downloads gated by `HF_ALLOW_REMOTE_MODELS` (default `true`; set `false` for air-gap). Cache dir overridable via `XENOVA_CACHE_DIR` (falls back to `HF_CACHE_DIR`) |
 | HF v4 | `HuggingFaceLocalEmbeddingProvider` | `EMBEDDING_PROVIDER=hf-local`, `EMBEDDING_MODEL`, `HF_CACHE_DIR` | Same `@huggingface/transformers` v4 package and model IDs as `local`, but strict air-gap stance: `allowRemoteModels=false`, `allowLocalModels=true`; cache miss = hard error. Same dims → no re-index when switching `local` ↔ `hf-local` |
-| OpenAI | `OpenAIEmbeddingProvider` | `EMBEDDING_PROVIDER=openai`, `EMBEDDING_API_KEY` | Native `fetch`. Default model `text-embedding-3-small` (1536-dim), legacy env-arm bound to `https://api.openai.com/v1/embeddings`; the source can instead be a provider RECORD (server `/api/system/settings/embedding-config`): the record's `baseUrl` is used (Bearer only when a key is set) — any openai-typed provider, e.g. LM Studio/llmster (`http://llmster:1234/v1`), works for embeddings. Dual-path key channel for the env-arm: `EMBEDDING_API_KEY` (Zod) or `OPENAI_API_KEY` (raw `process.env`); Zod wins when both are set |
+| OpenAI | `OpenAIEmbeddingProvider` | `EMBEDDING_PROVIDER=openai`, `EMBEDDING_API_KEY` | Native `fetch`. Default model `text-embedding-3-small` (1536-dim), legacy env-arm bound to `https://api.openai.com/v1/embeddings`; the source can instead be a provider RECORD (server `/api/system/settings/embedding-config`): the record's `baseUrl` is used (Bearer only when a key is set) — any openai-typed provider, e.g. LM Studio/llmster (`http://llmster:1234/v1`), works for embeddings. The actual dimension is memoized from the first response vector (LM Studio models can have arbitrary dims); pre-embed default is the static map / 1536. Dual-path key channel for the env-arm: `EMBEDDING_API_KEY` (Zod) or `OPENAI_API_KEY` (raw `process.env`); Zod wins when both are set |
 | Ollama | `OllamaEmbeddingProvider` | `EMBEDDING_PROVIDER=ollama`, `OLLAMA_BASE_URL`, `OLLAMA_KEEP_ALIVE` | Official `ollama` (ollama-js) client via `getOllamaClient()`; `keep_alive` flows from `OLLAMA_KEEP_ALIVE` (default `10m`) so the model stays resident between batches. 404 returns an actionable error with `ollama pull` hint |
 
 Providers are cached in a `Map<string, EmbeddingProvider>` via `getEmbeddingProvider()` — keyed by `providerId:model` when a server provider record resolves, or `providerType:modelName` on the env fallback (`getLastEmbeddingConfig()` exposes the last resolved record for metering). Ollama model names (containing `:` or prefixed `ollama/`) are auto-detected even in `local`/`hf-local` mode. `checkEmbeddingModelAvailability()` verifies the 4-file on-disk cache layout (`config.json`, `tokenizer_config.json`, `tokenizer.json`, `onnx/model_quantized.onnx`) for the local and HF v4 providers so a missing model surfaces as a structured 503 instead of a silent 500.
@@ -253,13 +257,13 @@ Strategy pattern with the `VectorStoreProvider` interface (`addDocuments`, `sear
 | Qdrant | `QdrantProvider` | `VECTOR_DB_PROVIDER=qdrant`, `VECTOR_DB_URL`, `VECTOR_DB_API_KEY?` | Fully wired enterprise provider (REST/axios). Point IDs are deterministic **UUIDv5** (SHA-1 over `SIMMETRIC_CHAT_CHUNK_NAMESPACE` + chunk id); the logical `chunkId` rides in the payload. `ensureCollection` treats 409 as idempotent success (create-race); delete treats 404 as idempotent success. Requires `VECTOR_DB_URL` at construction |
 | pgvector | `PgVectorProvider` | `VECTOR_DB_PROVIDER=pgvector`, runtime config URL | Wired in `getVectorStore()`: `case "pgvector"` constructs `new PgVectorProvider(url)` and lazy-provisions (`initialize()` CREATE EXTENSION/TABLE/INDEX IF NOT EXISTS). URL arrives via runtime config from server `/api/system/settings/vector-db-config`, never from collector `DATABASE_URL`. Dim-mismatch policy: BLOCK + re-embed. Reuses `toPgVector`/`parseVectorDim` from `src/utils/pgvectorHelper.ts` |
 | Chroma | `ChromaProvider` | `VECTOR_DB_PROVIDER=chroma`, `VECTOR_DB_URL` | Uses the official `chromadb` npm SDK. Intended for mid-scale deployments. Requires `VECTOR_DB_URL` at construction (same as Qdrant) |
-| **Milvus** | `MilvusProvider` | `VECTOR_DB_PROVIDER=milvus`, `MILVUS_URL` (or `VECTOR_DB_URL` runtime config) | Official `@zilliz/milvus2-sdk-node` ^3.0.10 ↔ Milvus 2.6 LTS (pure-JS gRPC). Compose trio via `--profile milvus` (dedicated milvus+etcd+minio, pinned tags, official healthchecks). Contract is Qdrant-parity: per-workspace collections, the PK IS the logical chunk id `${documentId}-${chunkIndex}` (VarChar(256), `autoID:false` — upsert idempotent, NO uuidv5 mapping), `consistency_level: "Strong"` per-request (read-after-write vs the Bounded default), filters NARROW-only with the workspaceId arm MANDATORY (values parameterized via SDK `exprValues` — never raw interpolation), delete/get idempotent on missing collections, on-demand memoized `loadCollection`. The SDK nests the status on read arms — the provider normalizes nested/flat via `statusOf`/`statusSuccess` and fails LOUD on mutations. Air-gap: the client is constructed without a `trace` key (no OTel interceptor) and with `telemetry: { enabled: false }` (unit-pinned), because the SDK 3.0.x line enables client telemetry by default — disabling it keeps heartbeat/telemetry egress off the Milvus endpoint. URL chain: settings `VECTOR_DB_URL` > env `VECTOR_DB_URL` > env `MILVUS_URL` |
+| **Milvus** | `MilvusProvider` | `VECTOR_DB_PROVIDER=milvus`, `MILVUS_URL` (or `VECTOR_DB_URL` runtime config) | Official `@zilliz/milvus2-sdk-node` ^3.0.12 ↔ Milvus 2.6 LTS (pure-JS gRPC). Compose trio via `--profile milvus` (dedicated milvus+etcd+minio, pinned tags, official healthchecks). Contract is Qdrant-parity: per-workspace collections, the PK IS the logical chunk id `${documentId}-${chunkIndex}` (VarChar(256), `autoID:false` — upsert idempotent, NO uuidv5 mapping), `consistency_level: "Strong"` per-request (read-after-write vs the Bounded default), filters NARROW-only with the workspaceId arm MANDATORY (values parameterized via SDK `exprValues` — never raw interpolation), delete/get idempotent on missing collections, on-demand memoized `loadCollection`. The SDK nests the status on read arms — the provider normalizes nested/flat via `statusOf`/`statusSuccess` and fails LOUD on mutations. Air-gap: the client is constructed without a `trace` key (no OTel interceptor) and with `telemetry: { enabled: false }` (unit-pinned), because the SDK 3.0.x line enables client telemetry by default — disabling it keeps heartbeat/telemetry egress off the Milvus endpoint. URL chain: settings `VECTOR_DB_URL` > env `VECTOR_DB_URL` > env `MILVUS_URL` |
 
 `getVectorStore()` returns a module-level singleton; switching providers requires a process restart. `withRetry` (exponential backoff, 3 attempts) wraps the Qdrant REST calls in `vectorStore.ts`, the pgvector SQL/DDL in `pgVectorProvider.ts`, and the Milvus SDK calls in `milvusProvider.ts` — LanceDB and Chroma calls are not retried. Non-retryable errors (e.g. Qdrant 404 on a missing collection) are caught inside the retry fn so it does not loop forever.
 
 ## Environment variables
 
-Validated by Zod in `src/config/env.ts` (18 schema keys); invalid env causes `process.exit(1)` with an actionable diagnostic naming the resolved `.env` path and missing keys. The `.env` file is resolved by walking up from `__dirname` to the repo-root marker (`pnpm-workspace.yaml`), independent of the operator's `cwd` — **not** `process.cwd()` — with a cwd-adjacent fallback for packaged layouts (e.g. Tauri sidecar) that skip the root merge. The root `.env` is loaded by the zero-dependency `loadRootEnv()` from `@simmetric-chat/shared` (fills only keys absent from `process.env`; per-package `.env` override files have been removed).
+Validated by Zod in `src/config/env.ts` (18 schema keys); invalid env causes `process.exit(1)` with an actionable diagnostic naming the resolved `.env` path and missing keys. The `.env` file is resolved by walking up from `__dirname` to the repo-root marker (`pnpm-workspace.yaml`), independent of the operator's `cwd` — **not** `process.cwd()` — with a cwd-adjacent fallback for packaged layouts (e.g. Tauri sidecar) that skip the root merge. The root `.env` is loaded by the zero-dependency `loadRootEnv()` from `@simmetric-chat/shared` (fills only keys absent from `process.env`; per-package `.env` override files have been removed). Every collector schema key is classified in the shared `ENV_EDITOR_CLASSIFICATION` table — `src/__tests__/envEditorParity.test.ts` fails if a schema key is missing a classification.
 
 Rows marked **raw** are deliberately outside the Zod schema and read directly from `process.env`; `src/__tests__/rawEnvReads.test.ts` turns RED if any of them is absorbed into Zod, renamed, or its consumption site is removed (`SIM_INSTANCE_NONCE` is read raw too, but pinned by `listenHost.test.ts` instead).
 
@@ -278,8 +282,8 @@ Rows marked **raw** are deliberately outside the Zod schema and read directly fr
 | `OPENAI_API_KEY` | Conditional | — | **raw** alternative key channel for the `openai` env arm; `EMBEDDING_API_KEY` (Zod) wins when both are set |
 | `OLLAMA_BASE_URL` | No | `http://ollama:11434` | Ollama server URL when using Ollama embeddings |
 | `OLLAMA_KEEP_ALIVE` | No | `10m` | ollama-js `keep_alive` for warm KV cache between requests (guidance 5–30min; never `-1`/infinite) |
-| `XENOVA_CACHE_DIR` | No | `@huggingface/transformers` v4 default | **raw** on-disk cache directory for the `local` provider (air-gap: point outside `node_modules`; the v4 `_quantized` filenames match existing Xenova seeds) |
-| `HF_CACHE_DIR` | No | `@huggingface/transformers` default | **raw** on-disk cache directory for the HF v4 (`hf-local`) provider and the reranker fallback (air-gap: point outside `node_modules`) |
+| `XENOVA_CACHE_DIR` | No | `@huggingface/transformers` v4 default | **raw** on-disk cache directory for the `local` provider (falls back to `HF_CACHE_DIR`; air-gap: point outside `node_modules`; the v4 `_quantized` filenames match existing Xenova seeds) |
+| `HF_CACHE_DIR` | No | `@huggingface/transformers` default | **raw** on-disk cache directory for the HF v4 (`hf-local`) provider, the `local`-provider fallback when `XENOVA_CACHE_DIR` is unset, and the reranker fallback (air-gap: point outside `node_modules`) |
 | `HF_ALLOW_REMOTE_MODELS` | No | `true` | **raw** allow first-use model downloads from the HF hub for the `local` provider and the reranker (`hf-local` always sets `allowRemoteModels=false`); set `false` for air-gapped deployments with a pre-seeded cache |
 | `RERANKER_MODEL` | No | `Xenova/bge-reranker-base` | CrossEncoder model for `POST /api/ingest/rerank` (loaded via `@huggingface/transformers` v4 with `dtype: "q8"`) |
 | `RERANKER_CACHE_DIR` | No | `HF_CACHE_DIR` → HF default | On-disk cache directory for the reranker model (wins over `HF_CACHE_DIR`; air-gap: point outside `node_modules`) |
@@ -304,8 +308,9 @@ The collector has a dedicated Jest test suite under `src/__tests__/`:
 | `embeddings.test.ts` | `OllamaEmbeddingProvider` — actionable 404 error messages, generic non-404 errors, successful embedding response; `LocalEmbeddingProvider` cold-start `progress_callback` |
 | `embeddingsUsage.test.ts` | Cloud-embedding metering — `OpenAIEmbeddingProvider.embed` returns `{ embeddings, usage? }` with the response's `usage.prompt_tokens` per call; local/Ollama/HF arms omit `usage` (never a fabricated fallback row) |
 | `env.test.ts` | Env schema pins — `vectorDbProviderSchema` accepts `milvus` with the `lancedb` default invariant, `MILVUS_URL` optional/pass-through, schema declares the key; `COLLECTOR_SECRET` placeholder gate refuses the compose placeholder unless `ALLOW_PLACEHOLDER_SECRETS=1` and `NODE_ENV` is `development`/`test` |
-| `listenHost.test.ts` | Source pins for the desktop sidecar seams — `COLLECTOR_HOST` optional in the schema and threaded to `app.listen`; `SIM_INSTANCE_NONCE` echoed only to a loopback caller; `shutdownCollector` wired to SIGTERM/SIGINT (source-only, never imports `index.ts`) |
-| `envExampleParity.test.ts` | Collector `envSchema` ↔ root `.env.example` parity tripwire (shape-only introspection; one-way schema ⊆ file enforcement) |
+| `envEditorParity.test.ts` | Collector `envSchema` ↔ shared `ENV_EDITOR_CLASSIFICATION` parity — every collector schema key has a classification |
+| `listenHost.test.ts` | Source pins for the desktop sidecar seams — `COLLECTOR_HOST` optional in the schema and threaded to `app.listen`; `SIM_INSTANCE_NONCE` echoed only to a loopback caller; `shutdownCollector` wired to SIGTERM/SIGINT (source-only, never imports `index.ts`; `index.ts` also registers SIGBREAK) |
+| `envExampleParity.test.ts` | Collector `envSchema` ↔ root `.env.example` parity tripwire (shape-only introspection; 18-key sentinel; one-way schema ⊆ file enforcement; `OPENAI_API_KEY` stays a commented pointer) |
 | `rawEnvReads.test.ts` | Raw `process.env` channel behavioral guard — `HF_ALLOW_REMOTE_MODELS`, `XENOVA_CACHE_DIR`, `HF_CACHE_DIR`, reranker cache chain, `OPENAI_API_KEY` dual-path, `LOG_LEVEL`; turns RED if any raw read is absorbed into Zod |
 | `hfLocalEmbedding.airgap.test.ts` | HF v4 provider air-gap stance (`allowRemoteModels=false`, cache miss = hard error, dtype `q8`) |
 | `reranker.airgap.test.ts` | `CrossEncoderReranker` air-gap stance — no network on score, cache miss = hard error, sigmoid arithmetic, env stance, HF v4 `AutoModelForSequenceClassification`/`dtype: "q8"` API, DESC sort, batched pair alignment (7 tests) |
@@ -316,15 +321,15 @@ The collector has a dedicated Jest test suite under `src/__tests__/`:
 | `parserPdfMagicBytes.test.ts` | PDF magic-byte safeguard — text-like extensions whose first 1024 bytes carry `%PDF-` are re-routed to the PDF parser (AI-ACT.txt incident); non-PDF text degrades gracefully |
 | `parserXlsx.test.ts` | XLSX parser on a committed two-sheet fixture — `=== Sheet: <name> ===` headers, tab-separated rows, rich text/hyperlink/formula flattening; broken workbooks reject |
 | `zipGuard.test.ts` | ZIP expansion guard — declared ratio/absolute caps, truncated and decoy EOCD handling, ZIP64 refusal, streaming actual-expansion verification, legacy OLE pass-through |
-| `ingest.test.ts` | Route-level behavior (auth boundary, query `dimension` exposure, reembed idempotency + shared chunk-id, metadata stamping + query filters, boundary progress + cooperative cancellation with asserted axios notifies, `documentName` pass-through/fallback and YouTube transcript-derived naming) |
+| `ingest.test.ts` | Route-level behavior (auth boundary, query `dimension` exposure, `documentIds` allowlist forwarding/fail-closed/400 rejection, reembed idempotency + shared chunk-id, metadata stamping + query filters, boundary progress + cooperative cancellation with asserted axios notifies, `dispatchId` terminal-notify echo, `documentName` pass-through/fallback and YouTube transcript-derived naming) |
 | `ingest.rerank.test.ts` | `POST /api/ingest/rerank` — missing/wrong secret → 401, Zod 400, DESC sort with sigmoid scores, 500 on reranker failure |
 | `ollamaClient.test.ts` | `getOllamaClient()` Map-keyed lazy singleton (host\|timeoutMs\|auth cache key) |
 | `ollamaKeepAliveEnv.test.ts` | `OLLAMA_KEEP_ALIVE` Zod default (`10m`) and operator override passthrough |
-| `vectorStore.test.ts` | LanceDB/Qdrant provider behavior (409/404 idempotency, metadata pre-filter must-clauses, LanceDB filter degrade); `getVectorStore` Milvus switch arm |
+| `vectorStore.test.ts` | LanceDB/Qdrant provider behavior (409/404 idempotency, metadata pre-filter must-clauses, `documentIds` allowlist clauses + post-filter + empty fail-closed for both providers, LanceDB filter degrade); `getVectorStore` Milvus switch arm |
 | `chromaProvider.test.ts` | `ChromaProvider` unit tests with mocked chromadb SDK |
 | `pgvectorHelper.test.ts` | `toPgVector` serializer + `parseVectorDim` dim-mismatch guard |
-| `pgVectorProvider.test.ts` | `PgVectorProvider` unit tests — mocked `pg.Pool`: table-name derivation, dim-mismatch BLOCK, upsert/search/delete SQL shape, batch cap, `close()`, optional `registerTypes` |
-| `milvusProvider.test.ts` | **`MilvusProvider` unit suite (20 tests)** — SDK-mock harness: no-trace + telemetry-disabled construction pins, fail-loud initialize (connectPromise + checkHealth), upsert PK shape, Strong consistency arm, mandatory workspace filter + `exprValues` parameterization (hostile input), delete ×2 idempotent, empty-array no-op, getByDocumentId twins, memoized init + create-race, `statusOf` nested/flat response normalization (mocks mirror live-verified response shapes) |
+| `pgVectorProvider.test.ts` | `PgVectorProvider` unit tests — mocked `pg.Pool`: table-name derivation, dim-mismatch BLOCK, upsert/search/delete SQL shape, `documentIds` allowlist (ANY clause + post-filter, empty zero-query, absent unchanged), batch cap, `close()`, optional `registerTypes` |
+| `milvusProvider.test.ts` | **`MilvusProvider` unit suite (23 tests)** — SDK-mock harness: no-trace + telemetry-disabled construction pins, fail-loud initialize (connectPromise + checkHealth), upsert PK shape, Strong consistency arm, mandatory workspace filter + `exprValues` parameterization (hostile input), `documentIds` allowlist (IN arm + post-filter, empty fail-closed, absent unchanged), delete ×2 idempotent, empty-array no-op, getByDocumentId twins, memoized init + create-race, `statusOf` nested/flat response normalization (mocks mirror live-verified response shapes) |
 | `milvusProvider.integration.test.ts` | **LIVE twin** — read-after-write (Strong), upsert idempotency, filter matrix (foreign-ws / `documentTypes IN` / date-range), delete→get→re-delete, ghost arms, COSINE polarity — skip-guarded behind `MILVUS_AVAILABLE=true` + `MILVUS_TEST_URL` (the dev infra compose file `docker/docker-compose.infra.yml` publishes `127.0.0.1:19530`; the main compose file only exposes it on the compose network). The jest config carries the uuid@13 ESM `transformIgnorePatterns` allowlist |
 | `pgVectorProvider.integration.test.ts` | **LIVE twin** — real Postgres + pgvector on `localhost:5433`: upsert → search → delete round-trip, HNSW index on the cosine opclass, upsert idempotency, dim-mismatch BLOCK via `ALTER TABLE`; skip-guarded by `PGVECTOR_AVAILABLE` from `integration-globalSetup.cjs` |
 | `chromaProvider.integration.test.ts` | **LIVE twin** — real Chroma container: add/search round-trip, `workspaceId` filter, delete→re-delete idempotency, `getByDocumentId`, 404-as-empty on a missing collection; skip-guarded behind `CHROMA_AVAILABLE` |
@@ -370,6 +375,7 @@ shared ← server
 
 - The collector **only imports from `@simmetric-chat/shared`** (Zod schemas and types). It never imports server services, Prisma clients, or route handlers.
 - The main server forwards uploaded documents to the collector over HTTP and receives status callbacks in return (authenticated with `COLLECTOR_SECRET`).
+- The server sends its visible-document allowlist as `filters.documentIds`; the collector narrows every provider search to it (an empty allowlist short-circuits to zero results without embedding or querying).
 - This isolation allows the collector to run on a separate node or container with no Prisma/ORM access. The only direct database path is the optional pgvector vector-store provider, which receives its Postgres URL at runtime from the server — critical for air-gapped deployments.
 - The server performs hybrid search by combining collector vector results with PostgreSQL `tsvector` full-text results using Reciprocal Rank Fusion (RRF). The collector provides only the vector search half; it does not run `to_tsvector` or write to `document_chunks`.
 - The server calls `POST /api/ingest/rerank` post-RRF to re-score the fused candidate list with the collector's CrossEncoder (read-only, gated by `requireCollectorSecret` like every other route).

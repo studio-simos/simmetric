@@ -4,7 +4,7 @@
 
 Welcome to the Simmetric Chat documentation. This is a local-first, privacy-first AI chat workspace with RAG, RBAC, and full air-gap capability.
 
-This index is the hub for the project documentation: the 9 canonical docs (README, CONTRIBUTING, ARCHITECTURE, GETTING_STARTED, DEVELOPMENT, TESTING, CONFIGURATION, API, DEPLOYMENT), the WIDGET integration guide, and the reference, operations, and user-guide pages listed below. Seven documents link back here from a closing footer (GETTING_STARTED, DEVELOPMENT, WIDGET, ENTERPRISE_PLUGIN, CONNECTORS, MCP_MARKETPLACE, DEPENDENCIES); the others cross-reference each other inline. User guides are listed separately below.
+This index is the hub for the project documentation: the 9 canonical docs (README, CONTRIBUTING, ARCHITECTURE, GETTING_STARTED, DEVELOPMENT, TESTING, CONFIGURATION, API, DEPLOYMENT), the WIDGET integration guide, and the reference, operations, and user-guide pages listed below. Ten documents link back here from a closing footer (GETTING_STARTED, DEVELOPMENT, WIDGET, ENTERPRISE_PLUGIN, CONNECTORS, MCP_MARKETPLACE, DEPENDENCIES, SEARXNG, README, CONTRIBUTING); the others cross-reference each other inline. User guides are listed separately below.
 
 ---
 

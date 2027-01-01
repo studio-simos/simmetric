@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # Server Services
 
-This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — **155 modules** (top-level TypeScript service files) that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `pluginLoaderCore.ts` at boot, via the thin `enterpriseLoader.ts` facade).
+This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — **185 modules** (top-level TypeScript service files) that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `pluginLoaderCore.ts` at boot, via the thin `enterpriseLoader.ts` facade).
 
 ## Service Domains
 
@@ -84,7 +84,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 ### Ingestion & uploads
 
 - **`uploadDraftService.ts`** — `dispatchUploadDraft`, `dispatchRagLeg`, `dispatchKbLeg`, `dispatchKbLegUrl`, `enrichDraftWithLegStatus`. Fan-out of uploads to the collector RAG leg and the archive KB leg (`Promise.allSettled`; per-leg failure does not invalidate the other).
-- **`archiveImportService.ts`** — `dispatchCopyDocToArchive`, `dispatchUploadToArchive`, `handleArchiveImportCallback`, `assertDocumentReadAccess`. Feeds the collector's parse-only pipeline via HTTP with `COLLECTOR_SECRET`.
+- **`archiveImportService.ts`** — `dispatchCopyDocToArchive`, `dispatchUploadToArchive`, `handleArchiveImportCallback`. Feeds the collector's parse-only pipeline via HTTP with `COLLECTOR_SECRET`; document access is enforced via `assertDocumentAccess` from `accessService.ts`.
 - **`ocrJobService.ts`** — `createOcrJob`, `startOcrJob`, `updateJobProgress`, `completeOcrJob`, `failOcrJob`, `getOcrJob`, `getNextPendingJob`, `resetStaleJobs`, `getActiveJobCount`, `cleanupOrphanedRawFiles`. OCR job lifecycle (in-process via `ocr/ocrPipeline`, polled by `index.ts`'s interval — no collector HTTP call).
 
 ### Synthesis
@@ -106,7 +106,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 
 ### Schedulers & jobs (pg-boss cron, production boot)
 
-All schedulers run only when `getBoss()` is non-null; otherwise they log a warn and skip (no fallback timers). Registered in `index.ts`'s `NODE_ENV === "production"` boot block:
+All schedulers run only when `getBoss()` is non-null; otherwise they log a warn and skip (no fallback timers). Registered in `index.ts`'s `NODE_ENV === "production"` boot block (except `archiveConsistencyService`, which registers unconditionally):
 
 - **`jobQueue.ts`** — `startJobQueue`, `stopJobQueue`, `getBoss`, `schedule`, `createQueue`. pg-boss singleton with its own `pg.Pool` (never touches the Prisma adapter pool); `start()` failure degrades to `null` without throwing.
 - **`chatMessageReaperJob.ts`** — `initChatMessageReaperScheduler`, `runReaperCycle`. Daily 03:00 chat-message retention reaper (retention settings, hard delete of expired messages).
@@ -115,7 +115,7 @@ All schedulers run only when `getBoss()` is non-null; otherwise they log a warn 
 - **`synthesisReaperJob.ts`** — `initSynthesisReaperScheduler`, `runSynthesisReaperCycle`. 15-min reaper flipping orphaned `PROCESSING` runs to `FAILED`.
 - **`mcpReaperJob.ts`** — `initMCPReaperScheduler`, `runReaperCycle`, `runReconnectCycle`. 5-min probe of MCP connections (`listTools`), disconnects stale ones, reconnects enabled.
 - **`mcpHealthCheckJob.ts`** — `initMCPHealthCheckScheduler`, `runHealthCheckCycle`, `pingMCPServer`.
-- **`archiveConsistencyService.ts`** — `initWikiConsistencyScheduler`, `runWikiConsistencyCheck`, `reindexDriftedPages`. Wiki index consistency drift check.
+- **`archiveConsistencyService.ts`** — `initWikiConsistencyScheduler`, `runWikiConsistencyCheck`, `reindexDriftedPages`. Wiki index consistency drift check. Registered unconditionally in `index.ts` (runs in dev and production).
 
 ### MCP
 
@@ -166,7 +166,7 @@ await redis.set(`key`, value, "EX", ttl);
 }
 ```
 
-The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 17 pg-boss scheduler initializers registered inside the production-only block at `packages/server/src/index.ts:1524-1578` (13 cron jobs + 4 one-shot queue consumers; other schedulers — OCR pipeline, synthesis pipeline, connector poll, wiki consistency — register outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
+The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 17 pg-boss scheduler initializers registered inside the production-only block at `packages/server/src/index.ts:1182-1251` (14 cron-schedule initializers + 3 pure one-shot queue consumers; other schedulers — OCR pipeline, synthesis pipeline, connector poll, wiki consistency — register outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
 
 ### Pattern 3 — Agent skills consume services directly
 

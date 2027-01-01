@@ -72,7 +72,7 @@
 ### Task 3: Frontend loader with same-origin fetch + explicit error state
 
 **Files:**
-- Create: `packages/frontend/src/lib/wasm-loader.ts` — `loadWasmCore(): Promise<WasmCoreModule>`; builds the URL as `${basePath}/wasm/simmetric_wasm_core_bg.wasm` (same origin, respecting the existing `base-path.ts` helper), fetches it, uses `WebAssembly.instantiateStreaming` with a manual-bytes fallback; on any failure returns a typed error, never throws across the app boundary.
+- Create: `packages/frontend/src/lib/wasm-loader.ts` — `loadWasmCore(): Promise<WasmCoreLoadResult>`; builds the URL as `${basePath}/wasm/simmetric_wasm_core_bg.wasm` (same origin, respecting the existing `base-path.ts` helper), fetches it, uses `WebAssembly.compileStreaming` with a manual-bytes fallback; on any failure returns a typed error, never throws across the app boundary.
 - Create: `packages/frontend/public/wasm/` — populated at build time by a small copy step in the frontend build (or Vite `publicDir` plugin): copies `packages/wasm-core/pkg/*.wasm` there. Verify no other asset lands there.
 - Modify: `packages/frontend/package.json` build script — prepend the wasm copy step before `vite build`.
 - Modify: one consumer (e.g. `components/chat/dlp-notice.tsx` or the DLP settings panel) — call the loader, `new DlpEngine()`, and on load error render a localized error state.

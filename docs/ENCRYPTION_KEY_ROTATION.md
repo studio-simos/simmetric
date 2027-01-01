@@ -115,10 +115,12 @@ marker.
 | `backupDestination.config` | `backup_destinations.config` | **YES** (`deletedAt DateTime?`) | All rows visited, **including `deletedAt IS NOT NULL`** — one of two soft-deletable registry tables (the other is `chat_connectors`); tombstones still brick a restore if the old key is removed. |
 | `userProviderKey.apiKeyEncrypted` | `user_provider_keys.apiKeyEncrypted` | NO | Per-user provider keys, all rows visited. |
 | `mCPConnection.credentialsEncrypted` | `mcp_connections.credentialsEncrypted` | NO | MCP OAuth credential blobs, all rows visited. |
+| `mCPConnection.oauthClientSecretEncrypted` | `mcp_connections.oauthClientSecretEncrypted` | NO | Per-connection MCP OAuth client secret (nullable), all rows visited. |
 | `chatConnector.botTokenEncrypted` | `chat_connectors.botTokenEncrypted` | **YES** (`deletedAt DateTime?`; registry sets `includeDeleted: false`) | Connector bot tokens, all rows visited (the sweep applies no `deletedAt` filter). |
 | `chatConnector.configEncrypted` | `chat_connectors.configEncrypted` | **YES** (`deletedAt DateTime?`; registry sets `includeDeleted: false`) | Per-platform connector config (incl. signing/app secrets), all rows visited (the sweep applies no `deletedAt` filter). |
 | `pluginInstall.licenseKeyEncrypted` | `plugin_installs.licenseKeyEncrypted` | NO | Plugin license material, all rows visited. |
 | `dlpEntity.originalEncrypted` | `dlp_entities.originalEncrypted` | NO | DLP original plaintext, all rows visited. |
+| `chatSecret.originalEncrypted` | `chat_secrets.originalEncrypted` | NO | Original plaintext of a redacted local-chat secret, all rows visited. |
 | `ssoConfig.clientSecretEncrypted` | `sso_configs.clientSecretEncrypted` | NO | Enterprise SSO client secret, all rows visited. |
 | `ssoConfig.ldapBindPasswordEncrypted` | `sso_configs.ldapBindPasswordEncrypted` | NO | Enterprise LDAP bind password, all rows visited. |
 | `mfaCredential.secretEncrypted` | `mfa_credentials.secretEncrypted` | NO | Active MFA TOTP secret (nullable until enrollment confirm), all rows visited. |

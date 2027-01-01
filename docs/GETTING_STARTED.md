@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # Getting Started
 
-This guide walks you through installing Simmetric Chat from source, configuring the environment, initializing the database, building the Rust WASM core and native addon, and starting all four services for local development. Simmetric Chat is a local-first AI chat workspace with RAG, RBAC, and an embeddable widget — defaulting to fully local components (Ollama LLM, LanceDB vector store, local embeddings).
+This guide walks you through installing Simmetric Chat from source, configuring the environment, initializing the database, building the Rust WASM core and native addon, and starting all four services for local development. Simmetric Chat is a local-first AI chat workspace with RAG, RBAC, web search (SearXNG/Tavily), and an embeddable widget — defaulting to fully local components (Ollama LLM, LanceDB vector store, local embeddings).
 
 ---
 
@@ -59,7 +59,7 @@ pnpm install
 
 ### 2. Configure the environment
 
-The repo-root `.env` is the **single runtime config** — every package (server, collector, widget) reads it; there are no per-package runtime `.env` files and none are read. (The one per-package env file left is `packages/server/.env.test`, tracked and used only by the test suites.) Resolution order: `process.env` > root `.env` > code default.
+The repo-root `.env` is the **single runtime config** — every package (server, collector, widget) reads it; there are no per-package runtime `.env` files and none are read. (The one per-package env file left is `packages/server/.env.test`, tracked and used only by the test suites. A stray, gitignored `packages/server/.env` is never read by the service runtime, but the Prisma CLI paths — `packages/server/prisma/seed.ts` and `packages/server/prisma.config.ts` both import `dotenv/config` — load the working-directory `.env`, so `pnpm --filter server db:seed` can pick one up; delete it if present.) Resolution order: `process.env` > root `.env` > code default.
 
 ```bash
 cp .env.example .env
@@ -90,7 +90,9 @@ Key facts about the root `.env`:
 - **`WIDGET_API_KEY`** is required by the widget service's own Zod schema — the widget process exits without it. Any random string works: at server boot the value is registered as an API key owned by the `widget-service` account (idempotent). If you do not need the widget, the other three services run fine while the widget one is down.
 - **`DATABASE_URL`** has a code default of `postgresql://simmetricchat:simmetricchat@host.docker.internal:5432/simmetricchat`. When running the Node services host-native against Dockerized Postgres (the common local setup), use `localhost:5432` instead — pick whichever host matches where Postgres is running.
 - **`ENCRYPTION_KEY`** is optional in development (dev falls back to a `scryptSync(JWT_SECRET)` derivation) and required in production — the Docker entrypoint provisions and persists one in the `server-storage` volume when not supplied.
-- **`API_KEY_HMAC_SECRET`** is optional in the env schema, but the standard setup above makes it mandatory: boot-time `seedWidgetApiKey()` hashes `WIDGET_API_KEY` with `getHmacSecret()`, which throws when the secret is absent. That call is awaited inside the `app.listen` callback (`packages/server/src/index.ts`), so the listener is already bound when it throws; the outer boot handler then reports it as `[server] Database connection failed` and exits. It must decode to exactly 32 bytes — generate it with `openssl rand -base64 32`. In the production container the entrypoint auto-provisions it (see [Docker alternative](#docker-alternative)); the manual value is what host-native development needs.
+- **`API_KEY_HMAC_SECRET`** is optional in the env schema, but the standard setup above makes it mandatory: startup `seedWidgetApiKey()` hashes `WIDGET_API_KEY` with `getHmacSecret()`, which throws when the secret is absent or does not decode to exactly 32 bytes. That call runs in the awaited pre-bind boot chain (`packages/server/src/services/bootServer.ts`), so the server exits with `[server] boot_failed` before the port opens (the boot handler logs it as `[server] Database connection failed` first). Generate it with `openssl rand -base64 32`. In the production container the entrypoint auto-provisions it (see [Docker alternative](#docker-alternative)); the manual value is what host-native development needs.
+- **`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`** are required whenever `NODE_ENV=production` — including the Docker paths (the stock Compose stack, the all-in-one image, Coolify), which run the server with `NODE_ENV=production` (the pure-Docker dev override switches it to `development`). The server's push router resolves the pair at module load and refuses to boot when either key is missing (`[push] VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be set in production`). Development and test keep the ephemeral auto-generated pair with a warning, so host-native `pnpm dev` boots without them. Generate a persistent pair once with `npx web-push generate-vapid-keys` and paste both values into the root `.env`; the desktop app generates and stores its own pair.
+- **Web search keys are optional.** `ALLOW_WEB_SEARCH` defaults to `false` (the chat-side `web_search` skill stays off until an admin enables it in Settings → Runtime parameters or sets the env var). `SEARXNG_URL` defaults to `http://localhost:8888` for host-native dev; both compose files set the literal internal `http://searxng:8080` on the server. `SEARXNG_SECRET` overrides the SearXNG container's `server.secret_key` (generate with `openssl rand -hex 32`; never define it empty); `TAVILY_API_KEY` is the optional fallback. The Settings → Web search panel offers a `SearXNG (internal)` preset and a connectivity test that runs even while chat web search is off. See [SEARXNG.md](SEARXNG.md).
 - **Scaffolding placeholders are refused at boot.** `.env.example` ships `JWT_SECRET` and `COLLECTOR_SECRET` as `<sostituire-con-valore-generato>`, and the stock compose defaults them to `change-me-in-production`. Both the server and the collector reject either string (`PLACEHOLDER_SECRETS` in `packages/shared/src/constants/secrets.ts`): unconditionally when `NODE_ENV=production`, and in development unless `ALLOW_PLACEHOLDER_SECRETS=1` is set **and** `NODE_ENV` is explicitly `development` or `test`. Generating real values as shown above is what keeps boot green. See [CONFIGURATION.md](CONFIGURATION.md).
 - **`LICENSE_KEY`** is optional — absent means Community build.
 - The root `.env.example` documents every schema key of every package. It is split into five major sections — Shared/bootstrap (cross-service), `[server]`, `[collector]`, `[widget]`, and a raw-read pointer section — and within them into ~25 topical subsections (Runtime, Service URLs & ports, Database, Shared secrets, LLM provider, Embedding/vector store, Storage provider, SMTP, …). Individual key lines also carry a `[server]` / `[collector]` / `[widget]` (or combination) applicability tag. For the full variable reference, see [CONFIGURATION.md](CONFIGURATION.md).
@@ -118,7 +120,7 @@ The same file carries opt-in vector-store profiles for the non-default providers
 ```bash
 pnpm db:generate          # prisma generate + the Prisma 7 / pnpm symlink fix (packages/server/scripts/fix-prisma-pnpm.cjs)
 pnpm db:migrate           # applies all pending migrations (prisma migrate dev)
-pnpm db:seed              # optional — seeds RBAC roles+permissions, menu sections, MCP catalog, provider presets, system config, widget-service account, admin + demo user (demo user is dev/test only; templates are seeded at server boot)
+pnpm db:seed              # optional — seeds RBAC roles+permissions, menu sections, MCP catalog, provider presets, system config, widget-service account, built-in DLP patterns, admin + demo user (demo user is dev/test only; templates are seeded at server boot)
 ```
 
 `pnpm db:migrate` and `pnpm db:seed` are the root wrappers over `pnpm --filter server db:migrate` / `pnpm --filter server db:seed` — use either form.
@@ -157,14 +159,14 @@ This runs `turbo dev`, which starts the four services below in parallel plus `@s
 
 | Service | Port | Purpose |
 |---------|------|---------|
-| Frontend | `:5173` | TanStack Start + Nitro dev server (SSR, `vite dev`). Proxies `/widget/` and the widget-service subtrees `/api/{sessions,config,chat,lead}` to `:3211`; the remaining `/api` paths (plus `/avatars`, `/branding`, `/webstudio`) go to `:3000`. The proxy is registered before the Nitro handler. The production artifact is `.output/` and `vite preview` serves it on the same port for E2E |
+| Frontend | `:5173` | TanStack Start SSR dev server (`vite dev`; the Nitro plugin is registered only for build/preview). The proxy map (`packages/frontend/src/lib/dev-proxy.ts`) sends `/widget/` and the widget-service subtrees `/api/{sessions,config,chat,lead}` to `:3211`; the remaining `/api` paths (plus `/avatars`, `/branding`, `/webstudio`) go to `:3000`. In dev the map is Vite's `server.proxy`; for `vite preview` the same map is a middleware registered before the Nitro handler. The production artifact is `.output/` and `vite preview` serves it on the same port (`:5173`) for E2E |
 | Server | `:3000` | Express 5 API (Swagger UI at `/api-docs`) |
 | Collector | `:3210` | Document parse/chunk/embed pipeline |
 | Widget | `:3211` | Embeddable widget service |
 
 The server boots slowly the first time (Prisma connect, auto-seed, license init, pg-boss schedulers). The frontend's dev proxy (`packages/frontend/src/lib/dev-proxy.ts`, wired from `vite.config.ts`) retries connection failures for a few seconds — give the server a moment before assuming it is down.
 
-> **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12, and an AppImage for Fedora 45. A desktop bundle is not a one-command build: after `pnpm build`, stage the pinned runtime payload with `pnpm tauri:prepare` (pinned Node 26.13.1 / PostgreSQL 19 artifacts under `src-tauri/runtime` and `src-tauri/binaries`) and then run `pnpm tauri:build` — the release workflow runs exactly `pnpm build` → `node scripts/tauri/prepare-desktop.cjs` → `pnpm tauri build --bundles deb,appimage`. The `beforeDevCommand` hook starts the server and collector dev watchers, and the shell's `devUrl` is the frontend dev server on `:5173`, so `pnpm tauri:dev` expects the frontend dev server to be running. `pnpm tauri` forwards to the Tauri CLI. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
+> **Desktop (Tauri) — supported.** The desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, so it needs no Docker, external database or package repository. Artifacts: Linux x64 (`.deb` and AppImage for Ubuntu 22.04/Debian 12; AppImage for Fedora 45), Windows x64 (NSIS installer with offline WebView2), and macOS 14+ arm64 (`.dmg` containing `.app`; the macOS x64 target is parked). A desktop bundle is not a one-command build: after `pnpm build`, stage the pinned runtime payload with `pnpm tauri:prepare` (`node scripts/tauri/prepare-desktop.cjs`; pinned Node 26.13.1 / PostgreSQL 19.0 + pgvector 0.8.7 artifacts under `src-tauri/runtime` and `src-tauri/binaries`; pass `--target windows-x64` or `--target macos-arm64` for those platforms — staging must run natively on the target OS) and run `pnpm tauri:build`. The release workflow runs `pnpm build` → `node scripts/tauri/prepare-desktop.cjs` → `pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles deb,appimage` for Linux (with the Windows NSIS and macOS `.dmg` jobs on their own runners). The `beforeDevCommand` hook starts the server and collector dev watchers (`pnpm --filter server dev & pnpm --filter collector dev & sleep 3`), and the shell's `devUrl` is the frontend dev server on `:5173`, so `pnpm tauri:dev` expects the frontend dev server to be running. `pnpm tauri` forwards to the Tauri CLI. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
 
 Verify health:
 
@@ -183,7 +185,7 @@ Open **http://localhost:5173**. Which login flow you get depends on how the data
 - Username: `admin`
 - Password: `admin123`
 
-The seeded account carries `mustChangePassword=true`, so the first login **forces a password rotation** before you can use the app. The seed also creates a demo `user` / `user123` account — also with `mustChangePassword=true`, so its first login forces a rotation too — and a `widget-service` account that authenticates only via API key. The demo account is **development/test only**: `packages/server/prisma/seed.ts` skips it when `NODE_ENV=production` (each production container boot runs `prisma db seed`). The hardcoded `admin` row is likewise development-only: the seed skips it under `NODE_ENV=production`, and a production boot that finds an existing `admin` still on the published `admin123` rotates it to a random one-time password written to a `0600` file — read it, log in, change it, then delete the file.
+The seeded account carries `mustChangePassword=true`, so the first login **forces a password rotation** before you can use the app. The seed also creates a demo `user` / `user123` account — also with `mustChangePassword=true`, so its first login forces a rotation too — and a `widget-service` account that authenticates only via API key. The demo account is **development/test only**: `packages/server/prisma/seed.ts` skips creating it when `NODE_ENV=production` and neutralizes an existing demo row that still authenticates with the published default (the Compose server entrypoint runs `prisma db seed` on every boot). The hardcoded `admin` row is likewise development-only: the seed skips it under `NODE_ENV=production`, and a production boot that finds an existing `admin` still on the published `admin123` rotates it to a random one-time password written to a `0600` file — read it, log in, change it, then delete the file.
 
 **Setup wizard path (fresh database, no seed):** the frontend detects the wizard mode from `GET /api/system/is-initialized` and renders a 4-step setup wizard instead of the login page: create the admin account, pick an LLM provider (Ollama default), pick a vector DB (LanceDB default), and confirm. The wizard-created admin does **not** require a password rotation — the wizard password is the first password. The wizard also closes self-service registration.
 
@@ -200,11 +202,13 @@ ollama serve   # if the daemon is not already running
 
 For host-native development, set `OLLAMA_BASE_URL=http://localhost:11434` in the root `.env` (the `.env.example` ships with the Docker-network value `http://ollama:11434`).
 
+Optional: to enable web search, pick the engine in **Settings → Web search** (use the `SearXNG (internal)` preset in Docker) and turn on `ALLOW_WEB_SEARCH` in **Settings → Runtime parameters**; **Test web search** verifies the SearXNG instance before you enable it. See [SEARXNG.md](SEARXNG.md).
+
 ---
 
 ## Docker alternative
 
-To run the entire stack containerized in one network (frontend, server, collector, widget, PostgreSQL 19 with pgvector, Redis 7, Ollama, and the always-on MinIO + searXNG sidecars):
+To run the entire stack containerized in one network (frontend, server, collector, widget, PostgreSQL 19 with pgvector, Redis 7, Ollama, and the always-on MinIO + internal searXNG sidecars):
 
 ```bash
 docker compose --env-file .env -f docker/docker-compose.yml up --build -d
@@ -214,10 +218,11 @@ Open **http://localhost** once the `frontend` container is healthy — nginx pub
 
 - The root `.env` is injected via `env_file` into the server, collector, and widget containers only; the frontend container has no `env_file` entry and receives only two compose-interpolated values — `MAX_UPLOAD_SIZE_MB` and `SSR_API_ORIGIN` (default `http://server:3000`, used by the Nitro SSR process solely for `GET /api/auth/auth-config` so the first response paints the right language; an internal URL, not a secret) — and the remaining services define no `env_file` either. Inside the compose network the server reaches Postgres as `postgres:5432`.
 - **Compose interpolation needs `--env-file .env`.** The stock file sets `JWT_SECRET=${JWT_SECRET:-change-me-in-production}` and `COLLECTOR_SECRET=${COLLECTOR_SECRET:-change-me-in-production}` on the containers, and those `environment:` entries override the values coming from `env_file`. The placeholder guard then rejects the scaffolding strings — production unconditionally, development unless `ALLOW_PLACEHOLDER_SECRETS=1` is also set — so a compose run that does not read the root `.env` (or whose `.env` still holds the `.env.example` placeholders) crash-loops. Always pass `--env-file .env` with real secrets. The entrypoint auto-provisions only `ENCRYPTION_KEY` and `API_KEY_HMAC_SECRET`.
+- **VAPID keys are required on this path.** The stock Compose stack runs the server with `NODE_ENV=production`, and its push router refuses to boot without `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`. Generate a persistent pair once (`npx web-push generate-vapid-keys`) and put both values in the root `.env` before the first start — the entrypoint does not provision them. The all-in-one image also runs with `NODE_ENV=production` and has the same requirement.
 - Migrations and the seed run automatically on server-container startup via `docker/entrypoint-server.sh` (`prisma generate` → `prisma migrate deploy` → `prisma db seed`), so the manual `db:generate` / `db:migrate` / `db:seed` steps are not needed on this path. The same entrypoint sources `docker/provision-encryption-key.sh`, which auto-provisions and persists `ENCRYPTION_KEY` and `API_KEY_HMAC_SECRET` in the `server-storage` volume when either is unset, and refuses to continue if provisioning fails.
 - Both Rust artifacts are compiled inside the images, so the Docker path needs no host Rust toolchain: `docker/Dockerfile.frontend` builds the browser WASM in a digest-pinned `rust:1.99-alpine` stage with wasm-pack 0.15.1, and `docker/Dockerfile.server` builds the musl native RRF addon in its own digest-pinned `rust:1.99-alpine` stage.
 - Ollama **is** containerized in the default compose file (`simmetric-chat-ollama`, activated 2026-09-08 — the provider "fetch failed" recovery and the Ollama Cloud login both require a real Ollama container on the compose network; the host daemon binds 127.0.0.1 and is unreachable from containers). The container has its own model volume — host-downloaded models do not appear there; pull via the app UI or `docker exec simmetric-chat-ollama ollama pull <model>`.
-- Redis starts automatically and is wired into the server and widget containers via `REDIS_URL=redis://redis:6379` (it enables the horizontal-scaling layer; host-native `pnpm dev` runs fine without Redis). **A plain `docker compose up` also starts MinIO and searXNG** — neither carries a `profiles:` key, and MinIO publishes host ports 9000/9001. The opt-in providers (`lmstudio` — a headless LM Studio daemon on the compose network; `milvus` — a dedicated Milvus+etcd+minio vector-store trio) are **commented out** in the stock `docker/docker-compose.yml`: their service blocks ship disabled, so `--profile lmstudio` / `--profile milvus` start nothing until you uncomment the `lmstudio` block and the `milvus`-trio block (each is preceded by a comment naming its profile). Nothing depends on the always-on pair: MinIO serves the `STORAGE_PROVIDER=s3` arm and searXNG is an optional self-hosted web-search backend enabled via `SEARXNG_URL`; Milvus is the 5th selectable vector-DB provider (after LanceDB, Qdrant, pgvector, and Chroma).
+- Redis starts automatically and is wired into the server and widget containers via `REDIS_URL=redis://redis:6379` (it enables the horizontal-scaling layer; host-native `pnpm dev` runs fine without Redis). **A plain `docker compose up` also starts MinIO and searXNG** — neither carries a `profiles:` key. MinIO publishes host ports `${MINIO_PORT:-9000}` / `${MINIO_CONSOLE_PORT:-9001}` and serves the `STORAGE_PROVIDER=s3` arm. The `searxng` container is pinned (`searxng/searxng:2026.12.29-66aa12c6f`), internal-only (`expose: 8080`, never published to the host), carries no compose startup dependency, and takes its configuration from the versioned read-only files in `docker/searxng/`; the server reaches it through the literal `SEARXNG_URL=http://searxng:8080`. Web search stays off until an admin enables `ALLOW_WEB_SEARCH` (Settings → Runtime parameters or env), and `SEARXNG_SECRET` overrides SearXNG's `server.secret_key` inside the container (generate a non-empty value with `openssl rand -hex 32` for shared deployments; never define `SEARXNG_SECRET=` empty — SearXNG applies the override on presence). The opt-in providers (`lmstudio` — a headless LM Studio daemon on the compose network; `milvus` — a dedicated Milvus+etcd+minio vector-store trio) are **commented out** in the stock `docker/docker-compose.yml`: their service blocks ship disabled, so `--profile lmstudio` / `--profile milvus` start nothing until you uncomment the `lmstudio` block and the `milvus`-trio block (each is preceded by a comment naming its profile). Milvus is the 5th selectable vector-DB provider (after LanceDB, Qdrant, pgvector, and Chroma).
 - For pure-Docker development (source mounts + hot reload instead of host-native `pnpm dev`), layer the dev override on top of the base file:
 
   ```bash
@@ -271,11 +276,23 @@ echo "WIDGET_API_KEY=$(openssl rand -hex 32)" >> .env
 
 ### Server exits at boot: `API_KEY_HMAC_SECRET is required when API keys are used`
 
-You set `WIDGET_API_KEY` (the standard setup) but not `API_KEY_HMAC_SECRET`. Boot-time `seedWidgetApiKey()` computes the HMAC digest of the widget key via `getHmacSecret()`, which throws when the secret is absent — the outer boot handler surfaces this as `[server] Database connection failed` and exits 1. Generate a base64 32-byte key and restart:
+You set `WIDGET_API_KEY` (the standard setup) but not `API_KEY_HMAC_SECRET` (or the value does not decode to exactly 32 bytes). Startup `seedWidgetApiKey()` computes the HMAC digest of the widget key via `getHmacSecret()`, which throws; the pre-bind boot chain logs `[server] Database connection failed` and then `[server] boot_failed` and exits 1 before the port opens. Generate a base64 32-byte key and restart:
 
 ```bash
 echo "API_KEY_HMAC_SECRET=$(openssl rand -base64 32)" >> .env
 ```
+
+### Docker server exits at boot: `[push] VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be set in production`
+
+The stock Compose stack and the all-in-one image run the server with `NODE_ENV=production`, and its push router resolves the VAPID pair at module load. Host-native `pnpm dev` does not need them (development/test falls back to an ephemeral pair with a warning). Generate a persistent pair once with `npx web-push generate-vapid-keys`, add both `VAPID_PUBLIC_KEY=...` and `VAPID_PRIVATE_KEY=...` lines to the root `.env`, then recreate the server container:
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate server
+```
+
+### Web search returns nothing, or the admin test reports `connection_refused` / `dns` / `json_disabled`
+
+`web_search` is off by default (`ALLOW_WEB_SEARCH=false`): enable it in Settings → Runtime parameters (or set `ALLOW_WEB_SEARCH=true`). Configure the engine in Settings → Web search — pick `SearXNG (internal)` in Docker (it fills `http://searxng:8080`), or point at your own SearXNG in host-native dev (the env default is `http://localhost:8888`, where nothing listens unless you run one). **Test web search** calls `POST /api/system/settings/web-search-test` and returns a closed code with a remedy — it is not gated by `ALLOW_WEB_SEARCH`, so you can diagnose SearXNG before enabling the skill. Never set `SEARXNG_SECRET=` empty: SearXNG applies the override on presence and an empty value blanks `server.secret_key`. All result codes and remedies are in [SEARXNG.md](SEARXNG.md).
 
 ### Chat returns no response or `ollama: connection refused`
 
@@ -309,7 +326,7 @@ pnpm wasm:build
 
 `vite dev` resolves the `@wasm-core` alias to `packages/wasm-core/pkg/simmetric_wasm_core.js`; if that file is missing the dev server still boots (its `dev` script runs `copy-wasm.mjs --if-present`), but Vite logs an unresolved-import error for the `@wasm-core` alias and WASM-backed pages report the localized wasm-failure state (`{ ok: false, error: "wasm-load-failed" }`). (The frontend `lint`/`typecheck`/`test` tasks also need the build, but turbo produces it for them.) `pnpm check:wasm` reports which expected `pkg/` artifact is absent.
 
-### Server fails on import: `Cannot find module .../packages/wasm-core-node/native/rrf.node`
+### Server fails on import: `Native RRF addon not found (packages/wasm-core-node/native/rrf.node)`
 
 The server imports the native RRF addon at module load and has no TypeScript fallback. Turbo builds it for `server#build`/`server#test`/`server#dev`, but direct package commands and the E2E suite bypass turbo. Build it once:
 
@@ -325,7 +342,7 @@ Prisma 7 + pnpm needs a manual symlink inside `@prisma/client`. The `db:generate
 
 ### Docker stack: the `frontend` container fails to start nginx
 
-The gitignored `docker/docker-compose.override.yml` bind-mounts the absolute host path `/home/simos/dev-certs/simmetric` over `/etc/nginx/certs`. That path exists only on the original author's machine; elsewhere — if the override is picked up — the container starts without `/etc/nginx/certs/selfsigned.crt` and nginx fails its config load. The stock `docker/docker-compose.yml` has no such mount and falls back to the image's self-signed certificate. Remove the mount (or delete the override), or point it at your own certificate directory (the expected layout is an mkcert wildcard for `*.app.localhost`).
+The gitignored `docker/docker-compose.override.yml` may bind-mount an absolute host certificate directory over `/etc/nginx/certs` (and inject a dev-only claim secret for the server). That path exists only on the original author's machine; elsewhere — if the override is picked up — the container starts without `/etc/nginx/certs/selfsigned.crt` and nginx fails its config load. The stock `docker/docker-compose.yml` has no such mount and falls back to the image's self-signed certificate. Remove the mount (or delete the override), or point it at your own certificate directory (the expected layout is an mkcert wildcard for `*.app.localhost`).
 
 ### Setup wizard does not appear (login page shows instead)
 
@@ -341,7 +358,10 @@ The wizard only renders on a fresh install with no admin user. If you ran `pnpm 
 - [TESTING.md](TESTING.md) — test framework, integration harness, E2E, CI pipeline
 - [USAGE.md](USAGE.md) — user guide: chat, documents, widgets, settings, analytics
 - [PRIVACY_LEDGER.md](PRIVACY_LEDGER.md) — the online/local request ledger (what left the machine and when)
+- [SEARXNG.md](SEARXNG.md) — self-hosted SearXNG deployment, secret, admin test, and error codes
+- [MCP_MARKETPLACE.md](MCP_MARKETPLACE.md) — MCP marketplace catalog, availability states, and connection flow
 - [DEPLOYMENT.md](DEPLOYMENT.md) — containerized and air-gap deployment
+- [TAURI_DESKTOP.md](TAURI_DESKTOP.md) — desktop app install, data directory, and build
 - [ADMIN.md](ADMIN.md) — RBAC setup, roles, and license management
 - [WIDGET.md](WIDGET.md) — embeddable chat widget integration guide
 - [Documentation index](INDEX.md) — hub for all docs

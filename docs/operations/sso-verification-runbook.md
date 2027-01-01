@@ -112,9 +112,9 @@ Discovery URL (behind the TLS proxy): `https://localhost:8443/realms/simmetric-c
 > `await initSamlStrategy(ctx)` at `sso.ts:78-101`, commented "registers the passport strategy
 > WITHOUT a server restart" (`passport.use` overwrites by name). Switching away from SAML calls
 > `unloadSamlStrategy()` instead. Boot-time init remains as a fallback
-> (`initSamlStrategy(ctx)` — `simmetric-enterprise/src/index.ts:186-188`).
+> (`initSamlStrategy(ctx)` — `simmetric-enterprise/src/index.ts:203-205`).
 > The SSO routes moved to the enterprise package in Phase 143 (EPA-03; community
-> `packages/server/src/index.ts:169-173` (further move notes at `:203-204`, `:894-896`, `:1003-1006`) confirms the move).
+> `packages/server/src/index.ts:167-168` confirms the move).
 > Lifecycle failures are fail-open: the config IS saved and the failure is logged — check for
 > `[sso] SAML strategy re-init failed after config save (strategy torn down, config saved)` in the server log, or the
 > boot-time `[enterprise] SAML strategy init failed`.
@@ -253,7 +253,7 @@ wired into `samlStrategy.ts` — out of scope for this phase.
 
 | Failure | Symptom | Resolution |
 |---------|---------|------------|
-| SAML routes 400 after config | Strategy not initialized | The PUT handler re-inits in-process (`sso.ts:78-101`); check the server log for `[sso] SAML strategy re-init failed after config save (strategy torn down, config saved)`. If the failure is at boot, check `[enterprise] SAML strategy init failed` (`simmetric-enterprise/src/index.ts:188`) |
+| SAML routes 400 after config | Strategy not initialized | The PUT handler re-inits in-process (`sso.ts:78-101`); check the server log for `[sso] SAML strategy re-init failed after config save (strategy torn down, config saved)`. If the failure is at boot, check `[enterprise] SAML strategy init failed` (`simmetric-enterprise/src/index.ts:205`) |
 | IdP-initiated SSO broken | "InResponseTo is missing from response" | **Expected** once D-01 lands — `validateInResponseTo: always` rejects unsolicited assertions by design (Pitfall 2) |
 | Legitimate slow IdP round-trip rejected | "InResponseTo is not valid" on a fresh login | Unlikely within 8h (library default `keyExpirationPeriodMs: 28_800_000`); do NOT lower the expiry — too-short expiry rejects legitimate slow round-trips (Pitfall 1) |
 | Replay accepted | 2nd POST of a consumed assertion succeeds | D-01 options missing, or the running build predates the fix; re-save the SSO config (in-process re-init) and verify `validateInResponseTo: ValidateInResponseTo.always` + `cacheProvider` in `samlStrategy.ts` |

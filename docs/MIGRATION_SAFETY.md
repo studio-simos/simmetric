@@ -104,9 +104,9 @@ audit reviewers are not misled by the headers (182-REVIEW.md WR-05, disposition
 
 Why the headers are left as-is: M1–M4 are APPLIED on every deployed database —
 editing `migration.sql` post-apply breaks `prisma migrate deploy` via checksum
-drift (precedent: `.planning/debug/migration-checksum-drift.md`). The SQL
+drift (precedent: `.planning/debug/resolved/migration-checksum-drift.md`). The SQL
 itself is correct and classified additive-only by `pnpm audit:migrations`
-(65/65 additive, with M1–M4 each listed as `additive | none`, see
+(74/74 additive, with M1–M4 each listed as `additive | none`, see
 `docs/MIGRATION_AUDIT.md`); the single-node, one-time air-gap
 upgrade traffic profile was judged acceptable as-is. Future migrations that
 need bounded locks should set `SET LOCAL lock_timeout` and use
@@ -120,7 +120,7 @@ Prisma records every applied migration's `migration.sql` checksum in
 on-disk file against the recorded checksum and **fail loud** on any
 previously-migrated environment when the file was edited post-apply
 (`P3006`-family "migration was modified after it was applied" — precedent:
-`.planning/debug/migration-checksum-drift.md` and the Phase 182 comment-drift
+`.planning/debug/resolved/migration-checksum-drift.md` and the Phase 182 comment-drift
 note above). Fresh chains (CI e2e, new workers) are unaffected — they apply
 the current file directly.
 
@@ -434,7 +434,7 @@ The accepted values mirror the conventions used by Prisma's own tooling
 (verified: `packages/server/jest.globalSetup.js:54` sets `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION="yes"` for `prisma migrate deploy` on the template test DB). Adding `1` and `true` covers the common boolean idioms operators paste into CI variable UIs.
 The check is case-insensitive and whitespace-trimmed so accidental
 leading/trailing spaces from the GitHub UI do not silently fail the gate.
-Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:85` and `packages/server/scripts/migrate-reset-guard.ts:40` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:818`) trims via `xargs`, so `"YES "` becomes `"yes"`.
+Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:85` and `packages/server/scripts/migrate-reset-guard.ts:40` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:913`) trims via `xargs`, so `"YES "` becomes `"yes"`.
 
 ## Wrapper Scripts
 
