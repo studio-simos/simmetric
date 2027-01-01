@@ -113,6 +113,9 @@ interface ConnectionFixture {
   tokenExpiresAt: string | null;
   oauthScopes: string[];
   updatedAt: string | null;
+  oauthClientId?: string | null;
+  clientConfigured?: boolean;
+  hasOAuthClientSecret?: boolean;
   credentialsEncrypted?: string;
   oauthError?: string;
 }
@@ -1443,6 +1446,141 @@ describe("McpConnectionsPage", () => {
     expect(hint.className).toContain("break-words");
     const technical = within(beta).getByText(/Ultimo errore:/);
     expect(technical.className).toContain("break-words");
+  });
+
+  // ─── Phase 293 (MCP-01/MCP-02, D-03/D-05/D-08/D-09) ───────────────────
+
+  it("abilita Connect con clientConfigured anche senza env e sopprime il non configurato", async () => {
+    connections = [
+      oauthRow({
+        id: "c-client",
+        name: "OAuth Client",
+        oauthClientId: "client-abc",
+        clientConfigured: true,
+        hasOAuthClientSecret: true,
+      }),
+    ];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [{ id: "google", configured: false, requiresSecret: true }],
+              scopeOptions: {},
+            }),
+          )
+        : undefined,
+    );
+
+    const row = await card("OAuth Client");
+    const connect = within(row).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(connect).toBeEnabled());
+    expect(within(row).queryByText(/non è configurato/)).toBeNull();
+  });
+
+  it("con clientConfigured falso e provider non configurato mantiene Connect disabilitato con lo hint", async () => {
+    connections = [
+      oauthRow({
+        id: "c-both-false",
+        name: "OAuth Both False",
+        clientConfigured: false,
+      }),
+    ];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [{ id: "google", configured: false }],
+              scopeOptions: {},
+            }),
+          )
+        : undefined,
+    );
+
+    const row = await card("OAuth Both False");
+    const connect = within(row).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(within(row).getByText(/non è configurato/)).toBeInTheDocument());
+    expect(connect).toBeDisabled();
+  });
+
+  it("localizza i nuovi provider e degrada un id sconosciuto all'id", async () => {
+    connections = [
+      oauthRow({ id: "c-drop", name: "Dropbox Row", oauthProvider: "dropbox" }),
+      oauthRow({ id: "c-slackmcp", name: "Slack MCP Row", oauthProvider: "slack_mcp" }),
+      oauthRow({ id: "c-unknown", name: "Unknown Row", oauthProvider: "mystery_provider" }),
+    ];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [
+                { id: "dropbox", configured: false },
+                { id: "slack_mcp", configured: false },
+                { id: "mystery_provider", configured: false },
+              ],
+              scopeOptions: {},
+            }),
+          )
+        : undefined,
+    );
+
+    const dropbox = await card("Dropbox Row");
+    expect(
+      await within(dropbox).findByText(
+        "Il provider Dropbox non è configurato su questa istanza.",
+      ),
+    ).toBeInTheDocument();
+    const slackMcp = await card("Slack MCP Row");
+    expect(
+      await within(slackMcp).findByText(
+        "Il provider Slack MCP non è configurato su questa istanza.",
+      ),
+    ).toBeInTheDocument();
+    const unknown = await card("Unknown Row");
+    expect(
+      await within(unknown).findByText(
+        "Il provider mystery_provider non è configurato su questa istanza.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/settings\.mcp\.oauth\.provider/)).toBeNull();
+  });
+
+  it("su desktop la composizione resta invariata con clientReady", async () => {
+    connections = [
+      oauthRow({
+        id: "c-d-client",
+        name: "Desktop Client",
+        clientConfigured: true,
+      }),
+      oauthRow({
+        id: "c-d-slack",
+        name: "Desktop Slack Client",
+        oauthProvider: "slack",
+        clientConfigured: true,
+      }),
+    ];
+    installTauri(async (command) => (command === "oauth_loopback_ready" ? true : undefined));
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [
+                { id: "google", configured: false },
+                { id: "slack", configured: false },
+              ],
+              scopeOptions: {},
+              desktop: { redirectUriConfigured: true },
+            }),
+          )
+        : undefined,
+    );
+
+    const client = await card("Desktop Client");
+    const connect = within(client).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(connect).toBeEnabled());
+
+    const slack = await card("Desktop Slack Client");
+    expect(within(slack).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(within(slack).getByText(/Slack OAuth non è supportato/i)).toBeInTheDocument();
   });
 });
 

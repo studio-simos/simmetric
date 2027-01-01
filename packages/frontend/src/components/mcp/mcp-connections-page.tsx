@@ -358,10 +358,10 @@ function providerReadiness(
 }
 
 function providerLabel(provider: string | null, t: TFunction): string {
-  if (provider === "google") return t("settings.mcp.oauth.provider.google");
-  if (provider === "microsoft") return t("settings.mcp.oauth.provider.microsoft");
-  if (provider === "slack") return t("settings.mcp.oauth.provider.slack");
-  return provider ?? "";
+  // Phase 293 (MCP-02, D-08/D-09): every registry provider id renders its
+  // localized label; an id without a key falls back to the raw id, never to
+  // the key path.
+  return provider ? t(`settings.mcp.oauth.provider.${provider}`, { defaultValue: provider }) : "";
 }
 
 function McpRow({
@@ -401,6 +401,9 @@ function McpRow({
     providersError,
   );
   const providerConfigured = providerState === "ready";
+  // Phase 293 (MCP-01, D-03/D-05): the row override makes the client usable
+  // even when the provider env is unset; the server still authorizes start.
+  const clientReady = providerConfigured || connection.clientConfigured;
   // Phase 270 (Pitfall 13, D-14): desktop has no native/loopback path for
   // Slack, and readiness requires both the bound loopback listener and a
   // configured desktop redirect URI. Either fail disables the action with an
@@ -412,8 +415,8 @@ function McpRow({
   const desktopError = desktop && desktopReadiness === "error";
   const desktopBlocked = desktop && desktopReadiness === "unavailable";
   const providerReady = desktop
-    ? !slackUnsupportedOnDesktop && desktopReadiness === "ready" && providerConfigured
-    : providerConfigured;
+    ? !slackUnsupportedOnDesktop && desktopReadiness === "ready" && clientReady
+    : clientReady;
   const oauthStatus = connection.oauthStatus;
   const showConnect = oauthStatus === "none";
   const showReauthorize =
@@ -644,7 +647,7 @@ function McpRow({
             <p className="mt-1 text-xs text-muted-foreground">
               {t("settings.mcp.oauth.providerReadinessError")}
             </p>
-          ) : providerState === "unconfigured" ? (
+          ) : providerState === "unconfigured" && !connection.clientConfigured ? (
             <p className="mt-1 text-xs text-muted-foreground">
               {t("settings.mcp.oauth.providerNotConfigured", {
                 provider: providerLabel(connection.oauthProvider, t) || "OAuth",
