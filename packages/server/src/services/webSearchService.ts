@@ -159,6 +159,9 @@ async function searchSearXNG(query: string): Promise<SkillResult> {
       // in settings.yml search.formats; validateStatus: s < 500 would silently
       // accept it leaving resp.data.results undefined (RESEARCH Open Question 1).
       validateStatus: (s: number) => s === 200,
+      // Never follow redirects with the pinned agent (same guard-scope reason
+      // as the admin test route): a redirect is classified as `http_error`.
+      maxRedirects: 0,
       ...(guarded.agents.httpAgent ? { httpAgent: guarded.agents.httpAgent } : {}),
       ...(guarded.agents.httpsAgent ? { httpsAgent: guarded.agents.httpsAgent } : {}),
     });

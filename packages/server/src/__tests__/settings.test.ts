@@ -2311,6 +2311,19 @@ describe("POST /api/system/settings/web-search-test", () => {
     expect(typeof agent.options?.lookup).toBe("function");
   });
 
+  it("does not follow redirects: maxRedirects is 0 and a 302 maps to http_error with the status", async () => {
+    mockAxiosGet.mockResolvedValueOnce({ status: 302, data: "" });
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://127.0.0.1:8080" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, code: "http_error", status: 302 });
+    const [, config] = mockAxiosGet.mock.calls[0] as [string, Record<string, unknown>];
+    expect(config.maxRedirects).toBe(0);
+  });
+
   it("empty body resolves the env URL http://searxng:8080 and probes /search", async () => {
     mockAxiosGet.mockResolvedValueOnce({ status: 200, data: { results: [] } });
     const res = await request(app)

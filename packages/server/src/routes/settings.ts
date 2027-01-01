@@ -951,6 +951,12 @@ router.post("/web-search-test", requireAdmin, async (req, res) => {
       params: { q: "simmetric-test", format: "json", pageno: 1 },
       timeout: SEARXNG_TIMEOUT_MS,
       validateStatus: () => true,
+      // Never follow redirects: the SSRF guard validated only the initial URL
+      // and the pinned agent is bound to that first lookup, so a redirect would
+      // be replayed against the original pinned IP while carrying the target's
+      // Host/SNI (and an http→https hop would be sent with the http agent).
+      // A 3xx is classified as `http_error` with its numeric status.
+      maxRedirects: 0,
       ...(guarded.agents.httpAgent ? { httpAgent: guarded.agents.httpAgent } : {}),
       ...(guarded.agents.httpsAgent ? { httpsAgent: guarded.agents.httpsAgent } : {}),
     });

@@ -719,6 +719,23 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     const agent = config.httpAgent as { options?: { lookup?: unknown } } | undefined;
     expect(agent).toBeDefined();
     expect(typeof agent?.options?.lookup).toBe("function");
+    expect(config.maxRedirects).toBe(0);
+  });
+
+  it("runtime fetch does not follow redirects: a 302 maps to the generic http_error phrase", async () => {
+    mockAxiosGet.mockRejectedValue(
+      Object.assign(new Error("Request failed with status code 302"), {
+        response: { status: 302, data: "" },
+      }),
+    );
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: SearXNG returned an error");
+    const [, config] = mockAxiosGet.mock.calls[0] as [string, Record<string, unknown>];
+    expect(config.maxRedirects).toBe(0);
   });
 
   it("runtime SSRF guard: a cloud-metadata searxng_url produces invalid_url and makes no axios call", async () => {
