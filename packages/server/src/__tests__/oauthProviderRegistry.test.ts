@@ -20,6 +20,8 @@ import {
   hasClientConfigured,
   resolveClientCredentials,
   fetchToken,
+  listProviderIds,
+  needsClientSecret,
 } from "../services/oauthProviderRegistry";
 import { getEnv } from "../config/env";
 
@@ -35,9 +37,15 @@ describe("oauthProviderRegistry — provider defaults (D-04)", () => {
     expect(def!.defaultScopes).toEqual([
       "https://www.googleapis.com/auth/drive.readonly",
       "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/documents.readonly",
+      "https://www.googleapis.com/auth/spreadsheets.readonly",
+      "https://www.googleapis.com/auth/presentations.readonly",
+      "https://www.googleapis.com/auth/calendar.readonly",
     ]);
     expect(def!.extraAuthParams["access_type"]).toBe("offline");
     expect(def!.extraAuthParams["prompt"]).toBe("consent");
+    expect(def!.tokenAuthMethod).toBe("client_secret_post");
+    expect(def!.requiresSecret).toBe(true);
   });
 
   it("resolves microsoft with tenant substitution and NO revokeUrl", () => {
@@ -73,11 +81,15 @@ describe("oauthProviderRegistry — provider defaults (D-04)", () => {
     }
   });
 
-  it("google defaultScopes stay byte-identical (as-shipped — gmail is Phase 197's concern)", () => {
+  it("google defaultScopes are the expanded Workspace family (D-08, resolveScopes reduce-only)", () => {
     const def = resolveProvider("google")!;
     expect(def.defaultScopes).toEqual([
       "https://www.googleapis.com/auth/drive.readonly",
       "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/documents.readonly",
+      "https://www.googleapis.com/auth/spreadsheets.readonly",
+      "https://www.googleapis.com/auth/presentations.readonly",
+      "https://www.googleapis.com/auth/calendar.readonly",
     ]);
   });
 
@@ -100,7 +112,7 @@ describe("oauthProviderRegistry — provider defaults (D-04)", () => {
 
   // ─── Phase 200 (ECCO-06, D-05): the slack provider def ────────────────
 
-  it("resolves slack with the research-verified def (comma separator, NO pkce, two scopes)", () => {
+  it("resolves slack with the research-verified def (comma separator, NO pkce, two scopes, Phase 293 client auth data)", () => {
     const def = resolveProvider("slack");
     expect(def).not.toBeNull();
     expect(def!.id).toBe("slack");
@@ -114,6 +126,9 @@ describe("oauthProviderRegistry — provider defaults (D-04)", () => {
     // DATA field (checker W5), NOT a flow-code branch:
     expect(def!.scopeSeparator).toBe(",");
     expect(def!.revokeUrl).toBeUndefined();
+    // Phase 293 (D-07): explicit client-auth data, connector def unchanged.
+    expect(def!.tokenAuthMethod).toBe("client_secret_post");
+    expect(def!.requiresSecret).toBe(true);
   });
 
   it("google/microsoft defs carry NO scopeSeparator field (byte-identical defaults)", () => {
@@ -420,6 +435,153 @@ describe("oauthProviderRegistry — buildAuthorizeUrl (D-07)", () => {
       codeVerifier: "v",
     });
     expect(new URL(msUrl).searchParams.get("scope")).toBe("s1 s2");
+  });
+});
+
+// ─── Phase 293 (MCP-02, D-07/D-08): data-driven registry + Wave 1 defs ──────
+
+describe("oauthProviderRegistry — Phase 293 data-driven defs (D-07/D-08)", () => {
+  it("microsoft carries sendScopeOnToken true; google/slack/new defs do not", () => {
+    expect(resolveProvider("microsoft")!.sendScopeOnToken).toBe(true);
+    expect(resolveProvider("microsoft")!.tokenAuthMethod).toBe("client_secret_post");
+    expect(resolveProvider("microsoft")!.requiresSecret).toBe(true);
+    for (const id of ["google", "slack", "slack_mcp", "dropbox", "canva", "zoom", "higgsfield", "lovable"]) {
+      expect(resolveProvider(id)!.sendScopeOnToken).toBeUndefined();
+    }
+  });
+
+  it("every provider def satisfies requiresSecret === (tokenAuthMethod !== 'none')", () => {
+    for (const id of listProviderIds()) {
+      const def = resolveProvider(id)!;
+      expect(def.requiresSecret).toBe(def.tokenAuthMethod !== "none");
+    }
+  });
+
+  it("listProviderIds returns the registry keys in insertion order (Wave 1 included)", () => {
+    expect(listProviderIds()).toEqual([
+      "google",
+      "microsoft",
+      "slack",
+      "slack_mcp",
+      "dropbox",
+      "canva",
+      "zoom",
+      "higgsfield",
+      "lovable",
+    ]);
+  });
+
+  it("slack_mcp is distinct from slack while the connector slack def is unchanged", () => {
+    const slack = resolveProvider("slack")!;
+    const slackMcp = resolveProvider("slack_mcp")!;
+    expect(slack.id).toBe("slack");
+    expect(slack.authUrl).toBe("https://slack.com/oauth/v2/authorize");
+    expect(slack.tokenUrl).toBe("https://slack.com/api/oauth.v2.access");
+    expect(slack.defaultScopes).toEqual(["chat:write", "im:history"]);
+    expect(slack.usesPkce).toBe(false);
+    expect(slack.refreshable).toBe(false);
+    expect(slack.tokensExpire).toBe(false);
+    expect(slack.scopeSeparator).toBe(",");
+
+    expect(slackMcp.id).toBe("slack_mcp");
+    expect(slackMcp.authUrl).toBe("https://slack.com/oauth/v2_user/authorize");
+    expect(slackMcp.tokenUrl).toBe("https://slack.com/api/oauth.v2.user.access");
+    expect(slackMcp.usesPkce).toBe(true);
+    expect(slackMcp.tokenAuthMethod).toBe("client_secret_post");
+    expect(slackMcp.requiresSecret).toBe(true);
+    expect(slackMcp.scopeSeparator).toBe(",");
+    expect(slackMcp.refreshable).toBe(false);
+    expect(slackMcp.tokensExpire).toBe(false);
+    expect(slackMcp.extraAuthParams).toEqual({});
+    expect(slackMcp.defaultScopes).toContain("search:read.public");
+    expect(slackMcp.defaultScopes).toContain("chat:write");
+    expect(slackMcp.defaultScopes).not.toEqual(slack.defaultScopes);
+  });
+
+  it("authored Wave 1 defs carry re-verified endpoints, scopes and auth methods", () => {
+    const dropbox = resolveProvider("dropbox")!;
+    expect(dropbox.authUrl).toBe("https://www.dropbox.com/oauth2/authorize");
+    expect(dropbox.tokenUrl).toBe("https://api.dropboxapi.com/oauth2/token");
+    expect(dropbox.usesPkce).toBe(true);
+    expect(dropbox.tokenAuthMethod).toBe("client_secret_post");
+    expect(dropbox.requiresSecret).toBe(true);
+    expect(dropbox.refreshable).toBe(true);
+    expect(dropbox.tokensExpire).toBe(true);
+    expect(dropbox.extraAuthParams["token_access_type"]).toBe("offline");
+
+    const canva = resolveProvider("canva")!;
+    expect(canva.authUrl).toBe("https://www.canva.com/api/oauth/authorize");
+    expect(canva.tokenUrl).toBe("https://api.canva.com/rest/v1/oauth/token");
+    expect(canva.usesPkce).toBe(true);
+    expect(canva.tokenAuthMethod).toBe("client_secret_basic");
+    expect(canva.requiresSecret).toBe(true);
+    expect(canva.refreshable).toBe(true);
+    expect(canva.tokensExpire).toBe(true);
+    expect(canva.defaultScopes).toContain("design:meta:read");
+
+    const zoom = resolveProvider("zoom")!;
+    expect(zoom.authUrl).toBe("https://zoom.us/oauth/authorize");
+    expect(zoom.tokenUrl).toBe("https://zoom.us/oauth/token");
+    expect(zoom.revokeUrl).toBe("https://zoom.us/oauth/revoke");
+    expect(zoom.usesPkce).toBe(true);
+    expect(zoom.tokenAuthMethod).toBe("client_secret_basic");
+    expect(zoom.requiresSecret).toBe(true);
+    expect(zoom.refreshable).toBe(true);
+    expect(zoom.tokensExpire).toBe(true);
+    expect(zoom.defaultScopes).toContain("meeting:read:search");
+
+    const higgsfield = resolveProvider("higgsfield")!;
+    expect(higgsfield.authUrl).toBe("https://mcp.higgsfield.ai/oauth2/authorize");
+    expect(higgsfield.tokenUrl).toBe("https://mcp.higgsfield.ai/oauth2/token");
+    expect(higgsfield.usesPkce).toBe(true);
+    expect(higgsfield.tokenAuthMethod).toBe("none");
+    expect(higgsfield.requiresSecret).toBe(false);
+    expect(higgsfield.refreshable).toBe(true);
+    expect(higgsfield.tokensExpire).toBe(true);
+    expect(higgsfield.defaultScopes).toEqual(["openid", "email", "offline_access"]);
+
+    const lovable = resolveProvider("lovable")!;
+    expect(lovable.authUrl).toBe("https://lovable.dev/oauth/authorize");
+    expect(lovable.tokenUrl).toBe("https://lovable.dev/oauth/token");
+    expect(lovable.usesPkce).toBe(true);
+    expect(lovable.tokenAuthMethod).toBe("none");
+    expect(lovable.requiresSecret).toBe(false);
+    expect(lovable.refreshable).toBe(true);
+    expect(lovable.tokensExpire).toBe(true);
+    expect(lovable.defaultScopes).toEqual([
+      "offline",
+      "projects:read",
+      "projects:write",
+      "workspaces:read",
+      "workspaces:write",
+      "lovable:mcp",
+    ]);
+  });
+
+  it("trip_com is not registered (live probe returned an anonymous MCP endpoint, no OAuth)", () => {
+    expect(resolveProvider("trip_com")).toBeNull();
+    expect(listProviderIds()).not.toContain("trip_com");
+  });
+
+  it("new providers resolve env client credentials through the <UPPER_SNAKE> convention", () => {
+    const env = {
+      ...getEnv(),
+      DROPBOX_CLIENT_ID: "dbx-id",
+      DROPBOX_CLIENT_SECRET: "dbx-secret",
+      HIGGSFIELD_CLIENT_ID: "hgf-id",
+      LOVABLE_CLIENT_ID: "lv-id",
+      SLACK_MCP_CLIENT_ID: "smcp-id",
+      SLACK_MCP_CLIENT_SECRET: "smcp-secret",
+    };
+    expect(resolveClientCredentials("dropbox", env)).toEqual({ clientId: "dbx-id", clientSecret: "dbx-secret" });
+    // Public clients (tokenAuthMethod none) need only a client id.
+    expect(resolveClientCredentials("higgsfield", env)).toEqual({ clientId: "hgf-id", clientSecret: "" });
+    expect(resolveClientCredentials("lovable", env)).toEqual({ clientId: "lv-id", clientSecret: "" });
+    expect(resolveClientCredentials("slack_mcp", env)).toEqual({ clientId: "smcp-id", clientSecret: "smcp-secret" });
+    expect(hasClientConfigured("higgsfield", undefined, env)).toBe(true);
+    expect(needsClientSecret("higgsfield")).toBe(false);
+    expect(needsClientSecret("lovable")).toBe(false);
+    expect(needsClientSecret("dropbox")).toBe(true);
   });
 });
 

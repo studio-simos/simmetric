@@ -148,8 +148,8 @@ const publicClientDef: OAuthProviderDef = {
   defaultScopes: ["openid"],
   usesPkce: true,
   extraAuthParams: {},
-  // Plan 293-02 adds tokenAuthMethod to the type; cast for the defensive read.
-  ...({ tokenAuthMethod: "none" } as Record<string, unknown>),
+  tokenAuthMethod: "none",
+  requiresSecret: false,
 };
 
 const mockConnection = {

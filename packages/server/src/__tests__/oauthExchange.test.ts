@@ -23,10 +23,14 @@ import {
 } from "../services/oauthTokenLifecycle";
 import { resolveProvider } from "../services/oauthProviderRegistry";
 import { encrypt, decrypt, resetEncryptionKeyCache } from "../services/encryptionService";
+import { logger } from "../utils/logger";
 
 const googleDef = resolveProvider("google")!;
 const microsoftDef = resolveProvider("microsoft")!;
 const slackDef = resolveProvider("slack")!;
+const canvaDef = resolveProvider("canva")!;
+const lovableDef = resolveProvider("lovable")!;
+const higgsfieldDef = resolveProvider("higgsfield")!;
 
 // fetch capture (stub pattern: dlpDocumentMasking.test.ts:38-44,95-99).
 let fetchCalls: Array<{ url: string; init: RequestInit }> = [];
@@ -102,6 +106,21 @@ describe("oauthTokenLifecycle — exchangeAuthorizationCode", () => {
     expect(body).toContain("client_secret=csec");
     expect(body).toContain("code_verifier=the-verifier");
     expect(body).toContain("redirect_uri=");
+    // Phase 293 (MCP-02, D-07): client_secret_post bytes and headers stay
+    // byte-identical to the pre-change Google exchange.
+    expect(body).toBe(
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        code: "the-code",
+        client_id: "cid",
+        client_secret: "csec",
+        redirect_uri: "https://app.example.com/callback",
+        code_verifier: "the-verifier",
+      }).toString(),
+    );
+    expect(callAt(0).init.headers).toEqual({
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
   });
 
   it("carries scope for microsoft on the exchange (Pitfall 4) and the MS secret is URL-encoded", async () => {
@@ -123,6 +142,22 @@ describe("oauthTokenLifecycle — exchangeAuthorizationCode", () => {
     expect(body).toContain("scope=offline_access");
     // URLSearchParams auto-encoding of the secret (RESEARCH Microsoft gotcha):
     expect(body).toContain("client_secret=sec%2B%2F%3D");
+    // Phase 293 (D-07): sendScopeOnToken reproduces the former MS-only branch
+    // with byte-identical body + post headers.
+    expect(body).toBe(
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        code: "the-code",
+        client_id: "cid",
+        client_secret: "sec+/=",
+        redirect_uri: "https://app.example.com/callback",
+        code_verifier: "the-verifier",
+        scope: microsoftDef.defaultScopes.join(" "),
+      }).toString(),
+    );
+    expect(callAt(0).init.headers).toEqual({
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
   });
 
   it("returns a structured failure carrying error_description (no token fields) on provider 400", async () => {
@@ -210,6 +245,20 @@ describe("oauthTokenLifecycle — exchangeAuthorizationCode", () => {
     // usesPkce false → NO code_verifier in the token body:
     expect(body).not.toContain("code_verifier");
     expect(body).not.toContain("should-not-be-sent");
+    // Phase 293 (D-07): Slack connector exchange bytes/headers are unchanged
+    // (client_secret_post, no scope-on-token, no Authorization header).
+    expect(body).toBe(
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        code: "slack-code",
+        client_id: "slack-cid",
+        client_secret: "slack-csec",
+        redirect_uri: "https://app.example.com/callback",
+      }).toString(),
+    );
+    expect(callAt(0).init.headers).toEqual({
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
   });
 
   it("maps a Slack ok:false 200 response error text into errorDescription without leaking tokens", async () => {
@@ -261,6 +310,17 @@ describe("oauthTokenLifecycle — refreshAccessToken", () => {
     expect(body).toContain("refresh_token=google-rt-old");
     // Google does not require scope on refresh; the body omits it here:
     expect(body).not.toContain("scope=");
+    expect(body).toBe(
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: "cid",
+        client_secret: "csec",
+        refresh_token: "google-rt-old",
+      }).toString(),
+    );
+    expect(callAt(0).init.headers).toEqual({
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
   });
 
   it("sends scope for microsoft on refresh (Pitfall 4)", async () => {
@@ -276,6 +336,18 @@ describe("oauthTokenLifecycle — refreshAccessToken", () => {
     const body = String(callAt(0).init.body);
     expect(body).toContain("scope=");
     expect(body).toContain("grant_type=refresh_token");
+    expect(body).toBe(
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: "cid",
+        client_secret: "csec",
+        refresh_token: "ms-rt-old",
+        scope: microsoftDef.defaultScopes.join(" "),
+      }).toString(),
+    );
+    expect(callAt(0).init.headers).toEqual({
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
   });
 
   it("returns a structured failure on provider error", async () => {
@@ -291,6 +363,158 @@ describe("oauthTokenLifecycle — refreshAccessToken", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.errorDescription).toContain("expired");
+    }
+  });
+});
+
+// ─── Phase 293 (MCP-02, D-07): data-driven client authentication methods ────
+
+describe("oauthTokenLifecycle — tokenAuthMethod client authentication (D-07)", () => {
+  it("client_secret_basic exchange sends a Basic Authorization header and drops client_id/client_secret from the body", async () => {
+    stubFetch(() =>
+      new Response(
+        JSON.stringify({ access_token: "canva-at", refresh_token: "canva-rt", expires_in: 14400 }),
+        { status: 200 },
+      ),
+    );
+    const result = await exchangeAuthorizationCode(canvaDef, {
+      code: "canva-code",
+      clientId: "canva-cid",
+      clientSecret: "canva-secret",
+      redirectUri: "https://app.example.com/callback",
+      verifier: "canva-verifier",
+      scopes: ["profile:read"],
+    });
+    expect(result.ok).toBe(true);
+    const headers = callAt(0).init.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBe(
+      `Basic ${Buffer.from("canva-cid:canva-secret").toString("base64")}`,
+    );
+    expect(headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
+    const body = String(callAt(0).init.body);
+    expect(body).not.toContain("client_id=");
+    expect(body).not.toContain("client_secret=");
+    expect(body).not.toContain("canva-secret");
+    expect(body).not.toContain("canva-cid");
+    expect(body).not.toContain("scope=");
+    expect(body).toContain("grant_type=authorization_code");
+    expect(body).toContain("code=canva-code");
+    expect(body).toContain("code_verifier=canva-verifier");
+  });
+
+  it("client_secret_basic refresh uses the Basic header and keeps client credentials out of the body", async () => {
+    stubFetch(() =>
+      new Response(JSON.stringify({ access_token: "canva-at2", expires_in: 14400 }), { status: 200 }),
+    );
+    const result = await refreshAccessToken(canvaDef, {
+      refreshToken: "canva-rt-old",
+      clientId: "canva-cid",
+      clientSecret: "canva-secret",
+      scopes: ["profile:read"],
+    });
+    expect(result.ok).toBe(true);
+    const headers = callAt(0).init.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBe(
+      `Basic ${Buffer.from("canva-cid:canva-secret").toString("base64")}`,
+    );
+    const body = String(callAt(0).init.body);
+    expect(body).not.toContain("client_id=");
+    expect(body).not.toContain("client_secret=");
+    expect(body).toContain("refresh_token=canva-rt-old");
+    expect(body).not.toContain("scope=");
+  });
+
+  it("tokenAuthMethod none (public client) keeps client_id, omits client_secret and sends no Authorization header", async () => {
+    stubFetch(() =>
+      new Response(
+        JSON.stringify({ access_token: "lovable-at", refresh_token: "lovable-rt", expires_in: 3600 }),
+        { status: 200 },
+      ),
+    );
+    const result = await exchangeAuthorizationCode(lovableDef, {
+      code: "lovable-code",
+      clientId: "lovable-cid",
+      clientSecret: "",
+      redirectUri: "https://app.example.com/callback",
+      verifier: "lovable-verifier",
+      scopes: lovableDef.defaultScopes,
+    });
+    expect(result.ok).toBe(true);
+    const headers = callAt(0).init.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBeUndefined();
+    expect(headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
+    const body = String(callAt(0).init.body);
+    expect(body).toContain("client_id=lovable-cid");
+    expect(body).not.toContain("client_secret=");
+    expect(body).toContain("code_verifier=lovable-verifier");
+    expect(body).not.toContain("scope=");
+  });
+
+  it("tokenAuthMethod none refresh keeps client_id with no secret and no Authorization header", async () => {
+    stubFetch(() =>
+      new Response(JSON.stringify({ access_token: "hgf-at2", expires_in: 3600 }), { status: 200 }),
+    );
+    const result = await refreshAccessToken(higgsfieldDef, {
+      refreshToken: "hgf-rt-old",
+      clientId: "hgf-cid",
+      clientSecret: "",
+      scopes: higgsfieldDef.defaultScopes,
+    });
+    expect(result.ok).toBe(true);
+    const headers = callAt(0).init.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBeUndefined();
+    const body = String(callAt(0).init.body);
+    expect(body).toContain("client_id=hgf-cid");
+    expect(body).not.toContain("client_secret=");
+    expect(body).toContain("refresh_token=hgf-rt-old");
+    expect(body).not.toContain("scope=");
+  });
+
+  it("never logs client secrets, Authorization headers or response token fields (T-293-04)", async () => {
+    const errorSpy = jest.spyOn(logger, "error").mockImplementation(() => logger);
+    const warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => logger);
+    try {
+      stubFetch(() =>
+        new Response(
+          JSON.stringify({
+            access_token: "sentinel-access-token",
+            refresh_token: "sentinel-refresh-token",
+            expires_in: 3600,
+          }),
+          { status: 200 },
+        ),
+      );
+      await exchangeAuthorizationCode(canvaDef, {
+        code: "c",
+        clientId: "cid",
+        clientSecret: "sentinel-client-secret",
+        redirectUri: "r",
+        verifier: "v",
+        scopes: canvaDef.defaultScopes,
+      });
+      stubFetch(() =>
+        new Response(
+          JSON.stringify({ error: "invalid_grant", error_description: "bad code" }),
+          { status: 400 },
+        ),
+      );
+      await exchangeAuthorizationCode(canvaDef, {
+        code: "c",
+        clientId: "cid",
+        clientSecret: "sentinel-client-secret",
+        redirectUri: "r",
+        verifier: "v",
+        scopes: canvaDef.defaultScopes,
+      });
+      const base64 = Buffer.from("cid:sentinel-client-secret").toString("base64");
+      const logged = JSON.stringify([...errorSpy.mock.calls, ...warnSpy.mock.calls]);
+      expect(logged).not.toContain("sentinel-client-secret");
+      expect(logged).not.toContain(base64);
+      expect(logged).not.toContain("sentinel-access-token");
+      expect(logged).not.toContain("sentinel-refresh-token");
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 });
