@@ -79,6 +79,18 @@ const mockLogger = require("../../utils/logger").logger as {
   error: jest.Mock;
 };
 
+// Phase 292 (CR-01): keep the real createPinnedLookup while the SSRF guard
+// becomes a jest.fn the tests can drive without DNS.
+jest.mock("../../utils/ssrfGuard", () => {
+  const actual = jest.requireActual("../../utils/ssrfGuard");
+  return {
+    ...actual,
+    assertSafeProbeUrl: jest.fn(actual.assertSafeProbeUrl),
+  };
+});
+const mockAssertSafeProbeUrl = require("../../utils/ssrfGuard")
+  .assertSafeProbeUrl as jest.Mock;
+
 import { searchWeb } from "../../services/webSearchService";
 import type { SkillResult } from "../../agent/skills";
 
@@ -116,6 +128,8 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     mockTavilySearch.mockReset();
     mockTavilyFactory.mockReset();
     mockTavilyFactory.mockReturnValue(mockTavilyClient);
+    mockAssertSafeProbeUrl.mockReset();
+    mockAssertSafeProbeUrl.mockResolvedValue(new URL("http://127.0.0.1:8888/"));
 
     // Re-establish defaults after reset
     mockGetEnv.mockReturnValue({
@@ -685,5 +699,73 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     expect(String(metadata.bodyPreview)).toContain("{");
     expect(String(metadata.bodyPreview)).toContain("unexpected");
     expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  // ── Phase 292 (CR-01, D-07) — runtime guarded fetch path ─────────────────
+
+  it("runtime fetch uses the shared SSRF guard with loopback/private allowed and the pinned-lookup agent", async () => {
+    mockAxiosGet.mockResolvedValue({ data: { results: [] } });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(true);
+    expect(mockAssertSafeProbeUrl).toHaveBeenCalledTimes(1);
+    expect(mockAssertSafeProbeUrl).toHaveBeenCalledWith(
+      "http://localhost:8888/search",
+      { allowLoopback: true, allowPrivate: true },
+    );
+    const [, config] = mockAxiosGet.mock.calls[0] as [string, Record<string, unknown>];
+    const agent = config.httpAgent as { options?: { lookup?: unknown } } | undefined;
+    expect(agent).toBeDefined();
+    expect(typeof agent?.options?.lookup).toBe("function");
+  });
+
+  it("runtime SSRF guard: a cloud-metadata searxng_url produces invalid_url and makes no axios call", async () => {
+    const actualGuard = jest.requireActual("../../utils/ssrfGuard") as {
+      assertSafeProbeUrl: (
+        url: string,
+        opts: { allowLoopback: boolean; allowPrivate?: boolean },
+      ) => Promise<URL>;
+    };
+    mockAssertSafeProbeUrl.mockImplementationOnce(actualGuard.assertSafeProbeUrl);
+    mockGetSetting.mockImplementation(async (key: string) => {
+      if (key === "web_search_provider") return { key, value: "searxng", readOnly: false };
+      if (key === "searxng_url")
+        return { key, value: "http://169.254.169.254/latest/meta-data/", readOnly: false };
+      return { key, value: "", readOnly: false };
+    });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: invalid SearXNG URL");
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    const [, metadata] = mockLogger.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(metadata.code).toBe("invalid_url");
+    expect(metadata.host).toBe("169.254.169.254");
+    expect(metadata.path).toBe("/latest/meta-data/search");
+    expect(metadata.source).toBe("runtime");
+  });
+
+  it("runtime SSRF guard: an unresolvable host produces dns and makes no axios call", async () => {
+    mockAssertSafeProbeUrl.mockRejectedValueOnce(new Error("Could not resolve hostname"));
+    mockGetSetting.mockImplementation(async (key: string) => {
+      if (key === "web_search_provider") return { key, value: "searxng", readOnly: false };
+      if (key === "searxng_url")
+        return { key, value: "http://does-not-exist.invalid", readOnly: false };
+      return { key, value: "", readOnly: false };
+    });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: could not resolve SearXNG host");
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    const [, metadata] = mockLogger.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(metadata.code).toBe("dns");
   });
 });

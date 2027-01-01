@@ -28,6 +28,7 @@ import { logEvent } from "./eventLogService";
 import { logger } from "../utils/logger";
 import type { SkillResult } from "../agent/skills";
 import { normalizeSearxngUrl, SEARXNG_TIMEOUT_MS } from "./webSearchUrl";
+import { guardSearxngRequest } from "./webSearchGuard";
 import {
   classifyWebSearchResponse,
   classifyWebSearchError,
@@ -136,6 +137,20 @@ async function searchSearXNG(query: string): Promise<SkillResult> {
     return { success: false, error: webSearchRuntimeError("invalid_url") };
   }
 
+  // D-07 — the runtime uses the SAME SSRF guard + DNS pinning as the admin
+  // test endpoint (shared guarded fetch path). A cloud-metadata/link-local/ULA
+  // target is a classified failure, never an outbound request.
+  const guarded = await guardSearxngRequest(normalized);
+  if (!guarded.ok) {
+    logWebSearchFailure({
+      url: normalized,
+      result: { ok: false, code: guarded.code },
+      durationMs: Date.now() - startTime,
+      source: "runtime",
+    });
+    return { success: false, error: webSearchRuntimeError(guarded.code) };
+  }
+
   try {
     const resp = await axios.get<SearXNGResponse>(normalized.toString(), {
       params: { q: query, format: "json", pageno: 1 },
@@ -144,6 +159,8 @@ async function searchSearXNG(query: string): Promise<SkillResult> {
       // in settings.yml search.formats; validateStatus: s < 500 would silently
       // accept it leaving resp.data.results undefined (RESEARCH Open Question 1).
       validateStatus: (s: number) => s === 200,
+      ...(guarded.agents.httpAgent ? { httpAgent: guarded.agents.httpAgent } : {}),
+      ...(guarded.agents.httpsAgent ? { httpsAgent: guarded.agents.httpsAgent } : {}),
     });
 
     // D-08 — shared classifier: a 200 body without a `results` array is
