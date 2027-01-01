@@ -69,6 +69,15 @@ describe("sanitizeBodyPreview (Phase 292, SEARCH-05, D-12)", () => {
     ["Bearer abc.def", "Bearer [redacted]"],
     ['"apikey":"KEYVAL"', '"apikey=[redacted]"'],
     ['"Authorization":"Bearer AUTHVAL"', '"authorization=[redacted]"'],
+    // WR-02 regressions: quoted values with spaces, multi-token header
+    // values and cookie/session pairs must not leak.
+    ['{"password": "my super secret pass"}', '{"password=[redacted]"}'],
+    [
+      'Authorization: Digest username="alice", response="deadbeef"',
+      "authorization=[redacted]",
+    ],
+    ["cookie: session=abcdef; other=1", "cookie=[redacted]"],
+    ['{"session": "one two three"}', '{"session=[redacted]"}'],
   ];
   it.each(redactionCases)("redacts sensitive pattern %s", (input, expected) => {
     expect(sanitizeBodyPreview(input)).toBe(expected);
@@ -83,6 +92,18 @@ describe("sanitizeBodyPreview (Phase 292, SEARCH-05, D-12)", () => {
     expect(out).not.toContain("SECRET-C");
     expect(out).not.toContain("SECRET-D");
     expect(out).toContain("[redacted]");
+  });
+
+  it("redacts multi-line header blocks before collapsing whitespace", () => {
+    const out = sanitizeBodyPreview(
+      'HTTP/1.1 500 Bad Gateway\r\nAuthorization: Digest username="alice", response="deadbeef"\r\nCookie: session=abcdef; other=1\r\n',
+    );
+    expect(out).not.toContain("alice");
+    expect(out).not.toContain("deadbeef");
+    expect(out).not.toContain("abcdef");
+    expect(out).not.toContain("other=1");
+    expect(out).toContain("authorization=[redacted]");
+    expect(out).toContain("cookie=[redacted]");
   });
 });
 

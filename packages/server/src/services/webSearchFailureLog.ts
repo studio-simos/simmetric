@@ -22,14 +22,33 @@ const MAX_BODY_PREVIEW_CHARS = 200;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 const WHITESPACE_RUNS = /\s+/g;
 
+// Sensitive header lines: redacted per line BEFORE whitespace collapsing so a
+// multi-token value (`Authorization: Digest username="alice", response="..."`,
+// `cookie: session=...; other=1`) cannot leak past the first space or quote.
+const HEADER_SECRET_LINE =
+  /^[ \t]*(authorization|proxy-authorization|cookie|set-cookie)[ \t]*:[ \t]*.*$/gim;
+// Quoted JSON string values: capture the whole quoted value including spaces
+// (and escaped quotes) so a passphrase cannot leak.
+const QUOTED_SECRET_PAIR =
+  /"([A-Za-z0-9_.-]*(?:key|token|secret|password|cookie|session|authorization))"\s*:\s*"(?:\\.|[^"\\])*"/gi;
+const AUTHORIZATION_VALUE =
+  /\bauthorization["']?\s*[:=]\s*["']?(?:[A-Za-z]+\s+)?[^\s,;&"']+/gi;
+const BEARER_TOKEN = /\bbearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const SECRET_PAIR =
+  /\b([A-Za-z0-9_.-]*(?:key|token|secret|password|cookie|session|authorization))["']?\s*[:=]\s*["']?[^\s,;&"']+/gi;
+
 /**
  * Sanitize an upstream response body for the log preview:
  *  - coerce a string directly, otherwise JSON.stringify (String fallback);
+ *  - redact sensitive header lines (Authorization, Proxy-Authorization,
+ *    Cookie, Set-Cookie) per line BEFORE whitespace collapsing — a header
+ *    value can carry spaces, commas and quotes;
  *  - collapse whitespace runs to a single space and strip control characters
  *    (U+0000–U+001F, U+007F), then trim;
- *  - redact Authorization headers, Bearer tokens and key/token/secret/
- *    password pairs (case-insensitive) — keeping the name, replacing the
- *    value with `[redacted]`;
+ *  - redact quoted JSON secret values (which may contain spaces), Bearer
+ *    tokens, Authorization values and key/token/secret/password/cookie/
+ *    session/authorization pairs (case-insensitive) — keeping the name,
+ *    replacing the value with `[redacted]`;
  *  - slice to `maxChars` (default 200).
  *
  * Unlike `sanitizeMcpErrorText`, JSON/HTML bodies are preserved (no cut at
@@ -53,24 +72,27 @@ export function sanitizeBodyPreview(
     }
   }
 
+  // Header lines first, while newlines still delimit them.
+  text = text.replace(HEADER_SECRET_LINE, "$1: [redacted]");
+
   text = text.replace(WHITESPACE_RUNS, " ").replace(CONTROL_CHARS, "").trim();
 
-  // Authorization header value (may carry a scheme + token) first. Optional
-  // quotes cover JSON bodies (`"Authorization": "Bearer ..."`).
+  // Quoted JSON values capture the whole string, spaces included, before the
+  // unquoted token forms run.
   text = text.replace(
-    /\bauthorization["']?\s*[:=]\s*["']?(?:[A-Za-z]+\s+)?[^\s,;&"']+/gi,
-    "authorization=[redacted]",
+    QUOTED_SECRET_PAIR,
+    (_match: string, name: string) => `"${name.toLowerCase()}=[redacted]"`,
   );
+  // Authorization value (may carry a scheme + token). Optional quotes cover
+  // JSON bodies (`"Authorization": "Bearer ..."`).
+  text = text.replace(AUTHORIZATION_VALUE, "authorization=[redacted]");
   // Bare Bearer tokens.
+  text = text.replace(BEARER_TOKEN, "Bearer [redacted]");
+  // key= / token= / secret= / password= / cookie= / session= pairs, in both
+  // query/form encoding and JSON (`"apikey": "..."`).
   text = text.replace(
-    /\bbearer\s+[A-Za-z0-9._~+/=-]+/gi,
-    "Bearer [redacted]",
-  );
-  // key= / token= / secret= / password= pairs (name ends in one of these),
-  // in both query/form encoding and JSON (`"apikey": "..."`).
-  text = text.replace(
-    /\b([A-Za-z0-9_.-]*(?:key|token|secret|password))["']?\s*[:=]\s*["']?[^\s,;&"']+/gi,
-    "$1=[redacted]",
+    SECRET_PAIR,
+    (_match: string, name: string) => `${name.toLowerCase()}=[redacted]`,
   );
 
   return text.slice(0, maxChars);
