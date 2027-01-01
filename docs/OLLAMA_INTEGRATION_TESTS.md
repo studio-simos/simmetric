@@ -378,9 +378,11 @@ calls them "the 2 external-LLM-gated suites"):
    gate (`RUN_OLLAMA_INTEGRATION=1` AND `OLLAMA_BASE_URL`); run through
    `jest.config.integration-nodb.js` with
    `--cacheDirectory .jest-cache/server-nodb` (Postgres-free); model
-   `glm-ocr:latest` (override with `OCR_MODEL`); 30 s probe, 300 s per OCR
-   arm and a 660000 ms Jest timeout. Side effect: the opted-in run rewrites
-   the marker-delimited block in [OCR_RELIABILITY.md](OCR_RELIABILITY.md).
+   `glm-ocr:latest` (override with `OCR_MODEL`); 30 s probe, `OCR_TIMEOUT`
+   (default 600000 ms / 600 s, operator-configurable via SystemConfig/env)
+   bounding each OCR call, and a 660000 ms per-fixture Jest timeout as the
+   hard ceiling. Side effect: the opted-in run rewrites the marker-delimited
+   block in [OCR_RELIABILITY.md](OCR_RELIABILITY.md).
 
 ### Container image pin state
 
@@ -461,8 +463,12 @@ docker stop ollama-optin
 ```
 
 - **Costs and times**: a bounded 30 s daemon probe, 45 s per native-tool
-  call, 300 s per OCR arm with a 660000 ms Jest timeout, plus model download
-  size and disk for the pulled models. All of it runs outside CI.
+  call, the per-OCR-call bound `OCR_TIMEOUT` (default 600000 ms / 600 s,
+  operator-configurable via SystemConfig/env) under the 660000 ms per-fixture
+  Jest timeout, plus model download size and disk for the pulled models. One
+  default-length OCR arm can consume nearly the whole 660000 ms fixture
+  budget, so lower `OCR_TIMEOUT` when sizing the opt-in run. All of it runs
+  outside CI.
 - **Explicit skip criteria**: both environment variables are required; a
   missing daemon or missing model fails fast after the bounded probe with a
   pull remediation; CI never sets the gate, so both suites self-skip.
