@@ -279,6 +279,9 @@ export { createMemorySchema, updateMemorySchema, memoryIdParamSchema, memoryExpo
 export { memoryOpsSchema, validateMemoryOperations } from "./memory.schema";
 export type { MemoryOp } from "./memory.schema";
 
+// Audit fix — memory semantic index sync (server → collector).
+export { memoryIndexSyncSchema } from "./memory.schema";
+
 // Phase 98 (POST-01 D-06) — auto tags + follow-up suggestion LLM JSON validation.
 // Phase 157 (CSW-12 D-08) — batched title + tags + follow-up LLM JSON validation.
 export { autoTagsSchema, batchedPostProcessingSchema } from "./postProcessing.schema";

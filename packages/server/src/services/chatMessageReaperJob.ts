@@ -57,6 +57,7 @@ import { logger } from "../utils/logger";
 import { getSetting } from "./systemConfigService";
 import { logEvent } from "./eventLogService";
 import { getBoss, createQueue, schedule } from "./jobQueue";
+import { syncMemoryIndex } from "../agent/memoryService";
 
 // Phase 185 D-09: jobs run OUTSIDE the request ALS — org is resolved FROM THE
 // ROW (never the ambient tenant-context read); ambient reads in jobs are bugs (Pitfall 8).
@@ -144,6 +145,14 @@ export async function runReaperCycle(): Promise<{ softDeleted: number; hardPurge
   const purgedIds = toPurge.map((m) => m.id);
   let memoryPurged = 0;
   if (purgedIds.length > 0) {
+    // Audit fix: capture the (userId, workspaceId) pairs that lose memories so
+    // the collector's semantic memory index is rebuilt after the purge (no
+    // orphan vectors left behind by the GDPR cascade).
+    const memoryOwners = ((await prisma.memory.findMany({
+      where: { sourceMessageId: { in: purgedIds } },
+      select: { userId: true, workspaceId: true },
+      distinct: ["userId", "workspaceId"],
+    })) ?? []) as Array<{ userId: string; workspaceId: string }>;
     const r2 = await prisma.chatMessage.deleteMany({ where: { id: { in: purgedIds } } });
     const memoryResult = await prisma.memory.deleteMany({ where: { sourceMessageId: { in: purgedIds } } });
     memoryPurged = memoryResult.count;
@@ -159,6 +168,9 @@ export async function runReaperCycle(): Promise<{ softDeleted: number; hardPurge
     // MEM-04 SC1 — explicit memory.reaper.purge audit when Memory rows cascaded.
     if (memoryPurged > 0) {
       await logEvent("memory", "system", "reaper.purge", null, { memoryPurged });
+      for (const owner of memoryOwners) {
+        await syncMemoryIndex(owner.userId, owner.workspaceId);
+      }
     }
     if (softDeleted > 0 || hardPurged > 0) {
       logger.info("[chat-message-reaper] Cycle complete", {

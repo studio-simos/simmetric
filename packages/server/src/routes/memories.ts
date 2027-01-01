@@ -11,6 +11,7 @@ import { requirePermission } from "../middleware/rbac";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { logEvent } from "../services/eventLogService";
+import { syncMemoryIndex } from "../agent/memoryService";
 import {
   createMemorySchema,
   updateMemorySchema,
@@ -292,6 +293,8 @@ router.post("/", authMiddleware, tenantContextMiddleware, requirePermission("mem
         return;
       }
       await logEvent("memory", userId, "create", memory.id, { workspaceId, path, type });
+      // Audit fix: keep the collector's semantic index in sync (best-effort).
+      void syncMemoryIndex(userId, workspaceId);
       res.status(201).json(memory);
     } catch (err: unknown) {
       // P2002 = unique constraint violation on @@unique([userId, workspaceId, path])
@@ -399,7 +402,7 @@ router.patch("/:id", authMiddleware, tenantContextMiddleware, requirePermission(
     const userId = req.userId!;
     const existing = await prisma.memory.findFirst({
       where: { id: parsedParams.data.id, userId }, // IDOR: load-bearing userId filter
-      select: { id: true },
+      select: { id: true, workspaceId: true },
     });
     if (!existing) {
       res.status(404).json({ error: "Memory not found" });
@@ -412,6 +415,8 @@ router.patch("/:id", authMiddleware, tenantContextMiddleware, requirePermission(
         select: MEMORY_SELECT,
       });
       await logEvent("memory", userId, "update", existing.id, { fields: Object.keys(parsed.data) });
+      // Audit fix: keep the collector's semantic index in sync (best-effort).
+      void syncMemoryIndex(userId, existing.workspaceId);
       res.status(200).json(updated);
     } catch (err: unknown) {
       if (err && typeof err === "object" && "code" in err && (err as { code: string }).code === "P2002") {
@@ -457,7 +462,7 @@ router.delete("/:id", authMiddleware, tenantContextMiddleware, requirePermission
     const userId = req.userId!;
     const existing = await prisma.memory.findFirst({
       where: { id: parsed.data.id, userId }, // IDOR: load-bearing userId filter
-      select: { id: true },
+      select: { id: true, workspaceId: true },
     });
     if (!existing) {
       res.status(404).json({ error: "Memory not found" });
@@ -465,6 +470,8 @@ router.delete("/:id", authMiddleware, tenantContextMiddleware, requirePermission
     }
     await prisma.memory.delete({ where: { id: existing.id } });
     await logEvent("memory", userId, "delete", existing.id, {});
+    // Audit fix: keep the collector's semantic index in sync (best-effort).
+    void syncMemoryIndex(userId, existing.workspaceId);
     res.status(200).json({ message: "Deleted successfully" });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

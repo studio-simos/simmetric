@@ -231,9 +231,9 @@ export interface ApplyMemoryOpsOpts {
  * Apply a batch of validated memory operations to the database. Each op is
  * classified by `classifySensitivity` (authoritative), deduped via
  * `dedupRewrite` (cosine ≥ threshold OR path-level collision), and written
- * via the Prisma dual-write pattern ($executeRaw INSERT + $executeRaw UPDATE
- * for the embedding column — Prisma `create` is unavailable on models with
- * Unsupported columns per 97-01 finding).
+ * via `$executeRaw INSERT` (Prisma `create` is unavailable on models with
+ * Unsupported columns per 97-01 finding). When any op succeeded, the
+ * collector's semantic memory index is rebuilt from the DB (`syncMemoryIndex`).
  *
  * The function is best-effort per op: a single op failure does NOT abort the
  * batch (the extraction is fire-and-forget background). Failures are logged.
@@ -243,6 +243,7 @@ export async function applyMemoryOps(opts: ApplyMemoryOpsOpts): Promise<void> {
   if (!ops.length) return;
 
   const threshold = getEnv().AGENT_MEMORY_DEDUP_THRESHOLD;
+  let changed = false;
 
   for (const rawOp of ops) {
     try {
@@ -293,6 +294,7 @@ export async function applyMemoryOps(opts: ApplyMemoryOpsOpts): Promise<void> {
           path: op.path,
           type: op.type,
         });
+        changed = true;
       } else if (op.op === "replace") {
         const sensitivity =
           opContent !== null && op.sensitivity
@@ -314,6 +316,7 @@ export async function applyMemoryOps(opts: ApplyMemoryOpsOpts): Promise<void> {
           op: "replace",
           path: op.path,
         });
+        changed = true;
       } else if (op.op === "move") {
         await prisma.memory.update({
           where: { id: op.id, userId, workspaceId },
@@ -325,6 +328,7 @@ export async function applyMemoryOps(opts: ApplyMemoryOpsOpts): Promise<void> {
           op: "move",
           path: op.path,
         });
+        changed = true;
       } else if (op.op === "remove") {
         await prisma.memory.delete({
           where: { id: op.id, userId, workspaceId },
@@ -334,6 +338,7 @@ export async function applyMemoryOps(opts: ApplyMemoryOpsOpts): Promise<void> {
           workspaceId,
           op: "remove",
         });
+        changed = true;
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -343,6 +348,58 @@ export async function applyMemoryOps(opts: ApplyMemoryOpsOpts): Promise<void> {
         op: rawOp.op,
       });
     }
+  }
+
+  // Audit fix: refresh the semantic memory index once per batch (the DB is the
+  // source of truth; the collector collection is derived). Best-effort.
+  if (changed) {
+    await syncMemoryIndex(userId, workspaceId);
+  }
+}
+
+/**
+ * Audit fix — rebuild the collector's semantic memory index for one
+ * (userId, workspaceId) pair from the current DB rows.
+ *
+ * The `user_memory_<userId>_<workspaceId>` collection previously had no
+ * writer: the pre-LLM recall hook (`memoryRetrieval.ts`), the `memory_search`
+ * skill and the cosine dedup all queried an empty (or missing) collection.
+ * The collector replaces the whole collection from this payload, so the sync
+ * is idempotent and self-healing after a failure.
+ *
+ * Best-effort: any failure (collector down, HTTP error) logs a metadata-only
+ * warning and never fails the memory write — the DB stays authoritative and
+ * the next mutation retries the rebuild.
+ */
+export async function syncMemoryIndex(userId: string, workspaceId: string): Promise<void> {
+  try {
+    const rows = await prisma.memory.findMany({
+      where: { userId, workspaceId },
+      select: { id: true, type: true, path: true, content: true, sensitivity: true },
+    });
+    const env = getEnv();
+    const resp = await axios.post(
+      `${env.COLLECTOR_URL}/api/ingest/memory/sync`,
+      { userId, workspaceId, memories: rows },
+      {
+        headers: { "X-Collector-Secret": env.COLLECTOR_SECRET },
+        timeout: 10_000,
+        validateStatus: (s: number) => s < 500,
+      },
+    );
+    if (resp.status >= 400) {
+      logger.warn("[memory] semantic index sync rejected", {
+        userId,
+        workspaceId,
+        status: resp.status,
+      });
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.warn(`[memory] semantic index sync failed (best-effort): ${msg}`, {
+      userId,
+      workspaceId,
+    });
   }
 }
 

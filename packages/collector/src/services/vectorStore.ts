@@ -174,6 +174,11 @@ interface VectorMetadata {
   documentType?: string;
   documentCreatedAt?: string;
   documentCreatedAtMs?: number;
+  // Audit fix: memory-collection metadata read back by memoryRetrieval /
+  // memory_search (mapResult reads meta.type/path/sensitivity).
+  type?: string;
+  path?: string | null;
+  sensitivity?: string;
 }
 
 export interface VectorSearchResult {
