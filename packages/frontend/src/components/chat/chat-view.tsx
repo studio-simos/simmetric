@@ -355,7 +355,11 @@ export function ChatView({
   const queryClient = useQueryClient();
   // Snapshot of the new-chat turn taken at send time, readable synchronously
   // by `onChatCreated` even if `done` lands before the state re-render.
-  const pendingTurnRef = useRef<{ createdAt: string } | null>(null);
+  const pendingTurnRef = useRef<{
+    createdAt: string;
+    text: string;
+    skillCall?: { slug: string; params: Record<string, string> };
+  } | null>(null);
   // WR-11: raw typed text handed back to the composer when a failed/stopped
   // run never persisted the user row. Monotonic seq makes each restore apply.
   const [draftRecovery, setDraftRecovery] = useState<{ text: string; seq: number } | null>(null);
@@ -557,7 +561,13 @@ export function ChatView({
                 }
               : {}),
           },
-          ...(sendChat.isStreaming || stream.content !== "" || stream.error !== null
+          // Audit fix: also render the local assistant bubble for a run that
+          // ended WITHOUT done (stop before the first token) so the stopped
+          // message keeps its retry affordance instead of vanishing.
+          ...(sendChat.isStreaming ||
+          stream.content !== "" ||
+          stream.error !== null ||
+          stream.done === null
             ? [
                 {
                   id: "local-assistant",
@@ -836,7 +846,7 @@ export function ChatView({
     setPendingCreatedAt(createdAt);
     if (threadId === undefined) {
       setPendingPrompt(text);
-      pendingTurnRef.current = { createdAt };
+      pendingTurnRef.current = { createdAt, text, ...(skillCall ? { skillCall } : {}) };
     }
     void sendChat.send({
       content: text,
@@ -979,15 +989,25 @@ export function ChatView({
                       {...(highlightedMessageId === entry.message.id
                         ? { highlighted: true }
                         : {})}
-                      {...(threadId !== undefined &&
-                      entry.index === displayMessages.length - 1 &&
+                      {...(entry.index === displayMessages.length - 1 &&
                       entry.message.role === "assistant" &&
-                      !sendChat.isStreaming
+                      !sendChat.isStreaming &&
+                      (threadId !== undefined || entry.message.id === "local-assistant")
                         ? {
                             onRetry: () => {
                               // PWA-03: a retry is a send — no POST while offline.
                               if (!isOnline) return;
-                              void regenerate();
+                              if (threadId !== undefined) {
+                                void regenerate();
+                              } else {
+                                // Audit fix: a new-chat turn that failed/stopped
+                                // before adoption retries the original prompt
+                                // (WR-10 hid it behind a placeholder).
+                                const pendingTurn = pendingTurnRef.current;
+                                if (pendingTurn) {
+                                  handleSend(pendingTurn.text, pendingTurn.skillCall);
+                                }
+                              }
                             },
                           }
                         : {})}

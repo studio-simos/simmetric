@@ -187,6 +187,36 @@ describe("useChatStream", () => {
     expect(finalState.done).toMatchObject({ chatId: "c9", messageId: "m2" });
   });
 
+  it("audit fix: adopts the server chat id when the first turn ends without done (error/stop)", async () => {
+    let handlers: { onmessage?: (e: { event: string; data: string }) => void } = {};
+    let resolveStream!: () => void;
+    fetchEventSource.mockImplementation((_url: string, options: Record<string, unknown>) => {
+      handlers = options as typeof handlers;
+      return new Promise<void>((resolve) => {
+        resolveStream = resolve;
+      });
+    });
+    const onChatCreated = vi.fn();
+    const { result } = renderHook(() =>
+      useChatStream({ workspaceId: "w1", chatId: null, onChatCreated }),
+    );
+    let sendPromise: Promise<unknown> = Promise.resolve();
+    act(() => {
+      sendPromise = result.current.send({ content: "ciao" });
+    });
+    act(() => {
+      handlers.onmessage?.({ event: "chat", data: JSON.stringify({ chatId: "c9" }) });
+    });
+    // Not adopted mid-stream (navigation happens on terminal adoption).
+    expect(onChatCreated).not.toHaveBeenCalled();
+    resolveStream();
+    await act(async () => {
+      await sendPromise;
+    });
+    expect(onChatCreated).toHaveBeenCalledTimes(1);
+    expect(onChatCreated.mock.calls[0]?.[0]).toBe("c9");
+  });
+
   it("preserves pre-SSE code and detail from the error body into the state", async () => {
     let handlers: { onopen?: (response: Response) => Promise<void>; onerror?: (error: unknown) => void } =
       {};

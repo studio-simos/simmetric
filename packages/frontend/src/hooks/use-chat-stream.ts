@@ -70,6 +70,8 @@ export function useChatStream({
   const initialChatIdRef = useRef(chatId);
   /** The id the server assigned, so stop and later sends target the same chat. */
   const effectiveChatIdRef = useRef<string | null>(chatId);
+  /** Audit fix: the server-assigned id already handed to onChatCreated. */
+  const adoptedChatIdRef = useRef<string | null>(chatId);
   /** The active-stream end handle; PWA-03 holds a worker reload until it ends. */
   const endActivityRef = useRef<(() => void) | null>(null);
 
@@ -80,6 +82,7 @@ export function useChatStream({
   useEffect(() => {
     initialChatIdRef.current = chatId;
     effectiveChatIdRef.current = chatId;
+    adoptedChatIdRef.current = chatId;
     stateRef.current = createStreamState(chatId);
     setState(stateRef.current);
   }, [chatId]);
@@ -232,8 +235,10 @@ export function useChatStream({
               initialChatIdRef.current === null &&
               reduced.done &&
               typeof reduced.done.chatId === "string" &&
+              adoptedChatIdRef.current === null &&
               onChatCreatedRef.current
             ) {
+              adoptedChatIdRef.current = reduced.done.chatId;
               onChatCreatedRef.current(reduced.done.chatId, stateRef.current);
             }
           },
@@ -270,6 +275,19 @@ export function useChatStream({
         clearTimers();
         stateRef.current = { ...stateRef.current, statusMessage: null };
         setState(stateRef.current);
+        // Audit fix: a first turn that ended without `done` (error or stop)
+        // still created the chat server-side — adopt its id now so the next
+        // send continues that chat instead of creating a duplicate.
+        if (
+          initialChatIdRef.current === null &&
+          adoptedChatIdRef.current === null &&
+          typeof stateRef.current.chatId === "string" &&
+          stateRef.current.chatId.length > 0 &&
+          onChatCreatedRef.current
+        ) {
+          adoptedChatIdRef.current = stateRef.current.chatId;
+          onChatCreatedRef.current(stateRef.current.chatId, stateRef.current);
+        }
         if (controllerRef.current === controller) controllerRef.current = null;
         streamingRef.current = false;
         setIsStreaming(false);
