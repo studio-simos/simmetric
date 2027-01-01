@@ -48,6 +48,7 @@ jest.mock("../services/tokenRevocation", () => ({
 
 import express from "express";
 import request from "supertest";
+import jwt from "jsonwebtoken";
 import { CONFIG_DEFAULTS } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
 import authRoutes from "../routes/auth";
@@ -58,7 +59,7 @@ import {
   resolveSelfRegistrationPolicy,
   resolveSelfRegistrationPolicyFrom,
 } from "../services/systemConfigService";
-import { generateTestToken } from "./helpers/mockAuth";
+import { getEnv } from "../config/env";
 
 const mockedFindFirst = (prisma as unknown as {
   systemConfig: { findFirst: jest.Mock };
@@ -191,6 +192,14 @@ describe.each([
   });
 });
 
+/**
+ * Sign with the effective JWT secret: CI's test-airgap job exports its own
+ * JWT_SECRET, so the hardcoded test secret in helpers/mockAuth would 401 here.
+ */
+function signAdminToken(): string {
+  return jwt.sign({ userId: "admin-001", iat: 1609459200 }, getEnv().JWT_SECRET);
+}
+
 describe("POST /api/auth/register contract (D-04)", () => {
   it("closed (env absent, DB absent) with no Bearer → exact 403 body, register not called", async () => {
     setEnv(null);
@@ -234,7 +243,7 @@ describe("POST /api/auth/register contract (D-04)", () => {
 
     const res = await request(app)
       .post("/api/auth/register")
-      .set("Authorization", `Bearer ${generateTestToken("admin-001")}`)
+      .set("Authorization", `Bearer ${signAdminToken()}`)
       .send(REGISTER_BODY);
 
     expect(res.status).toBe(201);
