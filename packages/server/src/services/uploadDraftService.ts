@@ -302,7 +302,22 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
     await attachHoldToDocument(hold.tokenHoldId, document.id, hold.dispatchId);
   }
 
-  await forwardToCollector(
+  // Audit fix: persist the leg's job ids BEFORE the long ingest starts. The
+  // update used to run only after `forwardToCollector` resolved (full
+  // parse→chunk→embed), so an aborted/timed-out assign lost the draft↔document
+  // link and a retry created a duplicate Document.
+  await prisma.uploadDraft.update({
+    where: { id: draft.id },
+    data: { ragJobId: document.id, ragEnabled: true },
+  });
+
+  // Audit fix: the RAG ingest is fire-and-forget, like the direct-upload call
+  // site (documents.ts). `forwardToCollector` owns its own failure handling
+  // (marks the Document failed, cleans temp files) and never rejects; awaiting
+  // it here blocked the whole `/assign` HTTP response until the collector
+  // finished embedding (minutes for large files). The client polls
+  // GET /api/uploads/pending for the derived leg status.
+  void forwardToCollector(
     document.id,
     draft.filePath,
     draft.originalName,
@@ -323,11 +338,12 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
       // when the reserve handed one over (legacy holds keep the shape).
       ...(hold?.dispatchId !== undefined ? { dispatchId: hold.dispatchId } : {}),
     },
-  );
-
-  await prisma.uploadDraft.update({
-    where: { id: draft.id },
-    data: { ragJobId: document.id, ragEnabled: true },
+  ).catch((err: unknown) => {
+    logger.error("[uploadDraft] RAG leg dispatch failed", {
+      draftId: draft.id,
+      documentId: document.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
   });
 
   return { ragJobId: document.id };

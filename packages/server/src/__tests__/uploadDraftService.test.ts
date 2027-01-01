@@ -278,6 +278,42 @@ describe("dispatchRagLeg image handoff (261205-jg3)", () => {
   });
 });
 
+// Audit fix: the RAG leg used to await forwardToCollector (the full collector
+// ingest) BEFORE saving ragJobId — /assign blocked for the whole ingest and an
+// aborted request lost the draft↔document link (duplicate on retry).
+describe("dispatchRagLeg non-blocking RAG ingest (audit fix)", () => {
+  it("persists ragJobId before the ingest starts and returns while forwardToCollector is still pending", async () => {
+    const mockedForward = forwardToCollector as unknown as jest.Mock;
+    let resolveForward!: () => void;
+    mockedForward.mockReset();
+    mockedForward.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveForward = resolve; }),
+    );
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValue({ id: "ws-1", name: "WS" });
+    (mockPrisma.document.create as jest.Mock).mockResolvedValue({ id: "doc-async" });
+    (mockPrisma.uploadDraft.update as jest.Mock).mockResolvedValue({});
+
+    const draft = draftFixture({ mimeType: "image/png", originalName: "scan.png" });
+    const result = await dispatchRagLeg(draft);
+
+    expect(result).toEqual({ ragJobId: "doc-async" });
+    const updateArg = (mockPrisma.uploadDraft.update as jest.Mock).mock.calls[0][0];
+    expect(updateArg).toEqual({
+      where: { id: "draft-uuid-1234" },
+      data: { ragJobId: "doc-async", ragEnabled: true },
+    });
+    // The draft link is persisted BEFORE the collector dispatch starts.
+    expect(
+      (mockPrisma.uploadDraft.update as jest.Mock).mock.invocationCallOrder[0],
+    ).toBeLessThan(mockedForward.mock.invocationCallOrder[0]);
+    // Returned while the ingest promise is still pending (no HTTP block).
+    expect(mockedForward).toHaveBeenCalledTimes(1);
+    resolveForward();
+    await Promise.resolve();
+    mockedForward.mockImplementation(() => Promise.resolve());
+  });
+});
+
 // =========================================================================
 // ADV-07 (D-04) — dispatchRagLeg attach calls are unconditional three-argument
 // calls; the outer empty-id guards and multipart spread stay intact.
