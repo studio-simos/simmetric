@@ -35,7 +35,7 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
 import { connectMCPServer, withConnectionLock } from "../agent/mcpClient";
-import { resolveProvider, hasClientConfigured, resolveClientCredentials, resolveScopes } from "./oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveMcpClientCredentials, resolveScopes } from "./oauthProviderRegistry";
 import { decryptTokenBlob, encryptTokenBlob, refreshAccessToken } from "./oauthTokenLifecycle";
 import {
   isAccessTokenFresh,
@@ -92,6 +92,8 @@ async function refreshConnection(row: {
   oauthProvider: string | null;
   oauthScopes: string | null;
   credentialsEncrypted: string | null;
+  oauthClientId?: string | null;
+  oauthClientSecretEncrypted?: string | null;
   url?: string | null;
 }): Promise<RefreshOutcome> {
   try {
@@ -115,6 +117,8 @@ async function refreshConnectionLocked(row: {
   oauthProvider: string | null;
   oauthScopes: string | null;
   credentialsEncrypted: string | null;
+  oauthClientId?: string | null;
+  oauthClientSecretEncrypted?: string | null;
   url?: string | null;
 }): Promise<RefreshOutcome> {
   // The row as it stands NOW; the one handed to this cycle was read before the
@@ -137,6 +141,22 @@ async function refreshConnectionLocked(row: {
   // post one provider's refresh token to another provider's token endpoint.
   if (stored !== null && stored.oauthProvider !== row.oauthProvider) {
     logger.warn("[mcp-oauth-refresh] connection provider changed — skipping refresh", {
+      connectionId: row.id,
+    });
+    return "handled-elsewhere";
+  }
+
+  // Phase 293 (MCP-01, D-03/Pitfall 7): a per-connection OAuth client
+  // credential change since the cycle read the row means the stored grant no
+  // longer belongs to this client identity. Refresh only with the credential
+  // pair the grant was issued for — abort instead of pairing a stale/foreign
+  // client with the stored refresh token.
+  if (
+    stored !== null &&
+    (stored.oauthClientId !== (row.oauthClientId ?? null) ||
+      stored.oauthClientSecretEncrypted !== (row.oauthClientSecretEncrypted ?? null))
+  ) {
+    logger.warn("[mcp-oauth-refresh] connection client credentials changed — skipping refresh", {
       connectionId: row.id,
     });
     return "handled-elsewhere";
@@ -189,7 +209,7 @@ async function refreshConnectionLocked(row: {
     });
     return "handled-elsewhere";
   }
-  if (!def || !hasClientConfigured(providerId)) {
+  if (!def || !hasClientConfigured(providerId, stored ?? undefined)) {
     await markError("provider client not configured");
     return "failed";
   }
@@ -205,7 +225,15 @@ async function refreshConnectionLocked(row: {
     return "failed";
   }
 
-  const { clientId, clientSecret } = resolveClientCredentials(providerId);
+  // Phase 293 (MCP-01, D-03): the single row→env resolver — the row override
+  // wins over provider env; a partial row pair yields source null (never mixes
+  // identities). Pass only the stored (inside-the-lease) row.
+  const resolvedCredentials = resolveMcpClientCredentials(providerId, stored ?? undefined);
+  if (resolvedCredentials.source === null) {
+    await markError("provider client not configured");
+    return "failed";
+  }
+  const { clientId, clientSecret } = resolvedCredentials;
 
   const result = await refreshAccessToken(def, {
     refreshToken: decoded.blob.refreshToken,

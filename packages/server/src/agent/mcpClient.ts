@@ -47,7 +47,7 @@ import { decrypt } from "../services/encryptionService";
 import {
   resolveProvider,
   hasClientConfigured,
-  resolveClientCredentials,
+  resolveMcpClientCredentials,
   resolveScopes,
 } from "../services/oauthProviderRegistry";
 import { isOAuthAuthorizedRow } from "../services/mcpOauthStatus";
@@ -555,6 +555,8 @@ async function refreshConnectionToken(
     oauthProvider?: string | null;
     oauthScopes?: string | null;
     credentialsEncrypted?: string | null;
+    oauthClientId?: string | null;
+    oauthClientSecretEncrypted?: string | null;
     name?: string | null;
     transportType?: string | null;
     url?: string | null;
@@ -597,6 +599,8 @@ async function refreshConnectionTokenLocked(
     oauthProvider?: string | null;
     oauthScopes?: string | null;
     credentialsEncrypted?: string | null;
+    oauthClientId?: string | null;
+    oauthClientSecretEncrypted?: string | null;
     name?: string | null;
     transportType?: string | null;
     url?: string | null;
@@ -632,6 +636,30 @@ async function refreshConnectionTokenLocked(
   if (stored !== null && stored.oauthProvider !== (connection.oauthProvider ?? null)) {
     logMcpEvent(
       "mcp.refresh.skip_provider_changed",
+      {
+        connectionId: connection.id,
+        name: connection.name ?? null,
+        transport: connection.transportType ?? null,
+        phase: "refresh",
+        hostPath: sanitizeUrlForLog(connection.url ?? null),
+        provider: connection.oauthProvider ?? null,
+      },
+      "warn",
+    );
+    return null;
+  }
+
+  // Phase 293 (MCP-01, D-03/Pitfall 7): a per-connection OAuth client
+  // credential change since connect means the stored grant no longer belongs
+  // to this client identity. Abort instead of pairing a stale/foreign client
+  // with the stored refresh token.
+  if (
+    stored !== null &&
+    (stored.oauthClientId !== (connection.oauthClientId ?? null) ||
+      stored.oauthClientSecretEncrypted !== (connection.oauthClientSecretEncrypted ?? null))
+  ) {
+    logMcpEvent(
+      "mcp.refresh.skip_credentials_changed",
       {
         connectionId: connection.id,
         name: connection.name ?? null,
@@ -704,7 +732,7 @@ async function refreshConnectionTokenLocked(
     });
     return null;
   }
-  if (!def || !hasClientConfigured(providerId)) {
+  if (!def || !hasClientConfigured(providerId, stored ?? undefined)) {
     await markError("provider client not configured");
     return null;
   }
@@ -713,7 +741,15 @@ async function refreshConnectionTokenLocked(
     await markError("no refresh token available — re-authorize the connection");
     return null;
   }
-  const { clientId, clientSecret } = resolveClientCredentials(providerId);
+  // Phase 293 (MCP-01, D-03): the single row→env resolver — the row override
+  // wins over provider env; a partial row pair yields source null (never mixes
+  // identities). Pass only the stored (inside-the-lease) row.
+  const resolvedCredentials = resolveMcpClientCredentials(providerId, stored ?? undefined);
+  if (resolvedCredentials.source === null) {
+    await markError("provider client not configured");
+    return null;
+  }
+  const { clientId, clientSecret } = resolvedCredentials;
   const result = await refreshAccessToken(def, {
     refreshToken: decoded.blob.refreshToken,
     clientId,

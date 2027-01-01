@@ -53,6 +53,11 @@ export interface StoredMcpCredentials {
   oauthScopes: string | null;
   /** Persisted OAuth status (e.g. "pending" during a re-authorization flow). */
   oauthStatus: string | null;
+  /** Phase 293 (MCP-01, D-03/Pitfall 7): per-connection OAuth client
+   * credentials re-read INSIDE the lease so a refresh never pairs a stored
+   * grant with a client identity that changed after the cycle read the row. */
+  oauthClientId: string | null;
+  oauthClientSecretEncrypted: string | null;
 }
 
 /**
@@ -95,6 +100,8 @@ export async function readStoredCredentials(
       oauthProvider: true,
       oauthScopes: true,
       oauthStatus: true,
+      oauthClientId: true,
+      oauthClientSecretEncrypted: true,
     },
   });
   if (!row) return null;
@@ -104,6 +111,8 @@ export async function readStoredCredentials(
     oauthProvider: row.oauthProvider ?? null,
     oauthScopes: row.oauthScopes ?? null,
     oauthStatus: row.oauthStatus ?? null,
+    oauthClientId: row.oauthClientId ?? null,
+    oauthClientSecretEncrypted: row.oauthClientSecretEncrypted ?? null,
   };
 }
 

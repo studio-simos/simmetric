@@ -80,12 +80,18 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
   encryptTokenBlob: jest.fn(),
   refreshAccessToken: jest.fn(),
 }));
-jest.mock("../services/oauthProviderRegistry", () => ({
-  resolveProvider: jest.fn(),
-  hasClientConfigured: jest.fn(),
-  resolveClientCredentials: jest.fn(),
-  resolveScopes: jest.fn((_def: unknown, requested?: string) => (requested ? requested.split(/\s+/) : ["default-scope"])),
-}));
+jest.mock("../services/oauthProviderRegistry", () => {
+  // Phase 293 (MCP-01, D-03): keep the real row→env resolver helpers
+  // (resolveMcpClientCredentials / hasClientConfigured) so the job tests
+  // exercise row-override-beats-env and the partial-pair fail-closed arm;
+  // mock only the provider-def and scope seams the tests drive.
+  const actual = jest.requireActual("../services/oauthProviderRegistry");
+  return {
+    ...actual,
+    resolveProvider: jest.fn(),
+    resolveScopes: jest.fn((_def: unknown, requested?: string) => (requested ? requested.split(/\s+/) : ["default-scope"])),
+  };
+});
 
 const lockWraps: string[] = [];
 beforeAll(() => {
@@ -97,10 +103,12 @@ afterAll(() => {
 
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+import { getEnv } from "../config/env";
+import { encrypt } from "../services/encryptionService";
 import { getBoss, createQueue, schedule } from "../services/jobQueue";
 import { connectMCPServer, withConnectionLock } from "../agent/mcpClient";
 import { refreshAccessToken, decryptTokenBlob, encryptTokenBlob } from "../services/oauthTokenLifecycle";
-import { resolveProvider, hasClientConfigured, resolveClientCredentials } from "../services/oauthProviderRegistry";
+import { resolveProvider } from "../services/oauthProviderRegistry";
 import { runOAuthRefreshCycle, initMCPOAuthRefreshScheduler } from "../services/mcpOAuthRefreshJob";
 
 const mockedFindMany = (prisma as unknown as { mCPConnection: { findMany: jest.Mock } }).mCPConnection.findMany;
@@ -114,8 +122,7 @@ const mockedRefresh = refreshAccessToken as jest.Mock;
 const mockedDecrypt = decryptTokenBlob as jest.Mock;
 const mockedEncrypt = encryptTokenBlob as jest.Mock;
 const mockedResolveProvider = resolveProvider as jest.Mock;
-const mockedHasClient = hasClientConfigured as jest.Mock;
-const mockedResolveCredentials = resolveClientCredentials as jest.Mock;
+const envMock = getEnv as jest.Mock;
 const mockedLogger = logger as unknown as { info: jest.Mock; warn: jest.Mock; error: jest.Mock };
 
 const originalFetch = globalThis.fetch;
@@ -148,8 +155,6 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     });
     mockedEncrypt.mockReturnValue("iv:tag:reencrypted");
     mockedResolveProvider.mockReturnValue({ id: "google", tokenUrl: "https://fake/token" });
-    mockedHasClient.mockReturnValue(true);
-    mockedResolveCredentials.mockReturnValue({ clientId: "cid", clientSecret: "csec" });
     mockedRefresh.mockResolvedValue({
       ok: true,
       blob: { accessToken: "at2", refreshToken: "rt", scope: "s", obtainedAt: new Date().toISOString() },
@@ -232,11 +237,11 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     expect((data.tokenExpiresAt as Date).getTime()).toBeGreaterThan(Date.now());
     // Reconnect kick fired.
     expect(mockedConnect).toHaveBeenCalledWith("conn-expiring");
-    // Credentials come from the shared resolver (Phase 270 D-09).
-    expect(mockedResolveCredentials).toHaveBeenCalledWith("google");
+    // Credentials resolve through the single row→env resolver (Phase 293 D-03):
+    // no row override → provider env credentials.
     expect(mockedRefresh).toHaveBeenCalledWith(
       expect.objectContaining({ id: "google" }),
-      expect.objectContaining({ clientId: "cid", clientSecret: "csec" })
+      expect.objectContaining({ clientId: "test-google-id", clientSecret: "test-google-secret" })
     );
   });
 
@@ -281,6 +286,120 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     // Skipped silently — never marked oauthStatus=error.
     expect(mockedUpdateMany).not.toHaveBeenCalled();
   });
+
+  it("runOAuthRefreshCycle — complete row override wins over provider env (D-02/D-03)", async () => {
+    const rowSecret = "sentinel-row-client-secret";
+    const encryptedRowSecret = encrypt(JSON.stringify({ clientSecret: rowSecret }));
+    const storedRow = {
+      credentialsEncrypted: "iv:tag:ct",
+      tokenExpiresAt: new Date(Date.now() + 60_000),
+      oauthProvider: "google",
+      oauthScopes: null,
+      oauthStatus: "authorized",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: encryptedRowSecret,
+    };
+    mockedFindMany.mockResolvedValue([
+      expiringRow({
+        oauthClientId: "row-client-id",
+        oauthClientSecretEncrypted: encryptedRowSecret,
+      }),
+    ]);
+    const findUnique = (prisma as unknown as { mCPConnection: { findUnique: jest.Mock } })
+      .mCPConnection.findUnique;
+    findUnique.mockResolvedValue(storedRow);
+
+    const summary = await runOAuthRefreshCycle();
+
+    expect(summary).toEqual({ candidates: 1, refreshed: 1, failed: 0 });
+    expect(mockedRefresh).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "google" }),
+      // The row pair beats the GOOGLE_CLIENT_* env values in getEnv().
+      expect.objectContaining({ clientId: "row-client-id", clientSecret: rowSecret })
+    );
+    const serializedLogs = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serializedLogs).not.toContain(rowSecret);
+    expect(serializedLogs).not.toContain(encryptedRowSecret);
+  });
+
+  it("runOAuthRefreshCycle — partial row override marks error instead of mixing with env (D-02)", async () => {
+    const storedRow = {
+      credentialsEncrypted: "iv:tag:ct",
+      tokenExpiresAt: new Date(Date.now() + 60_000),
+      oauthProvider: "google",
+      oauthScopes: null,
+      oauthStatus: "authorized",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: null,
+    };
+    mockedFindMany.mockResolvedValue([
+      expiringRow({ oauthClientId: "row-client-id", oauthClientSecretEncrypted: null }),
+    ]);
+    const findUnique = (prisma as unknown as { mCPConnection: { findUnique: jest.Mock } })
+      .mCPConnection.findUnique;
+    findUnique.mockResolvedValue(storedRow);
+
+    const summary = await runOAuthRefreshCycle();
+
+    expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 1 });
+    expect(mockedRefresh).not.toHaveBeenCalled();
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          oauthStatus: "error",
+          oauthError: "provider client not configured",
+        }),
+      })
+    );
+  });
+
+  it.each([
+    ["client id", { oauthClientId: "rotated-client-id" }],
+    [
+      "client secret",
+      { oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: "rotated-secret" })) },
+    ],
+  ])(
+    "runOAuthRefreshCycle — credential change since the cycle read aborts (%s)",
+    async (_label, changed) => {
+      const captured = {
+        oauthClientId: "row-client-id",
+        oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: "captured-secret" })),
+      };
+      mockedFindMany.mockResolvedValue([expiringRow(captured)]);
+      const findUnique = (prisma as unknown as { mCPConnection: { findUnique: jest.Mock } })
+        .mCPConnection.findUnique;
+      findUnique.mockResolvedValue({
+        credentialsEncrypted: "iv:tag:ct",
+        tokenExpiresAt: new Date(Date.now() + 60_000),
+        oauthProvider: "google",
+        oauthScopes: null,
+        oauthStatus: "authorized",
+        ...captured,
+        ...changed,
+      });
+
+      const summary = await runOAuthRefreshCycle();
+
+      expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 0 });
+      expect(mockedRefresh).not.toHaveBeenCalled();
+      expect(mockedUpdateMany).not.toHaveBeenCalled();
+      expect(mockedLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining("client credentials changed"),
+        expect.objectContaining({ connectionId: "conn-expiring" })
+      );
+      const serializedLogs = JSON.stringify([
+        ...mockedLogger.warn.mock.calls,
+        ...mockedLogger.info.mock.calls,
+      ]);
+      expect(serializedLogs).not.toContain("captured-secret");
+      expect(serializedLogs).not.toContain("rotated-secret");
+    }
+  );
 
   it("runOAuthRefreshCycle — a peer replica's fresh blob is reused, not overwritten (scaling step 5)", async () => {
     // The cycle read the row before taking the lease; by the time it holds it,
@@ -439,24 +558,32 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
   });
 
   it("runOAuthRefreshCycle — unconfigured provider client flips error without a refresh call (D-06)", async () => {
-    mockedHasClient.mockReturnValue(false);
-    mockedFindMany.mockResolvedValue([expiringRow()]);
+    const defaultEnv = envMock();
+    envMock.mockReturnValue({
+      JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+      NODE_ENV: "test",
+    });
+    try {
+      mockedFindMany.mockResolvedValue([expiringRow()]);
 
-    const summary = await runOAuthRefreshCycle();
+      const summary = await runOAuthRefreshCycle();
 
-    expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 1 });
-    expect(mockedUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          oauthStatus: "error",
-          oauthError: "provider client not configured",
-          lastErrorCode: "oauth_refresh_failed",
-          lastError: "OAuth token refresh failed",
-          lastErrorAt: expect.any(Date),
-        }),
-      })
-    );
-    expect(mockedRefresh).not.toHaveBeenCalled();
+      expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 1 });
+      expect(mockedUpdateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            oauthStatus: "error",
+            oauthError: "provider client not configured",
+            lastErrorCode: "oauth_refresh_failed",
+            lastError: "OAuth token refresh failed",
+            lastErrorAt: expect.any(Date),
+          }),
+        })
+      );
+      expect(mockedRefresh).not.toHaveBeenCalled();
+    } finally {
+      envMock.mockReturnValue(defaultEnv);
+    }
   });
 
   it("refresh failure logs metadata only (no provider message, query or token) with host+path", async () => {
