@@ -5,6 +5,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { timingSafeEqual } from "crypto";
+import axios from "axios";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
@@ -26,11 +27,13 @@ import {
   languagePolicySchema,
   avatarCapSchema,
   adminPrivacySettingSchema,
+  showServerErrorsSettingSchema,
   mfaPolicySchema,
   imageSettingsSchema,
   NON_ADMIN_SETTINGS_READ_KEYS,
   orgIdQuerySchema,
   vectorDbTestSchema,
+  webSearchTestSchema,
   dlpModelSettingSchema,
 } from "@simmetric-chat/shared";
 import { sendTestEmail } from "../services/mailService";
@@ -47,6 +50,15 @@ import {
   type ResolvedDlpModel,
 } from "../services/dlpModelService";
 import { isImageEgressBlocked } from "../services/images/egressGuard";
+import { normalizeSearxngUrl, SEARXNG_TIMEOUT_MS } from "../services/webSearchUrl";
+import {
+  classifyWebSearchResponse,
+  classifyWebSearchError,
+  WEB_SEARCH_DETAIL,
+  type WebSearchTestResult,
+} from "../services/webSearchErrorClassifier";
+import { guardSearxngRequest } from "../services/webSearchGuard";
+import { logWebSearchFailure } from "../services/webSearchFailureLog";
 
 const router = Router();
 
@@ -589,6 +601,52 @@ router.put("/admin-privacy", requireAdmin, async (req: Request, res: Response) =
 });
 
 
+// PUT /api/system/settings/server-errors — dedicated admin write surface for
+// the global SHOW_SERVER_ERRORS diagnostics flag (Phase 290, DIAG-01,
+// D-01/D-02). The body is the WHOLE setting ({ enabled: boolean }); the key is
+// global-only, so an organizationId body key (rejected by the strict schema)
+// or an organizationId query param is an explicit 400. The write persists the
+// global row (organizationId null) as "true"/"false", invalidates the config
+// cache, emits a key-name-only config.updated audit row (never the value), and
+// the 200 echoes { enabled }. The generic bulk PUT is NOT a second write path:
+// bulkSetConfigSchema rejects the key and updateSettings rejects it again for
+// any service caller (defence in depth — T-290-04).
+router.put("/server-errors", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract: an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the server errors setting",
+      });
+      return;
+    }
+    const parsed = showServerErrorsSettingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid server errors setting",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    await upsertSystemConfigRow(prisma, {
+      key: "SHOW_SERVER_ERRORS",
+      value: String(parsed.data.enabled),
+    });
+    await invalidateGlobalConfigCache("SHOW_SERVER_ERRORS");
+    await logEvent("system_config", "SHOW_SERVER_ERRORS", "config.updated", req.userId ?? null, {
+      key: "SHOW_SERVER_ERRORS",
+      organizationId: null,
+    });
+    res.json({ enabled: parsed.data.enabled });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
 // PUT /api/system/settings/two-factor-policy — dedicated admin write surface
 // for the global 2FA policy (Phase 279, SEC-04, D-16/D-17/T-279-09). The body
 // is the WHOLE policy ({ requirement: "optional" | "instance" | "roles",
@@ -817,6 +875,121 @@ router.post("/vector-db-test", requireAdmin, async (req, res) => {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });
+  }
+});
+
+// POST /api/system/settings/web-search-test — requireAdmin-gated diagnostic
+// action (Phase 292, SEARCH-03, D-06/D-07/D-08). Tests a draft SearXNG URL
+// (test-before-save); an absent/empty draft resolves like the runtime
+// (SystemConfig searxng_url → env SEARXNG_URL). The endpoint is a diagnostic:
+// it is NOT gated by ALLOW_WEB_SEARCH and performs no config/cache/audit write.
+// 400 is reserved for schema-shape failures; every URL/network outcome answers
+// 200 with the closed { ok, code, status?, detail? } shape. `detail` is a fixed
+// phrase — never the upstream body, headers, key, query or userinfo.
+// SSRF guard allows loopback/private (the internal compose instance) while
+// cloud-metadata/link-local/ULA stay blocked; the validated IP is pinned via
+// createPinnedLookup so Host/TLS SNI keep the original hostname (D-07).
+router.post("/web-search-test", requireAdmin, async (req, res) => {
+  const parsed = webSearchTestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  // Duration covers the guard + request up to the classified result; the
+  // response body stays the classified result only (no duration, no body).
+  const startTime = Date.now();
+
+  // Draft test-before-save; empty/absent resolves as the runtime does. A
+  // config-resolution failure answers the canonical JSON 500 envelope (never
+  // Express's default error handler) and makes no outbound call.
+  const draftUrl = parsed.data.url?.trim() ?? "";
+  let rawUrl = draftUrl;
+  if (rawUrl === "") {
+    try {
+      rawUrl = (await getSetting("searxng_url")).value || getEnv().SEARXNG_URL;
+    } catch (err: unknown) {
+      sendInternalServerError(res, err);
+      return;
+    }
+  }
+
+  const normalized = normalizeSearxngUrl(rawUrl);
+  if (!normalized) {
+    const result: WebSearchTestResult = {
+      ok: false,
+      code: "invalid_url",
+      detail: WEB_SEARCH_DETAIL.invalid_url,
+    };
+    logWebSearchFailure({
+      url: null,
+      result,
+      durationMs: Date.now() - startTime,
+      source: "test",
+    });
+    res.status(200).json(result);
+    return;
+  }
+
+  // SSRF validation + DNS pinning — the SAME shared guarded fetch path the
+  // runtime `searchSearXNG` uses (D-07/D-08). The guard returns a URL whose
+  // hostname is the pinned IP; we only consume that IP and connect to the
+  // ORIGINAL normalized URL through a pinned lookup (Pitfall 6: keeps
+  // Host/SNI intact).
+  const guarded = await guardSearxngRequest(normalized);
+  if (!guarded.ok) {
+    const result: WebSearchTestResult = {
+      ok: false,
+      code: guarded.code,
+      detail: WEB_SEARCH_DETAIL[guarded.code],
+    };
+    logWebSearchFailure({
+      url: normalized,
+      result,
+      durationMs: Date.now() - startTime,
+      source: "test",
+    });
+    res.status(200).json(result);
+    return;
+  }
+
+  try {
+    const resp = await axios.get(normalized.toString(), {
+      params: { q: "simmetric-test", format: "json", pageno: 1 },
+      timeout: SEARXNG_TIMEOUT_MS,
+      validateStatus: () => true,
+      // Never follow redirects: the SSRF guard validated only the initial URL
+      // and the pinned agent is bound to that first lookup, so a redirect would
+      // be replayed against the original pinned IP while carrying the target's
+      // Host/SNI (and an http→https hop would be sent with the http agent).
+      // A 3xx is classified as `http_error` with its numeric status.
+      maxRedirects: 0,
+      ...(guarded.agents.httpAgent ? { httpAgent: guarded.agents.httpAgent } : {}),
+      ...(guarded.agents.httpsAgent ? { httpsAgent: guarded.agents.httpsAgent } : {}),
+    });
+    const result = classifyWebSearchResponse(resp.status, resp.data);
+    logWebSearchFailure({
+      url: normalized,
+      result,
+      durationMs: Date.now() - startTime,
+      body: resp.data,
+      source: "test",
+    });
+    res.status(200).json(result);
+  } catch (err: unknown) {
+    const result = classifyWebSearchError(err);
+    const responseBody =
+      typeof err === "object" && err !== null && "response" in err
+        ? (err as { response?: { data?: unknown } }).response?.data
+        : undefined;
+    logWebSearchFailure({
+      url: normalized,
+      result,
+      durationMs: Date.now() - startTime,
+      body: responseBody,
+      source: "test",
+    });
+    res.status(200).json(result);
   }
 });
 

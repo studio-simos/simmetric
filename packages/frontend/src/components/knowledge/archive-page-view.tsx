@@ -24,11 +24,16 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
+import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
 import { useMe } from "@/queries/use-auth";
 import { useArchive, useArchivePage, useArchivePages, useDeletePage } from "@/queries/use-archives";
 import { linkifyWikilinks, WIKILINK_HREF_PREFIX, WIKILINK_MISSING_PREFIX } from "@/lib/wikilinks";
@@ -43,6 +48,7 @@ export function ArchivePageView({ archiveId, slug }: { archiveId: string; slug: 
   const archiveQuery = useArchive(archiveId);
   const pagesQuery = useArchivePages(archiveId);
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const deletePage = useDeletePage();
   const [editorOpen, setEditorOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -104,20 +110,25 @@ export function ArchivePageView({ archiveId, slug }: { archiveId: string; slug: 
 
   const archiveName = archiveQuery.data?.name;
   const archiveCrumb: BreadcrumbItem[] = archiveName
-    ? [{ label: archiveName, to: "/archives/$archiveId", params: { archiveId } }]
+    ? [
+        breadcrumbLink(breadcrumbTargets.archive, t, reach, {
+          label: archiveName,
+          params: { archiveId },
+        }),
+      ]
     : [];
   const trail: BreadcrumbItem[] = page
     ? [
-        { label: t("knowledge.wiki.archives"), to: "/archives" },
+        breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+        breadcrumbLink(breadcrumbTargets.archives, t, reach),
         ...archiveCrumb,
         { label: page.title },
       ]
     : [];
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         {page ? (
           <PageBreadcrumbs items={trail} />
         ) : (
@@ -128,10 +139,9 @@ export function ArchivePageView({ archiveId, slug }: { archiveId: string; slug: 
             </Link>
           </Button>
         )}
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pt-4 pb-12">
         {pageQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="space-y-3">
             <Skeleton className="h-8 w-64" />

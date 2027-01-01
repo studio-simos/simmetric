@@ -60,6 +60,11 @@ jest.mock("../../services/licenseService", () => ({
 }));
 
 jest.mock("../../agent/builtinSkills", () => {});
+// Audit fix: memory mutations refresh the collector's semantic index
+// (best-effort) — mock the seam so route tests stay collector-free.
+jest.mock("../../agent/memoryService", () => ({
+  syncMemoryIndex: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock("../../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
 jest.mock("../../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
@@ -132,6 +137,7 @@ import { createApp } from "../../index";
 import prisma from "../../utils/prisma";
 import { isFeatureEnabled, getFeatureLimit, getLicenseInfo } from "../../services/licenseService";
 import { logEvent } from "../../services/eventLogService";
+import { syncMemoryIndex } from "../../agent/memoryService";
 
 const app = createApp();
 
@@ -401,6 +407,8 @@ describe("POST /api/memories (create)", () => {
     );
     // Audit log called.
     expect(logEvent).toHaveBeenCalledWith("memory", "user-001", "create", MEMORY_ID, expect.objectContaining({ workspaceId: WORKSPACE_ID }));
+    // Audit fix: the semantic index is refreshed after the write.
+    expect(syncMemoryIndex).toHaveBeenCalledWith("user-001", WORKSPACE_ID);
   });
 
   it("requires memory:write permission (403 without it)", async () => {
@@ -531,7 +539,7 @@ describe("GET /api/memories/:id", () => {
 
 describe("PATCH /api/memories/:id", () => {
   it("updates a memory owned by the user and returns 200", async () => {
-    (prisma.memory.findFirst as jest.Mock).mockResolvedValue({ id: MEMORY_ID });
+    (prisma.memory.findFirst as jest.Mock).mockResolvedValue({ id: MEMORY_ID, workspaceId: WORKSPACE_ID });
     (prisma.memory.update as jest.Mock).mockResolvedValue(sampleMemory({ content: "updated" }));
 
     const res = await request(app)
@@ -548,6 +556,8 @@ describe("PATCH /api/memories/:id", () => {
       }),
     );
     expect(logEvent).toHaveBeenCalledWith("memory", "user-001", "update", MEMORY_ID, expect.objectContaining({ fields: ["content"] }));
+    // Audit fix: the semantic index is refreshed after the write.
+    expect(syncMemoryIndex).toHaveBeenCalledWith("user-001", WORKSPACE_ID);
   });
 
   it("requires memory:write permission (403 without it)", async () => {
@@ -603,7 +613,7 @@ describe("PATCH /api/memories/:id", () => {
 
 describe("DELETE /api/memories/:id", () => {
   it("deletes a memory owned by the user and returns 200", async () => {
-    (prisma.memory.findFirst as jest.Mock).mockResolvedValue({ id: MEMORY_ID });
+    (prisma.memory.findFirst as jest.Mock).mockResolvedValue({ id: MEMORY_ID, workspaceId: WORKSPACE_ID });
     (prisma.memory.delete as jest.Mock).mockResolvedValue({});
 
     const res = await request(app)
@@ -614,6 +624,8 @@ describe("DELETE /api/memories/:id", () => {
     expect(res.body.message).toMatch(/deleted/i);
     expect(prisma.memory.delete).toHaveBeenCalledWith({ where: { id: MEMORY_ID } });
     expect(logEvent).toHaveBeenCalledWith("memory", "user-001", "delete", MEMORY_ID, {});
+    // Audit fix: the semantic index is refreshed after the delete.
+    expect(syncMemoryIndex).toHaveBeenCalledWith("user-001", WORKSPACE_ID);
   });
 
   it("requires memory:write permission (403 without it)", async () => {

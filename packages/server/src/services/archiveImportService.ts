@@ -42,6 +42,7 @@ import { logger } from "../utils/logger";
 import { createPage } from "./archivePageService";
 import { logEvent } from "./eventLogService";
 import { deriveDocumentName } from "@simmetric-chat/shared";
+import { resolveArchiveOrganizationId } from "./archiveOrg";
 
 /**
  * Reconstruct a document's extracted text from its persisted chunks, ordered
@@ -98,6 +99,9 @@ export async function dispatchCopyDocToArchive(params: {
   const job = await prisma.archiveImportJob.create({
     data: {
       archiveId: params.archiveId,
+      // Audit fix: inherit the archive's org explicitly (the column defaults
+      // to DEFAULT_ORG_ID, which hid the row from its own tenant).
+      organizationId: await resolveArchiveOrganizationId(params.archiveId),
       documentId: params.documentId,
       status: "PROCESSING",
       sourceFileName: params.sourceFileName ?? null,
@@ -202,6 +206,8 @@ export async function dispatchUploadToArchive(params: {
     const job = await prisma.archiveImportJob.create({
       data: {
         archiveId: params.archiveId,
+        // Audit fix: inherit the archive's org explicitly.
+        organizationId: await resolveArchiveOrganizationId(params.archiveId),
         documentId: null,
         status: "PROCESSING",
         sourceFileName: params.fileName,

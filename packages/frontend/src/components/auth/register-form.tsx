@@ -24,7 +24,7 @@ type Arm = "form" | "closed" | "success";
 function AuthShell({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   return (
-    <div className="relative flex min-h-dvh w-full items-center justify-center bg-background px-4">
+    <div className="relative flex min-h-full w-full items-center justify-center bg-background px-4">
       <div className="absolute top-3 right-3">
         <PageActions className="ml-0" />
       </div>
@@ -78,7 +78,7 @@ export function RegisterForm() {
   if (config.isPending) {
     return (
       <div
-        className="relative flex min-h-dvh w-full items-center justify-center bg-background px-4"
+        className="relative flex min-h-full w-full items-center justify-center bg-background px-4"
         role="status"
         aria-label={t("common.loading")}
       >
@@ -143,7 +143,7 @@ export function RegisterForm() {
   };
 
   return (
-    <div className="relative flex min-h-dvh w-full items-center justify-center bg-background px-4">
+    <div className="relative flex min-h-full w-full items-center justify-center bg-background px-4">
       <div className="absolute top-3 right-3">
         <PageActions className="ml-0" />
       </div>

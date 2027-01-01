@@ -255,4 +255,20 @@ describe("DELETE /api/users/:id — delete-user contract", () => {
     const userDeleteOrder = (prisma.user.delete as jest.Mock).mock.invocationCallOrder[0] ?? 0;
     expect(rowDeleteOrder).toBeLessThan(userDeleteOrder);
   });
+
+  it("audit fix: refuses to delete a user who is still a live member of another org (409, no delete)", async () => {
+    (prisma.organizationMember.count as jest.Mock).mockResolvedValue(1);
+
+    const res = await deleteAsAdmin(TARGET_ID);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/other organizations/i);
+    expect(prisma.user.delete).not.toHaveBeenCalled();
+    expect(prisma.organizationMember.count).toHaveBeenCalledWith({
+      where: {
+        userId: TARGET_ID,
+        deletedAt: null,
+        organizationId: { not: expect.any(String) },
+      },
+    });
+  });
 });

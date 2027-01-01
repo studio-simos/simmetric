@@ -24,12 +24,12 @@ import { ProviderStatusBanner } from "@/components/chat/provider-status-banner";
 import { OfflineNotice } from "@/components/pwa/offline-notice";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Composer } from "@/components/chat/composer";
 import { ImageRequestCard } from "@/components/chat/image-request-card";
 import { useChatImageGroups } from "@/components/chat/image-request-cards";
 import { ModelSelector } from "@/components/chat/model-selector";
 import { PlanBanner } from "@/components/chat/plan-banner";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutoLoadOnVisible } from "@/hooks/use-auto-load-on-visible";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
@@ -40,6 +40,7 @@ import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { useModelCompareShortcut } from "@/hooks/use-model-compare-shortcut";
 import { useAvailableModels } from "@/queries/use-available-models";
 import { meQueryOptions, useMe } from "@/queries/use-auth";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import { useMcpConnectionList } from "@/queries/use-mcp-connections";
 import { useSkillCatalog } from "@/queries/use-skills";
 import type { ModelSelection } from "@/lib/available-models";
@@ -56,7 +57,12 @@ import {
   readArchiveDraft,
   writeArchiveDraft,
 } from "@/lib/chat-archive-storage";
-import type { ChatMessage, ChatSummary, MessageStatus } from "@/lib/chat-types";
+import {
+  isChatErrorCode,
+  type ChatMessage,
+  type ChatSummary,
+  type MessageStatus,
+} from "@/lib/chat-types";
 import { isChatMissing } from "@/lib/chat-view-state";
 import {
   isPrivacyTargetLive,
@@ -64,7 +70,7 @@ import {
   type ChatPrivacyTarget,
 } from "@/lib/console-privacy-window";
 import { queryKeys } from "@/lib/query-keys";
-import { useChatMessages, useChats, useUpdateChatModel } from "@/queries/use-chats";
+import { useChat, useChatMessages, useChats, useUpdateChatModel } from "@/queries/use-chats";
 import { useRegenerateLast } from "@/queries/use-chat-mutations";
 import {
   prependChatSummary,
@@ -130,15 +136,19 @@ function Header({
   consoleSlot: ReactNode;
 }) {
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-      <SidebarTrigger className="h-9 w-9 text-muted-foreground hover:text-foreground" />
+    <PageHeader
+      sticky={false}
+      triggerClassName="h-9 w-9 text-muted-foreground hover:text-foreground"
+      actions={
+        <>
+          {consoleSlot}
+          <CompareButton />
+          <PageActions className="ml-0" />
+        </>
+      }
+    >
       <PageBreadcrumbs items={items} />
-      <div className="ml-auto flex items-center gap-1">
-        {consoleSlot}
-        <CompareButton />
-        <PageActions className="ml-0" />
-      </div>
-    </header>
+    </PageHeader>
   );
 }
 
@@ -166,6 +176,7 @@ export function ChatView({
   messageId?: string | undefined;
 }) {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const appName = useAppName();
   // PWA-03: offline disables the send; reconnection re-enables it.
   const isOnline = useOnlineStatus();
@@ -242,7 +253,14 @@ export function ChatView({
   const chatsQuery = useChats(workspaceId);
   const chats = chatsQuery.data ?? [];
   const chatsLoading = chatsQuery.isLoading;
-  const chat = threadId ? chats.find((item) => item.id === threadId) : undefined;
+  const chatFromList = threadId ? chats.find((item) => item.id === threadId) : undefined;
+  // Audit fix: the sidebar list is paginated (100 per page) — a deep-linked
+  // chat beyond the first page resolves through the single-chat endpoint
+  // instead of being declared missing.
+  const needsChatLookup =
+    threadId !== undefined && chatFromList === undefined && !chatsLoading;
+  const chatDetailQuery = useChat(workspaceId, needsChatLookup ? (threadId ?? null) : null);
+  const chat = chatFromList ?? chatDetailQuery.data;
   const messagesQuery = useChatMessages(workspaceId, chat && threadId ? threadId : null);
   // D-04/D-07: synthetic image request cards, merged into the timeline by
   // request time — never ChatMessage rows. One read per chat; each card polls
@@ -337,7 +355,11 @@ export function ChatView({
   const queryClient = useQueryClient();
   // Snapshot of the new-chat turn taken at send time, readable synchronously
   // by `onChatCreated` even if `done` lands before the state re-render.
-  const pendingTurnRef = useRef<{ createdAt: string } | null>(null);
+  const pendingTurnRef = useRef<{
+    createdAt: string;
+    text: string;
+    skillCall?: { slug: string; params: Record<string, string> };
+  } | null>(null);
   // WR-11: raw typed text handed back to the composer when a failed/stopped
   // run never persisted the user row. Monotonic seq makes each restore apply.
   const [draftRecovery, setDraftRecovery] = useState<{ text: string; seq: number } | null>(null);
@@ -509,6 +531,12 @@ export function ChatView({
     setPendingPrompt((current) => (current === null ? null : t("chat.promptHidden")));
   }, [threadId, pendingPrompt, sendChat.isStreaming, sendChat.state.done, t]);
 
+  // Phase 290 (D-05/D-06): live-only classified error detail for a new-chat
+  // error bubble; only a closed-enum code is attached.
+  const localErrorDetail =
+    stream.error && stream.errorCode && isChatErrorCode(stream.errorCode)
+      ? { code: stream.errorCode, detail: stream.errorDetail }
+      : undefined;
   const localMessages: ChatMessage[] =
     threadId === undefined && pendingPrompt !== null
       ? [
@@ -533,7 +561,13 @@ export function ChatView({
                 }
               : {}),
           },
-          ...(sendChat.isStreaming || stream.content !== "" || stream.error !== null
+          // Audit fix: also render the local assistant bubble for a run that
+          // ended WITHOUT done (stop before the first token) so the stopped
+          // message keeps its retry affordance instead of vanishing.
+          ...(sendChat.isStreaming ||
+          stream.content !== "" ||
+          stream.error !== null ||
+          stream.done === null
             ? [
                 {
                   id: "local-assistant",
@@ -541,6 +575,7 @@ export function ChatView({
                   content: stream.content,
                   createdAt: pendingCreatedAt,
                   status: localAssistantStatus,
+                  ...(localErrorDetail ? { errorDetail: localErrorDetail } : {}),
                 },
               ]
             : []),
@@ -811,7 +846,7 @@ export function ChatView({
     setPendingCreatedAt(createdAt);
     if (threadId === undefined) {
       setPendingPrompt(text);
-      pendingTurnRef.current = { createdAt };
+      pendingTurnRef.current = { createdAt, text, ...(skillCall ? { skillCall } : {}) };
     }
     void sendChat.send({
       content: text,
@@ -825,17 +860,33 @@ export function ChatView({
     });
   };
 
+  const retryFailedTurn = () => {
+    // PWA-03: a retry is a send — no POST while offline.
+    if (!isOnline) return;
+    if (threadId !== undefined) {
+      void regenerate();
+      return;
+    }
+    // Audit fix: a new-chat turn that failed/stopped before adoption retries
+    // the original prompt (WR-10 hid it behind a placeholder).
+    const pendingTurn = pendingTurnRef.current;
+    if (pendingTurn) handleSend(pendingTurn.text, pendingTurn.skillCall);
+  };
+
   const loading =
     workspacesQuery.isLoading ||
     (threadId !== undefined &&
       !hasVisibleTurn &&
-      (chatsLoading || (Boolean(chat) && messagesQuery.isLoading)));
+      (chatsLoading ||
+        chatDetailQuery.isLoading ||
+        (Boolean(chat) && messagesQuery.isLoading)));
   // The server answers `200 []` for unknown or foreign chats, so membership in
-  // the active workspace's list is the only reliable not-found signal.
+  // the active workspace's list (or the single-chat lookup for a deep-link)
+  // is the reliable not-found signal.
   const notFound = isChatMissing({
     threadId,
-    chatsLoading: chatsLoading || workspacesQuery.isLoading,
-    chatsFetching: chatsQuery.isFetching,
+    chatsLoading: chatsLoading || workspacesQuery.isLoading || chatDetailQuery.isLoading,
+    chatsFetching: chatsQuery.isFetching || chatDetailQuery.isFetching,
     chatsSuccess: chatsQuery.isSuccess,
     chatFound: Boolean(chat),
   });
@@ -852,11 +903,14 @@ export function ChatView({
 
   const breadcrumbItems: BreadcrumbItem[] =
     threadId === undefined
-      ? [{ label: t("chat.overview.title"), to: "/chats" }]
-      : [{ label: t("chat.overview.title"), to: "/chats" }, { label: chat?.name ?? appName }];
+      ? [breadcrumbLink(breadcrumbTargets.chats, t, reach)]
+      : [
+          breadcrumbLink(breadcrumbTargets.chats, t, reach),
+          { label: chat?.name ?? appName },
+        ];
 
   return (
-    <div className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       <Header
         items={breadcrumbItems}
         consoleSlot={
@@ -876,7 +930,7 @@ export function ChatView({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="relative flex flex-1 flex-col overflow-y-auto"
+        className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
         {loading ? (
           <LoadingState />
@@ -948,17 +1002,11 @@ export function ChatView({
                       {...(highlightedMessageId === entry.message.id
                         ? { highlighted: true }
                         : {})}
-                      {...(threadId !== undefined &&
-                      entry.index === displayMessages.length - 1 &&
+                      {...(entry.index === displayMessages.length - 1 &&
                       entry.message.role === "assistant" &&
-                      !sendChat.isStreaming
-                        ? {
-                            onRetry: () => {
-                              // PWA-03: a retry is a send — no POST while offline.
-                              if (!isOnline) return;
-                              void regenerate();
-                            },
-                          }
+                      !sendChat.isStreaming &&
+                      (threadId !== undefined || entry.message.id === "local-assistant")
+                        ? { onRetry: retryFailedTurn }
                         : {})}
                     />
                   </Fragment>
@@ -969,7 +1017,7 @@ export function ChatView({
         )}
       </div>
       {!loading && !notFound && !loadError ? (
-        <div className="shrink-0">
+        <div className="shrink-0 pb-[env(safe-area-inset-bottom)]">
           <ProviderStatusBanner show={noProvider} />
           <NoWorkspaceBanner show={workspacesQuery.isSuccess && workspaceId === null} />
           <OfflineNotice />
@@ -987,6 +1035,7 @@ export function ChatView({
             }}
             onAttachFiles={chatAttachment.attachFiles}
             onRemoveAttachment={chatAttachment.remove}
+            onRetryAttachment={chatAttachment.retry}
             invocableSkills={invocableSkills}
             hiddenConnectorProviders={hiddenConnectorProviders}
             archiveIds={archiveIds}

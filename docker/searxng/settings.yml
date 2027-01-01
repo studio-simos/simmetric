@@ -1,0 +1,40 @@
+# Versioned SearXNG settings for the internal, non-public compose instance.
+# Bind-mounted READ-ONLY at /etc/searxng/settings.yml by
+# docker/docker-compose.yml and docker/docker-compose.coolify.yml, so the
+# configuration survives redeploy and upgrade and is reviewable in git.
+#
+# SECURITY: the secret_key below is a NON-SECRET placeholder. SearXNG overrides
+# it from the SEARXNG_SECRET environment variable when that variable is PRESENT
+# (native SearXNG behavior, applied on presence — not truthiness). NEVER commit
+# a real secret here; generate one with: openssl rand -hex 32
+use_default_settings: true
+
+general:
+  # Public project contact URL (compliance field; no sensitive data).
+  contact_url: "https://github.com/studio-simos/simmetric/issues"
+
+server:
+  # Placeholder only — overridden by SEARXNG_SECRET when the variable is present.
+  # Deliberately NOT "ultrasecretkey": SearXNG refuses that literal at production
+  # boot when no environment override is supplied.
+  secret_key: "simmetric-internal-searxng-placeholder-change-me"
+  # Internal-only instance: reachable only on the compose network (expose only,
+  # never a host port or public domain/VirtualHost). The limiter also requires a
+  # Valkey database, which this stack does not run.
+  limiter: false
+
+search:
+  # Enable the JSON API used by the server's SearXNG provider and the admin
+  # "Test web search" probe (/search?q=...&format=json). The upstream default
+  # is html only, which makes JSON requests return HTTP 403.
+  formats:
+    - html
+    - json
+
+engines:
+  # Tor/onion engines are unusable in air-gap/intranet deployments: disable them
+  # (merge-by-name with use_default_settings: true — `inactive`, not `disabled`).
+  - name: ahmia
+    inactive: true
+  - name: torch
+    inactive: true

@@ -45,6 +45,10 @@ export interface StreamState {
   plan: AgentPlan | null;
   sources: SourceCitation[];
   error: string | null;
+  /** Phase 290 (D-06): additive classified error code; null when absent. */
+  errorCode: string | null;
+  /** Phase 290 (D-06): additive sanitized error detail; null when absent. */
+  errorDetail: string | null;
   done: DonePayload | null;
 }
 
@@ -57,6 +61,8 @@ export function createStreamState(chatId: string | null): StreamState {
     plan: null,
     sources: [],
     error: null,
+    errorCode: null,
+    errorDetail: null,
     done: null,
   };
 }
@@ -143,7 +149,15 @@ export function reduceStreamEvent(state: StreamState, event: StreamEvent): Strea
 
     case "error": {
       const message = isRecord(payload) ? asString(payload["error"]) : null;
-      return { ...state, error: message ?? "Streaming failed" };
+      // Phase 290 (D-06): additive classified fields; absent/unknown → null.
+      const errorCode = isRecord(payload) ? asString(payload["code"]) : null;
+      const errorDetail = isRecord(payload) ? asString(payload["detail"]) : null;
+      return {
+        ...state,
+        error: message ?? "Streaming failed",
+        errorCode,
+        errorDetail,
+      };
     }
 
     default:

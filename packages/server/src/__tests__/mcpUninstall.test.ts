@@ -56,6 +56,9 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
 
 jest.mock("../services/oauthProviderRegistry", () => ({
   resolveProvider: jest.fn(),
+  hasClientConfigured: jest.fn(),
+  hasRowOAuthClientCredentials: jest.fn(() => false),
+  resolveMcpClientCredentials: jest.fn(() => ({ clientId: "", clientSecret: "", source: null })),
 }));
 
 // --- Imports (after mocks) ---
@@ -347,6 +350,57 @@ describe("revokeAndWipeCredentials (Phase 197 D-08)", () => {
     expect(revokeProviderToken).toHaveBeenCalledTimes(1);
   });
 
+  it("row carrying per-connection client credential fields revokes through the def revokeUrl (D-03/D-19)", async () => {
+    const zoomDef = { id: "zoom", revokeUrl: "https://zoom.us/oauth/revoke" };
+    (resolveProvider as jest.Mock).mockReturnValue(zoomDef);
+    (decryptTokenBlob as jest.Mock).mockReturnValue({
+      ok: true,
+      blob: { accessToken: "zoom-at-token", scope: "s", obtainedAt: new Date().toISOString() },
+    });
+
+    // The real callers pass full Prisma rows, so the row may carry the Phase
+    // 293 client-credential columns structurally even though the helper never
+    // reads them (IN-01). A variable keeps that row-shape coverage without
+    // re-adding dead fields to McpConnectionForRevokeWipe.
+    const row = {
+      id: CONN_ID,
+      authType: "oauth",
+      oauthProvider: "zoom",
+      credentialsEncrypted: "iv:tag:ct",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: "row-secret-blob",
+    };
+
+    await revokeAndWipeCredentials(row);
+
+    expect(resolveProvider).toHaveBeenCalledWith("zoom");
+    expect(revokeProviderToken).toHaveBeenCalledWith(zoomDef, "zoom-at-token");
+    const serializedLogs = JSON.stringify([
+      ...(logger.info as jest.Mock).mock.calls,
+      ...(logger.warn as jest.Mock).mock.calls,
+    ]);
+    expect(serializedLogs).not.toContain("row-secret-blob");
+    expect(serializedLogs).not.toContain("zoom-at-token");
+  });
+
+  it("row with per-connection fields still fail-opens on decrypt failure (never blocks wipe)", async () => {
+    (decryptTokenBlob as jest.Mock).mockReturnValue({ ok: false, errorDescription: "undecryptable" });
+
+    // Extra structural columns ride along from the full Prisma row (IN-01).
+    const row = {
+      id: CONN_ID,
+      authType: "oauth",
+      oauthProvider: "google",
+      credentialsEncrypted: "iv:tag:ct",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: "row-secret-blob",
+    };
+
+    await expect(revokeAndWipeCredentials(row)).resolves.toBeUndefined();
+
+    expect(revokeProviderToken).not.toHaveBeenCalled();
+  });
+
   it("logs provider + status only — token material never in logs (T-195-05 posture)", async () => {
     (decryptTokenBlob as jest.Mock).mockReturnValue({
       ok: true,
@@ -402,6 +456,37 @@ describe("uninstallMcpServer revoke+wipe integration (Phase 197 D-08)", () => {
     expect((revokeProviderToken as jest.Mock).mock.invocationCallOrder[0]!).toBeLessThan(
       (prisma.mCPConnection.delete as jest.Mock).mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("uninstall of an oauth override row still revokes then wipes (new optional fields structural)", async () => {
+    (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue({
+      id: mockConnectionId,
+      name: mockConnectionName,
+      catalogEntryId: mockCatalogEntryId,
+      workspaceId: mockWorkspaceId,
+      source: "marketplace",
+      authType: "oauth",
+      oauthProvider: "google",
+      credentialsEncrypted: "iv:tag:ct",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: "row-secret-blob",
+    });
+    (disconnectMCPServer as jest.Mock).mockResolvedValue(undefined);
+    (prisma.mCPConnection.delete as jest.Mock).mockResolvedValue({ id: mockConnectionId });
+    (resolveProvider as jest.Mock).mockReturnValue({ id: "google", revokeUrl: "https://oauth2.googleapis.com/revoke" });
+    (decryptTokenBlob as jest.Mock).mockReturnValue({
+      ok: true,
+      blob: { accessToken: "override-at", scope: "s", obtainedAt: new Date().toISOString() },
+    });
+    (revokeProviderToken as jest.Mock).mockResolvedValue({ ok: true });
+
+    await uninstallMcpServer(mockCatalogEntryId, mockWorkspaceId);
+
+    expect(revokeProviderToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "google" }),
+      "override-at",
+    );
+    expect(prisma.mCPConnection.delete).toHaveBeenCalledTimes(1);
   });
 
   it("uninstall of a non-oauth row: revoke NOT called, delete still called", async () => {

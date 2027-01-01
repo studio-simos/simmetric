@@ -213,6 +213,28 @@ router.post("/", requirePermission("connector:manage"), async (req: Request, res
       }
     }
 
+    // Audit fix: per-platform required secrets at create — without them the
+    // connector is born dead (Slack's signature check, WhatsApp's verify token
+    // and phone-number binding fail closed on every webhook delivery).
+    if (parsed.data.platform === "slack") {
+      const signingSecret = parsed.data.signingSecret;
+      if (typeof signingSecret !== "string" || signingSecret.trim().length === 0) {
+        res.status(400).json({ error: "Slack connectors require signingSecret" });
+        return;
+      }
+    }
+    if (parsed.data.platform === "whatsapp") {
+      const missing: string[] = [];
+      for (const field of ["appSecret", "verifyToken", "phoneNumberId"] as const) {
+        const value = parsed.data[field];
+        if (typeof value !== "string" || value.trim().length === 0) missing.push(field);
+      }
+      if (missing.length > 0) {
+        res.status(400).json({ error: `WhatsApp connectors require ${missing.join(", ")}` });
+        return;
+      }
+    }
+
     // The org identity is stamped from the REQUEST PRINCIPAL (CR-03 pattern)
     // — never from body-supplied fields.
     // Phase 200 (D-16 blob-carried / BLOCKER-1 wiring): the per-platform
@@ -598,17 +620,21 @@ router.post("/:id/webhook-remove", requirePermission("connector:manage"), async 
       return;
     }
 
-    // Best-effort platform-side removeWebhook (adapter may be absent
-    // pre-198-02 — wrap in an existence check).
+    // Audit fix: await the platform-side removeWebhook before stripping the
+    // local secret (a fire-and-forget call could race the response and leave
+    // the platform still delivering to a dead hook). A platform failure is
+    // logged and does not block the local strip.
     if (isPlatformImplemented(connector.platform)) {
       const adapter = getAdapter(connector.platform) as { removeWebhook?: (c: unknown) => Promise<unknown> } | undefined;
       if (adapter?.removeWebhook) {
-        adapter.removeWebhook(connector).catch((err: unknown) => {
-          logger.warn("[connectors] removeWebhook failed (best-effort)", {
+        try {
+          await adapter.removeWebhook(connector);
+        } catch (err: unknown) {
+          logger.warn("[connectors] removeWebhook failed (best-effort, local strip proceeds)", {
             connectorId: id,
             error: err instanceof Error ? err.message : String(err),
           });
-        });
+        }
       }
     }
 

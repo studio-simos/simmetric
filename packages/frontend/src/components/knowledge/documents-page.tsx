@@ -5,18 +5,20 @@
 
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import { ApiError } from "@/lib/api";
+import { breadcrumbTargets } from "@/lib/breadcrumbs";
 import type { DocumentSummary } from "@/lib/document-types";
 import { useMenuSections, useMe } from "@/queries/use-auth";
 import { useArchives } from "@/queries/use-archives";
@@ -139,38 +141,45 @@ export function DocumentsPage() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader
+        actions={
+          <>
+            {isAdmin ? (
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="show-all-documents"
+                  checked={allWorkspaces}
+                  onCheckedChange={setAllWorkspaces}
+                />
+                <Label
+                  htmlFor="show-all-documents"
+                  className="sr-only sm:not-sr-only cursor-pointer text-sm text-muted-foreground"
+                >
+                  {t("knowledge.documents.showAllWorkspaces")}
+                </Label>
+              </div>
+            ) : null}
+            {canUpload && canRead ? (
+              <Button asChild size="sm">
+                <Link to={breadcrumbTargets.uploads.to} data-testid="documents-upload-cta">
+                  <Upload className="sm:hidden" aria-hidden="true" />
+                  <span className="sr-only sm:not-sr-only">
+                    {t("knowledge.documents.upload")}
+                  </span>
+                </Link>
+              </Button>
+            ) : null}
+            {/* The page's own action keeps the free space, so the two controls sit
+                together against the right edge instead of splitting the slack. */}
+            <PageActions className={canUpload || isAdmin ? "ml-0" : ""} />
+          </>
+        }
+      >
         <PageBreadcrumbs items={[{ label: t("knowledge.documents.title") }]} />
-        {isAdmin ? (
-          <div className="ml-auto flex items-center gap-2">
-            <Switch
-              id="show-all-documents"
-              checked={allWorkspaces}
-              onCheckedChange={setAllWorkspaces}
-            />
-            <Label
-              htmlFor="show-all-documents"
-              className="cursor-pointer text-sm text-muted-foreground"
-            >
-              {t("knowledge.documents.showAllWorkspaces")}
-            </Label>
-          </div>
-        ) : null}
-        {canUpload && canRead ? (
-          <Button asChild size="sm" className={isAdmin ? "" : "ml-auto"}>
-            <Link to="/uploads" data-testid="documents-upload-cta">
-              {t("knowledge.documents.upload")}
-            </Link>
-          </Button>
-        ) : null}
-        {/* The page's own action keeps the free space, so the two controls sit
-            together against the right edge instead of splitting the slack. */}
-        <PageActions className={canUpload || isAdmin ? "ml-0" : ""} />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-4 pb-12">
         <div className="flex flex-wrap items-center gap-3">
           {canRead ? (
             <input
@@ -233,7 +242,7 @@ export function DocumentsPage() {
             <p className="text-sm text-muted-foreground">{t("knowledge.documents.empty")}</p>
             {canUpload ? (
               <Button asChild>
-                <Link to="/uploads" data-testid="documents-upload-cta-empty">
+                <Link to={breadcrumbTargets.uploads.to} data-testid="documents-upload-cta-empty">
                   {t("knowledge.documents.upload")}
                 </Link>
               </Button>

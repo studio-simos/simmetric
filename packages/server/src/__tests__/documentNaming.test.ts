@@ -446,6 +446,10 @@ describe("Phase 211 (DOCS-01, D-02) — draft-commit seam (dispatchRagLeg)", () 
       tokenHoldId: "token-hold",
       dispatchId,
     });
+    // Audit fix: the RAG ingest is fire-and-forget — flush the dispatch.
+    for (let i = 0; i < 10 && fetchSpy.mock.calls.length === 0; i++) {
+      await new Promise((r) => setImmediate(r));
+    }
 
     const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
     const formData = dispatchInit.body as FormData;
@@ -458,6 +462,10 @@ describe("Phase 211 (DOCS-01, D-02) — draft-commit seam (dispatchRagLeg)", () 
     const draft = draftFixture() as never;
 
     await dispatchRagLeg(draft);
+    // Audit fix: the RAG ingest is fire-and-forget — flush the dispatch.
+    for (let i = 0; i < 10 && fetchSpy.mock.calls.length === 0; i++) {
+      await new Promise((r) => setImmediate(r));
+    }
 
     const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
     const formData = dispatchInit.body as FormData;

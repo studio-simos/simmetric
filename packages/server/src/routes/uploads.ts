@@ -850,7 +850,13 @@ router.post(
       // drains; the assign-by-collaborator keeps owner-fair metering, the
       // same principal the OCR KB leg uses via draft.uploadedBy). Breach →
       // the standard 409 quota family, NO legs dispatched (partial-free).
-      const ingestHold: QuotaHoldAttach = await reserveIngestHold(draft.uploadedBy, draft.fileSize);
+      // Audit fix: only the RAG leg consumes the ingest holds — a KB-only
+      // assignment used to reserve them anyway and never attach/settle them
+      // (stranded until the TTL reaper).
+      const ingestHold: QuotaHoldAttach | undefined =
+        parsed.data.rag === true
+          ? await reserveIngestHold(draft.uploadedBy, draft.fileSize)
+          : undefined;
 
       const result = await dispatchUploadDraft(draft, parsed.data, ingestHold);
 
@@ -1078,7 +1084,12 @@ router.post(
       // attempt's holds settle 0 through the callbacks/reaper — the credit is
       // returned before the retry buys a new one; a brief double-hold while
       // both pend = the conservative arm).
-      const ingestHold: QuotaHoldAttach = await reserveIngestHold(draft.uploadedBy, draft.fileSize);
+      // Audit fix: reserve the ingest holds only for the RAG leg (a KB-only
+      // retry never consumes them).
+      const ingestHold: QuotaHoldAttach | undefined =
+        parsed.data.rag === true
+          ? await reserveIngestHold(draft.uploadedBy, draft.fileSize)
+          : undefined;
 
       const result = await dispatchUploadDraft(draft, parsed.data, ingestHold);
 

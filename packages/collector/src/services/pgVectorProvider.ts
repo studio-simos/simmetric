@@ -506,6 +506,16 @@ export class PgVectorProvider implements VectorStoreProvider {
   }
 
   /**
+   * No-op: pgvector routes by embedding dimension (`chunk_vectors_<dim>`), not
+   * by workspace name — a workspace rename leaves every row addressable
+   * (`workspace_id` is untouched), so there is no collection to move (D-03).
+   */
+  async renameTable(_oldTable: string, _newTable: string): Promise<void> {
+    void _oldTable;
+    void _newTable;
+  }
+
+  /**
    * 5. Retrieve all chunks for a document (metadata-only — no `embedding`
    * column selected, no vector query). Used by the server for FTS re-index
    * migration. `score: 0` mirrors QdrantProvider.getByDocumentId.

@@ -48,7 +48,7 @@ import { callNonStreamingLLM, resolveProviderConfig } from "../providerService";
 import { MULTI_CONFIG_PLAINTO_TSQUERY } from "../ftsService";
 
 // Type-only imports from shared (no runtime cost)
-import type { SynthesisConfidence, SynthesisPreview } from "@simmetric-chat/shared";
+import { DEFAULT_ORG_ID, type SynthesisConfidence, type SynthesisPreview } from "@simmetric-chat/shared";
 
 // Type-only imports from local services (no runtime cost; the runtime
 // instances are loaded via dynamic require inside runPipelineStages for
@@ -455,12 +455,19 @@ async function runSynthesisSetupStage(
     // if the archive lookup fails (defensive — should not happen since the
     // pipeline is only invoked on an existing archive).
     let archiveName: string | null = null;
+    // Audit fix: the same lookup carries the archive's org — stamp it on the
+    // run row (the column defaults to DEFAULT_ORG_ID, which hid the row from
+    // its own tenant).
+    let archiveOrgId: string = DEFAULT_ORG_ID;
     try {
       const archiveRow = await prisma.archive.findFirst({
         where: { id: archiveId },
-        select: { name: true },
+        select: { name: true, organizationId: true },
       });
       archiveName = archiveRow?.name ?? null;
+      if (typeof archiveRow?.organizationId === "string" && archiveRow.organizationId.length > 0) {
+        archiveOrgId = archiveRow.organizationId;
+      }
     } catch (archiveLookupErr) {
       logger.error("[synthesis] archive lookup for default name failed", {
         archiveId,
@@ -470,6 +477,7 @@ async function runSynthesisSetupStage(
     const run = await prisma.synthesisRun.create({
       data: {
         archiveId,
+        organizationId: archiveOrgId,
         status: "PROCESSING",
         createdBy: userId,
         expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000),

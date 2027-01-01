@@ -78,6 +78,32 @@ export const memoryListQuerySchema = z.object({
 type MemoryListQuery = z.infer<typeof memoryListQuerySchema>;
 
 /**
+ * Audit fix — memory semantic index sync payload (server → collector).
+ *
+ * `POST /api/ingest/memory/sync` receives the COMPLETE current memory set for
+ * one (userId, workspaceId) pair: the collector rebuilds the
+ * `user_memory_<userId>_<workspaceId>` vector collection from it (embeds each
+ * content, replaces the whole collection). The DB is the source of truth — the
+ * vector collection is a derived index, refreshed on every memory mutation.
+ */
+export const memoryIndexSyncSchema = z.object({
+  userId: z.string().uuid("Invalid user ID"),
+  workspaceId: z.string().uuid("Invalid workspace ID"),
+  memories: z
+    .array(
+      z.object({
+        id: z.string().uuid("Invalid memory ID"),
+        type: memoryTypeSchema,
+        path: z.string().nullable(),
+        content: z.string().min(1).max(5000),
+        sensitivity: memorySensitivitySchema,
+      }),
+    )
+    .max(2000, "Too many memories to index in one sync"),
+});
+type MemoryIndexSyncInput = z.infer<typeof memoryIndexSyncSchema>;
+
+/**
  * Phase 97 (MEM-03 D-06) auto-extraction JSON ops gate.
  *
  * A Zod discriminatedUnion over the 4 op variants (add/replace/move/remove)

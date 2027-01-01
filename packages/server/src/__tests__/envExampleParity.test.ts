@@ -51,7 +51,7 @@ describe("server envSchema ↔ root .env.example parity", () => {
     expect(missing).toEqual([]);
   });
 
-  it("introspects the full server schema (134 keys — the Phase 2 WEBSTUDIO_* surface + the Phase 263 NETWORK_EGRESS_BLOCKED key + the Phase 265 SERVER_HOST key + the Phase 223 120 base)", () => {
+  it("introspects the full server schema (148 keys — the Phase 2 WEBSTUDIO_* surface + the Phase 263 NETWORK_EGRESS_BLOCKED key + the Phase 265 SERVER_HOST key + the Phase 223 120 base)", () => {
     // Structural sentinel: if this drifts, the schema changed and the root
     // .env.example must be re-checked against the new surface. Phase 193
     // (D-05): 84 → 94 with the 10 optional LDAP_* keys. Phase 195 (MCPO-01):
@@ -114,6 +114,9 @@ describe("server envSchema ↔ root .env.example parity", () => {
     // Phase 270 (270-06, CONN-06): 135 → 136 with MCP_OAUTH_REDIRECT_URI
     // (desktop fixed-loopback callback override; documented in the OAuth block
     // of .env.example).
-    expect(schemaKeys.length).toBe(136);
+    // Phase 293 (MCP-02, D-09): 136 → 148 with the 12 optional Wave 1 provider
+    // client-credential keys (DROPBOX_/CANVA_/ZOOM_/HIGGSFIELD_/LOVABLE_/
+    // SLACK_MCP_ CLIENT_ID + CLIENT_SECRET; documented in the MCP OAuth block).
+    expect(schemaKeys.length).toBe(148);
   });
 });

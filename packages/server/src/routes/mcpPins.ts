@@ -192,6 +192,10 @@ router.post("/:chatId/pins", async (req: Request, res: Response) => {
     const connection = await prisma.mCPConnection.findFirst({
       where: {
         id: connectionId,
+        // Explicit org filter: the admin bypass skips the tenant extension,
+        // so a cross-org connection (or another org's global one) must not
+        // become pinnable to this org's chat.
+        organizationId: req.organizationId!,
         OR: [{ workspaceId: chat.workspaceId }, { workspaceId: null, projectId: null }],
       },
     });

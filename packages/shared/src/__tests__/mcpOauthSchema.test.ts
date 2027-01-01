@@ -194,3 +194,31 @@ describe("oauthStartResponseSchema", () => {
     expect(oauthStartResponseSchema.safeParse({}).success).toBe(false);
   });
 });
+
+// ─── IN-02: oauthClientId length bound ────────────────────────────
+
+describe("oauthClientId length bound (IN-02)", () => {
+  const base = {
+    name: "OAuth MCP",
+    url: "https://mcp.example.com/sse",
+    projectId,
+    authType: "oauth" as const,
+    oauthProvider: "google",
+  };
+
+  it("rejects an oversized oauthClientId on create and update", () => {
+    const oversized = "x".repeat(4097);
+    expect(
+      createMcpConnectionSchema.safeParse({ ...base, oauthClientId: oversized }).success,
+    ).toBe(false);
+    expect(updateMcpConnectionSchema.safeParse({ oauthClientId: oversized }).success).toBe(false);
+  });
+
+  it("accepts an oauthClientId at the 4096 cap", () => {
+    const capped = "x".repeat(4096);
+    expect(createMcpConnectionSchema.safeParse({ ...base, oauthClientId: capped }).success).toBe(
+      true,
+    );
+    expect(updateMcpConnectionSchema.safeParse({ oauthClientId: capped }).success).toBe(true);
+  });
+});

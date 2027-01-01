@@ -173,6 +173,14 @@ export async function getArchive(
       creator: {
         select: { id: true, username: true },
       },
+      // Same filtered count the list endpoint returns: the detail page
+      // renders `archive.pageCount` (normalizeArchive reads `_count.pages`)
+      // and showed "0 pagine" without it.
+      _count: {
+        select: {
+          pages: { where: { deletedAt: null } },
+        },
+      },
     },
   });
   if (!archive) {

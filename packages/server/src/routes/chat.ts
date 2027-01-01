@@ -28,10 +28,14 @@ import { scanContentAsync, resolveActiveScanPatterns } from "../services/dlpFilt
 // Phase 281 (DLP-02): pattern-aware streaming scanner, encrypted vault and
 // local-destination eligibility for chat secrets.
 import {
-  createStreamingSecretScanner,
+  type StreamingSecretScanner,
   type ChatSecretEntry,
 } from "../services/chatMaskingService";
-import { writeChatSecretsInTx } from "../services/chatSecretService";
+import {
+  writeChatSecretsInTx,
+  redactChatSecretPlaceholders,
+} from "../services/chatSecretService";
+import { createSafeStreamingScanner } from "../services/dlpSafeScanner";
 import type { Prisma } from "@prisma/client";
 import {
   CHAT_SECRET_DESTINATION_METADATA_KEY,
@@ -58,8 +62,22 @@ import { getAndClearDlpMatches, getDlpBypassRoles, countByType, type DlpMatchCou
 // Phase 221 (D-06): the per-run privacy summary consumed ONCE at stream end —
 // each provider-call row (client-wrapper/dispatch) already fed the Map.
 import { getAndClearPrivacyRunSummary, mergePrivacyIntoLatestUserMessage } from "../services/privacyLedgerService";
-import { getSetting } from "../services/systemConfigService";
+import { getSetting, isShowServerErrorsEnabled } from "../services/systemConfigService";
+import { isDlpEnabled } from "../services/dlpEnabledService";
+import {
+  classifyChatError,
+  withChatErrorDetail,
+  type ClassifiedChatError,
+  type ChatErrorDetailGate,
+} from "../services/chatErrorClassifier";
+import { describeBoundaryError } from "../utils/boundaryError";
 import { runInlet, runOutlet } from "../filters/filterChain";
+import {
+  withDlpStage,
+  runDlpStage,
+  getDlpStage,
+  stageOfError,
+} from "../services/dlpStage";
 // Phase 276 (SEARCH-01, D-02): single write-side helper for ChatMessage.searchVectorMulti.
 import { indexChatMessageVector } from "../services/chatSearchService";
 
@@ -94,7 +112,7 @@ import {
   requestActiveRunAbort,
   unregisterActiveRun,
 } from "../services/activeRunRegistry";
-import { sendError, sendInternalServerError } from "../utils/httpError";
+import { sendError } from "../utils/httpError";
 
 // Phase 154 (CSW-02): chat route file map — each sub-file owns one domain.
 // chat.ts ← chatCrud.ts — rename/move/edit-message/link-archive mutations on chats.
@@ -107,6 +125,47 @@ import { sendError, sendInternalServerError } from "../utils/httpError";
 
 // Token usage threshold for push notifications
 const TOKEN_THRESHOLD = 100000;
+
+/**
+ * Phase 290 (DIAG-01, D-02/D-03): read SHOW_SERVER_ERRORS once per request.
+ * Widget requests never read the setting and never enable additive detail; a
+ * failing config read fails closed to the default-off legacy payload.
+ */
+async function resolveShowServerErrors(isWidgetSource: boolean): Promise<boolean> {
+  if (isWidgetSource) return false;
+  try {
+    return await isShowServerErrorsEnabled();
+  } catch {
+    return false;
+  }
+}
+
+function chatErrorGate(enabled: boolean, isWidgetSource: boolean): ChatErrorDetailGate {
+  return { enabled, isWidgetSource };
+}
+
+/** Top-level additive fields for canonical `sendError` chat envelopes. */
+function chatCanonicalErrorExtra(
+  classification: ClassifiedChatError,
+  gate: ChatErrorDetailGate,
+): Record<string, unknown> {
+  return withChatErrorDetail({}, classification, gate);
+}
+
+function chatInternalErrorResponse(
+  res: Response,
+  classification: ClassifiedChatError,
+  gate: ChatErrorDetailGate,
+): void {
+  sendError(
+    res,
+    500,
+    "internal_error",
+    "Internal server error",
+    undefined,
+    chatCanonicalErrorExtra(classification, gate),
+  );
+}
 
 const router = Router();
 router.use(authMiddleware);
@@ -380,10 +439,19 @@ async function resolveSkillCallForAgent(
 // POST /api/workspaces/:workspaceId/chat — send a message and get agent response
 router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
+  const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+  const showServerErrors = await resolveShowServerErrors(isWidgetSource);
+  const gate = chatErrorGate(showServerErrors, isWidgetSource);
 
   const parsed = chatRequestSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    res.status(400).json(
+      withChatErrorDetail(
+        { error: "Invalid request body", details: parsed.error.flatten().fieldErrors },
+        classifyChatError(parsed.error, { code: "invalid_request" }),
+        gate,
+      ),
+    );
     return;
   }
   const { message, chatId, ragContext, providerId, model, attachedDocumentId, attachedDocumentIds } = parsed.data;
@@ -391,6 +459,10 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
   // single field remains accepted for older clients.
   const requestedDocumentIds =
     attachedDocumentIds ?? (attachedDocumentId ? [attachedDocumentId as string] : []);
+  // Phase 291 (code-review WR-06): the non-streaming route runs the DLP plugin
+  // inlet/outlet but never consumes the per-chat match buffer — clear it when
+  // the turn ends so stale counts never bleed into the next streaming turn.
+  let dlpCleanupChatId: string | null = null;
 
   try {
     // Phase 274 (D-07): privacy-aware workspace write gate — JWT entry point
@@ -403,7 +475,13 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       organizationId: req.organizationId,
     });
     if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
-      res.status(404).json({ error: "Workspace not found" });
+      res.status(404).json(
+        withChatErrorDetail(
+          { error: "Workspace not found" },
+          classifyChatError(null, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
 
@@ -415,7 +493,14 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     if (chatId) {
       const existingChat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
       if (!existingChat || !(await canAccessChat(ctx, existingChat, workspaceId))) {
-        sendError(res, 404, "chat_not_found", "Chat not found");
+        sendError(
+          res,
+          404,
+          "chat_not_found",
+          "Chat not found",
+          undefined,
+          chatCanonicalErrorExtra(classifyChatError(null, { code: "invalid_request" }), gate),
+        );
         return;
       }
       chat = existingChat;
@@ -438,6 +523,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       });
       chatCreatedInThisRequest = true;
     }
+    dlpCleanupChatId = chat.id;
 
     // Phase 232 (COST-02, D-01): the widget-session attach — the NON-STREAMING twin
     // of the streaming arm above (the header carries the session ID; absent on the
@@ -472,9 +558,8 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // (never the raw message). Vault eligibility requires DLP scanning on,
     // a non-widget JWT turn, the explicit chat owner and a local non-:cloud
     // destination resolved through the turn chain.
-    const isWidgetSource = Boolean(req.headers["x-widget-id"]);
     const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpEnabled = await isDlpEnabled();
     const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
     // WR-12: the effective selection for THIS turn (request override wins over
     // the chat's saved values) — used for vault eligibility AND recorded on
@@ -500,63 +585,97 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // evaluate DLP_BYPASS_ROLES (spec §2.2).
     // Phase 281 (D-01/D-05): the RAW message enters the vault-aware masker;
     // `processedMessage` is the only text persisted or handed to the model.
-    const inletCtx = await runInlet({
-      message,
-      chatId: chat.id,
-      workspaceId,
-      userId: req.userId!,
-      role: "user",
-      metadata: {},
-      streaming: false,
-      // 260829-ms8: JWT route — always "chat" (widget never enters here).
-      source: "chat",
-      // 260829-n95: role names for the DLP bypass check — from the same
-      // req.user payload authMiddleware already resolved (getUserWithRoles).
-      userRoles: userRoleNames,
-      chatSecretVault: { allowVault: vaultEligible, reservedText: message },
-    });
-    const processedMessage = inletCtx.message;
-    const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
+    const inletCtx = await withDlpStage("dlp.inlet", () =>
+      runInlet({
+        message,
+        chatId: chat.id,
+        requestId: req.requestId,
+        workspaceId,
+        userId: req.userId!,
+        role: "user",
+        metadata: {},
+        streaming: false,
+        // 260829-ms8: JWT route — always "chat" (widget never enters here).
+        source: "chat",
+        // 260829-n95: role names for the DLP bypass check — from the same
+        // req.user payload authMiddleware already resolved (getUserWithRoles).
+        userRoles: userRoleNames,
+        chatSecretVault: { allowVault: vaultEligible, reservedText: message },
+      }),
+    );
+    let processedMessage = inletCtx.message;
+    let userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
       ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
       : [];
 
     // Save user message — Phase 281 (D-05): persist the MASKED canonical form
     // produced by the vault-aware inlet (placeholder or [REDACTED]).
-    const userMessageMetadata: Record<string, unknown> = {
-      ...(effectiveDocumentIds.length > 0
-        ? { attachedDocumentIds: effectiveDocumentIds }
-        : {}),
-      ...(userSecretEntries.length > 0
-        ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
-        : {}),
-    };
-    const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
-      chatId: chat.id,
-      role: "user",
-      content: processedMessage,
-      // Legacy read-through: the column keeps the first effective id.
-      ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-      // D-05: the array is the canonical per-message record; WR-12 adds the
-      // effective turn selection alongside vault rows.
-      ...(Object.keys(userMessageMetadata).length > 0
-        ? { metadata: JSON.stringify(userMessageMetadata) }
-        : {}),
-      // CR-03 (185-05, D-04): explicit org stamp.
-      organizationId: req.organizationId!,
+    const buildUserMessageData = (
+      content: string,
+      includeSecretDestination: boolean,
+    ): Prisma.ChatMessageUncheckedCreateInput => {
+      const metadata: Record<string, unknown> = {
+        ...(effectiveDocumentIds.length > 0
+          ? { attachedDocumentIds: effectiveDocumentIds }
+          : {}),
+        ...(includeSecretDestination
+          ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+          : {}),
+      };
+      return {
+        chatId: chat.id,
+        role: "user",
+        content,
+        // Legacy read-through: the column keeps the first effective id.
+        ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+        // D-05: the array is the canonical per-message record; WR-12 adds the
+        // effective turn selection alongside vault rows.
+        ...(Object.keys(metadata).length > 0
+          ? { metadata: JSON.stringify(metadata) }
+          : {}),
+        // CR-03 (185-05, D-04): explicit org stamp.
+        organizationId: req.organizationId!,
+      };
     };
     const userSecretScope = {
       organizationId: chat.organizationId || req.organizationId!,
       workspaceId,
       chatId: chat.id,
     };
-    // WR-05: the user row and its vault rows commit atomically.
-    const userMessage = userSecretEntries.length > 0
-      ? await prisma.$transaction(async (tx) => {
-          const created = await tx.chatMessage.create({ data: userMessageData });
-          await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
+    // WR-05: the user row and its vault rows commit atomically. Phase 291
+    // (DLP-01, D-05): a vault failure degrades to a redacted canonical with
+    // zero vault rows (never an unrevealable [SECRET_N]) and the turn continues.
+    let userMessage: { id: string };
+    if (userSecretEntries.length > 0) {
+      const entriesToVault = userSecretEntries;
+      try {
+        userMessage = await prisma.$transaction(async (tx) => {
+          const created = await tx.chatMessage.create({
+            data: buildUserMessageData(processedMessage, true),
+          });
+          await writeChatSecretsInTx(tx, created.id, userSecretScope, entriesToVault);
           return created;
-        })
-      : await prisma.chatMessage.create({ data: userMessageData });
+        });
+      } catch (err: unknown) {
+        logger.warn("[agent] DLP vault write failed — degrading to [REDACTED]", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.vault", err),
+          stage: "dlp.vault",
+        });
+        processedMessage = redactChatSecretPlaceholders(
+          processedMessage,
+          entriesToVault.map((entry) => entry.placeholder),
+        );
+        userSecretEntries = [];
+        userMessage = await prisma.chatMessage.create({
+          data: buildUserMessageData(processedMessage, false),
+        });
+      }
+    } else {
+      userMessage = await prisma.chatMessage.create({
+        data: buildUserMessageData(processedMessage, false),
+      });
+    }
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(userMessage.id);
 
@@ -578,7 +697,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // dropped the recent ones. Read the latest window, then restore order.
     const messages = (
       await prisma.chatMessage.findMany({
-        where: { chatId: chat.id },
+        // Retention-reaped rows (soft-deleted by the reaper) must neither be
+        // shown nor sent to the provider as conversation context.
+        where: { chatId: chat.id, deletedAt: null },
         orderBy: { createdAt: "desc" } as const,
         take: 20,
       })
@@ -603,7 +724,13 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       const resolved = await resolveSkillCallForAgent(skillCall, workspaceId, req.userId!, dlpScanEnabled);
       if (resolved.error) {
         // D-09 explicit-invocation arm: chat-level error notice, never a 500.
-        res.status(400).json({ error: resolved.error });
+        res.status(400).json(
+          withChatErrorDetail(
+            { error: resolved.error },
+            classifyChatError(resolved.error, { code: "skill_not_found" }),
+            gate,
+          ),
+        );
         return;
       }
       skillCallForAgent = resolved.skillCall;
@@ -646,10 +773,15 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const outletCtx = await runOutlet({
       message: result.response,
       chatId: chat.id,
+      requestId: req.requestId,
       workspaceId,
       userId: req.userId!,
       role: "assistant",
-      metadata: {},
+      // Phase 291 (DLP-01, D-01): the inlet already emitted the single
+      // dlp.bypassed audit for this non-streaming turn when the acting user's
+      // roles intersect DLP_BYPASS_ROLES — mark the outlet so the plugin does
+      // not log it a second time (still honoured for non-bypass turns).
+      metadata: dlpEnabled && !dlpScanEnabled ? { dlpBypassAlreadyLogged: true } : {},
       streaming: false,
       // 260829-ms8: JWT route — always "chat" (widget never enters here).
       source: "chat",
@@ -658,8 +790,8 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       // Phase 281 (D-01/D-05): vault-aware outlet — same eligibility as inlet.
       chatSecretVault: { allowVault: vaultEligible, reservedText: result.response },
     });
-    const finalResponse = outletCtx.message;
-    const assistantSecretEntries: ChatSecretEntry[] = Array.isArray(outletCtx.metadata["chatSecretEntries"])
+    let finalResponse = outletCtx.message;
+    let assistantSecretEntries: ChatSecretEntry[] = Array.isArray(outletCtx.metadata["chatSecretEntries"])
       ? (outletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
       : [];
 
@@ -675,18 +807,21 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       && ((result.sources?.length ?? 0) > 0 || effectiveDocumentIds.length > 0);
     let finalForUserNs = finalResponse;
     if (dlpRecomposeEnabledNs) {
-      const recomposed = await recomposeForUserWithReport(finalResponse, {
-        citedDocumentIds: extractCitedDocumentIds(result.sources),
-        attachedDocumentIds: effectiveDocumentIds,
-        userId: req.userId!,
-        workspaceId,
-        chatId: chat.id,
-        user: req.user,
-        isWidgetSource: false,
-        // WR-02: same effective turn selection as the vault-eligibility gate.
-        providerId: providerId || chat.providerId,
-        model: model || chat.model,
-      });
+      const recomposed = await withDlpStage("dlp.recompose", () =>
+        recomposeForUserWithReport(finalResponse, {
+          citedDocumentIds: extractCitedDocumentIds(result.sources),
+          attachedDocumentIds: effectiveDocumentIds,
+          userId: req.userId!,
+          workspaceId,
+          chatId: chat.id,
+          user: req.user,
+          isWidgetSource: false,
+          requestId: req.requestId,
+          // WR-02: same effective turn selection as the vault-eligibility gate.
+          providerId: providerId || chat.providerId,
+          model: model || chat.model,
+        }),
+      );
       finalForUserNs = recomposed.text;
       // Phase 248 (UNMASK-03): one event per successful unmask — written after
       // re-composition and BEFORE persistence; the persisted canonical below
@@ -733,14 +868,46 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       workspaceId,
       chatId: chat.id,
     };
+    const redactedAssistantFallbackData = (): Prisma.ChatMessageUncheckedCreateInput => ({
+      ...assistantMessageData,
+      content: finalResponse,
+      metadata: JSON.stringify({
+        sources: result.sources,
+        toolCalls: result.toolCalls,
+        iterations: result.iterations,
+        tokenUsage: result.tokenUsage ?? null,
+        cost: result.cost ?? null,
+        modelUsed: result.resolvedModel ?? null,
+        modelProvider: result.providerType ?? null,
+      }),
+    });
+    const persistVaultedAssistantNs = async (): Promise<{ id: string }> => {
+      const entriesToVault = assistantSecretEntries;
+      try {
+        return await prisma.$transaction(async (tx) => {
+          const created = await tx.chatMessage.create({ data: assistantMessageData });
+          await writeChatSecretsInTx(tx, created.id, assistantSecretScope, entriesToVault);
+          return created;
+        });
+      } catch (err: unknown) {
+        // Phase 291 (DLP-01, D-05): a vault failure degrades to a redacted
+        // canonical with zero vault rows and lets the turn complete.
+        logger.warn("[agent] DLP vault write failed — degrading to [REDACTED]", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.vault", err),
+          stage: "dlp.vault",
+        });
+        const placeholders = entriesToVault.map((entry) => entry.placeholder);
+        finalResponse = redactChatSecretPlaceholders(finalResponse, placeholders);
+        finalForUserNs = redactChatSecretPlaceholders(finalForUserNs, placeholders);
+        assistantSecretEntries = [];
+        return prisma.chatMessage.create({ data: redactedAssistantFallbackData() });
+      }
+    };
     // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault rows commit
     // atomically now that the message id can be allocated inside the transaction.
     const assistantMessage = assistantSecretEntries.length > 0
-      ? await prisma.$transaction(async (tx) => {
-          const created = await tx.chatMessage.create({ data: assistantMessageData });
-          await writeChatSecretsInTx(tx, created.id, assistantSecretScope, assistantSecretEntries);
-          return created;
-        })
+      ? await persistVaultedAssistantNs()
       : await prisma.chatMessage.create({ data: assistantMessageData });
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(assistantMessage.id);
@@ -804,8 +971,20 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       res.status(err.status).json(err.payload);
       return;
     }
-    logger.error("[agent] Error:", { error: (err instanceof Error ? err.message : String(err)) });
-    sendInternalServerError(res, err);
+    const stage = stageOfError(err);
+    const classified = classifyChatError(
+      err,
+      getDlpStage(err) ? { code: "dlp_blocked" } : undefined,
+    );
+    logger.error("[agent] Error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+      stage,
+    });
+    chatInternalErrorResponse(res, classified, gate);
+  } finally {
+    // WR-06: always drop any per-chat DLP match buffer left by the plugin.
+    if (dlpCleanupChatId) getAndClearDlpMatches(dlpCleanupChatId);
   }
 });
 
@@ -825,7 +1004,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
  *       - `plan` — Structured plan from the planning phase (plan mode only, emitted before `token`). Data: `{ "goal": "...", "steps": [{ "step": 1, "action": "...", "tool": "..." | null }] }`.
  *       - `citations` — RAG source citations. Data: `{ "sources": [...] }`.
  *       - `done` — Stream complete. Data: `{ chatId, messageId, iterations, tokenUsage }`.
- *       - `error` — Agent execution error. Data: `{ "error": "..." }`.
+ *       - `error` — Agent execution error. Data: `{ "error": "..." }`. When SHOW_SERVER_ERRORS is on and the request is not from the widget, additive top-level `code` (closed 11-code chat taxonomy) and `detail` (fixed sanitized phrase) are included.
  *     security: [{ bearerAuth: [] }, { apiKeyAuth: [] }]
  *     parameters:
  *       - { name: workspaceId, in: path, required: true, schema: { type: string } }
@@ -857,6 +1036,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
 // handler with the widget-service account as the acting user.
 router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
+  const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+  const showServerErrors = await resolveShowServerErrors(isWidgetSource);
+  const gate = chatErrorGate(showServerErrors, isWidgetSource);
   try {
     // Phase 274 (D-07): privacy-aware workspace write gate — JWT entry point
     // ONLY (never inside the shared handleChatStream core, which the
@@ -867,7 +1049,13 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (r
       organizationId: req.organizationId,
     });
     if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
-      res.status(404).json({ error: "Workspace not found" });
+      res.status(404).json(
+        withChatErrorDetail(
+          { error: "Workspace not found" },
+          classifyChatError(null, { code: "invalid_request" }),
+          gate,
+        ),
+      );
       return;
     }
     // 260815-k5s: thread the body's archiveId (selected before the first
@@ -887,9 +1075,16 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (r
       undefined,
       undefined,
       ctx,
+      gate,
     );
   } catch (err: unknown) {
-    sendInternalServerError(res, err);
+    const classified = classifyChatError(err);
+    logger.error("[agent/stream] Route error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+      stage: stageOfError(err),
+    });
+    chatInternalErrorResponse(res, classified, gate);
   }
 });
 
@@ -906,10 +1101,24 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (r
  *   WidgetWorkspace rows (IDOR-safe — never client-supplied)
  */
 export async function handleChatStream(req: Request, res: Response, workspaceId: string, archiveId?: string | null, locale?: string, widgetModel?: { providerId?: string | null; model?: string | null; systemPrompt?: string | null; systemPromptIsCustom?: boolean }, chatName?: string, // Quick 261020-gf5: the per-widget cost-attribution override (the widget row's costAttributionUserId — threaded from the internal route, never client-influenced; the JWT route never sends it).
- widgetCostAttributionUserId?: string | null, accessCtx?: AccessContext): Promise<void> {
+ widgetCostAttributionUserId?: string | null, accessCtx?: AccessContext, errorGate?: ChatErrorDetailGate): Promise<void> {
+  // Phase 290 (DIAG-01, D-02/D-03): compute the widget/setting gate once per
+  // request before the body parse so every pre-SSE HTTP arm and SSE error arm
+  // shares it. The JWT wrapper passes its already-read gate so the setting is
+  // read exactly once per request.
+  const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+  const gate: ChatErrorDetailGate =
+    errorGate ?? chatErrorGate(await resolveShowServerErrors(isWidgetSource), isWidgetSource);
+
   const parsed = chatRequestSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    res.status(400).json(
+      withChatErrorDetail(
+        { error: "Invalid request body", details: parsed.error.flatten().fieldErrors },
+        classifyChatError(parsed.error, { code: "invalid_request" }),
+        gate,
+      ),
+    );
     return;
   }
   const { message, chatId, ragContext, disableRagSearch, providerId, model, attachedDocumentId, attachedDocumentIds, isRegeneration, include_thinking } = parsed.data;
@@ -964,7 +1173,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         Boolean(widgetSessionIdHeader) &&
         (chat as { widgetSessionId?: string | null } | null)?.widgetSessionId !== widgetSessionIdHeader;
       if (!chat || !(await canAccessChat(ctx, chat, workspaceId)) || sessionMismatch) {
-        sendError(res, 404, "chat_not_found", "Chat not found");
+        sendError(
+          res,
+          404,
+          "chat_not_found",
+          "Chat not found",
+          undefined,
+          chatCanonicalErrorExtra(classifyChatError(null, { code: "invalid_request" }), gate),
+        );
         return;
       }
     }
@@ -986,12 +1202,25 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         orderBy: { updatedAt: "desc" },
       });
       if (chat && !(await canAccessChat(ctx, chat, workspaceId))) {
-        sendError(res, 404, "chat_not_found", "Chat not found");
+        sendError(
+          res,
+          404,
+          "chat_not_found",
+          "Chat not found",
+          undefined,
+          chatCanonicalErrorExtra(classifyChatError(null, { code: "invalid_request" }), gate),
+        );
         return;
       }
     }
   } catch (err: unknown) {
-    sendInternalServerError(res, err);
+    const classified = classifyChatError(err);
+    logger.error("[agent/stream] Chat lookup error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+      stage: stageOfError(err),
+    });
+    chatInternalErrorResponse(res, classified, gate);
     return;
   }
 
@@ -1010,10 +1239,22 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
   let persistAssistantCanonicalFn: (() => Promise<{ id: string } | null>) | null = null;
   let flushContentOnAbortFn: (() => void) | null = null;
   let assistantPersisted = false;
+  // Phase 291 (code-review WR-01): hoisted so the vault-failure catch can
+  // redact the per-request display text alongside the canonical, and the done
+  // payload can reconcile the streamed text when a vault fallback redacted it.
+  let finalForUserStream: string | null = null;
+  let assistantRedactedAfterVaultFailure = false;
   const abortController = new AbortController();
-  req.on("close", () => {
-    clientDisconnected = true;
-    abortController.abort();
+  // Audit fix (Node ≥ 16): `req` 'close' fires when the REQUEST stream ends —
+  // i.e. as soon as the POST body is consumed — not when the client
+  // disconnects, so the abort could be missed and an orphaned LLM run kept
+  // streaming (cost leak). The RESPONSE's 'close' is the disconnect signal:
+  // abort only when the response did not finish normally.
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+      abortController.abort();
+    }
   });
 
   // D-03: chatId for Redis pub/sub — set after chat is created/found inside
@@ -1158,7 +1399,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const firstEffectiveDocumentId = effectiveDocumentIds[0];
 
     // Check DLP setting (used for ragContext logging + final output log below)
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpEnabled = await isDlpEnabled();
 
     // DLP source tag (quick 260829-ms8, DLP_FEATURES_SPEC §2.1): this shared
     // core serves BOTH the JWT chat route and the internal widget route, so
@@ -1168,7 +1409,6 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // the path, not a widget header). Tags dlp.rag_context_match and the
     // end-of-run dlp.output_match metadata + inlet FilterContext so the
     // audit row's `source` key distinguishes chat from widget events.
-    const isWidgetSource = Boolean(req.headers["x-widget-id"]);
     const dlpSource: "chat" | "widget" = isWidgetSource ? "widget" : "chat";
 
     // 260829-n95: role NAMES (from req.user — the widget route's
@@ -1203,22 +1443,25 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // spec §2.2 + §4.6) when DLP_BYPASS_ROLES intersects.
     // Phase 281 (D-01/D-05): the RAW message enters the vault-aware masker;
     // `processedMessage` is the only text persisted or handed to the model.
-    const inletCtx = await runInlet({
-      message,
-      chatId: chat.id,
-      workspaceId,
-      userId: req.userId!,
-      role: "user",
-      metadata: {},
-      streaming: true,
-      // 260829-ms8: DLP audit source tag — inlet (dlp.input_match) reads it.
-      source: dlpSource,
-      // 260829-n95: role names for the DLP bypass check (spec §2.2).
-      userRoles: userRoleNames,
-      chatSecretVault: { allowVault: vaultEligible, reservedText: message },
-    });
-    const processedMessage = inletCtx.message;
-    const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
+    const inletCtx = await withDlpStage("dlp.inlet", () =>
+      runInlet({
+        message,
+        chatId: activeChat.id,
+        requestId: req.requestId,
+        workspaceId,
+        userId: req.userId!,
+        role: "user",
+        metadata: {},
+        streaming: true,
+        // 260829-ms8: DLP audit source tag — inlet (dlp.input_match) reads it.
+        source: dlpSource,
+        // 260829-n95: role names for the DLP bypass check (spec §2.2).
+        userRoles: userRoleNames,
+        chatSecretVault: { allowVault: vaultEligible, reservedText: message },
+      }),
+    );
+    let processedMessage = inletCtx.message;
+    let userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
       ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
       : [];
 
@@ -1227,27 +1470,32 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // vault-aware inlet (placeholder or [REDACTED]), never the raw message.
     let persistedUserMessage: { id: string; content: string } | null = null;
     if (!isRegeneration) {
-      const userMessageMetadata: Record<string, unknown> = {
-        ...(effectiveDocumentIds.length > 0
-          ? { attachedDocumentIds: effectiveDocumentIds }
-          : {}),
-        ...(userSecretEntries.length > 0
-          ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
-          : {}),
-      };
-      const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
-        chatId: chat.id,
-        role: "user",
-        content: processedMessage,
-        // Legacy read-through: the column keeps the first effective id.
-        ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-        // D-05: the array is the canonical per-message record; WR-12 records
-        // the effective turn selection with the vault rows.
-        ...(Object.keys(userMessageMetadata).length > 0
-          ? { metadata: JSON.stringify(userMessageMetadata) }
-          : {}),
-        // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
-        organizationId: req.organizationId!,
+      const buildUserMessageData = (
+        content: string,
+        includeSecretDestination: boolean,
+      ): Prisma.ChatMessageUncheckedCreateInput => {
+        const metadata: Record<string, unknown> = {
+          ...(effectiveDocumentIds.length > 0
+            ? { attachedDocumentIds: effectiveDocumentIds }
+            : {}),
+          ...(includeSecretDestination
+            ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+            : {}),
+        };
+        return {
+          chatId: activeChat.id,
+          role: "user",
+          content,
+          // Legacy read-through: the column keeps the first effective id.
+          ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+          // D-05: the array is the canonical per-message record; WR-12 records
+          // the effective turn selection with the vault rows.
+          ...(Object.keys(metadata).length > 0
+            ? { metadata: JSON.stringify(metadata) }
+            : {}),
+          // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
+          organizationId: req.organizationId!,
+        };
       };
       const userSecretScope = {
         organizationId: chat.organizationId || req.organizationId!,
@@ -1255,13 +1503,39 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         chatId: chat.id,
       };
       // Phase 281 (D-03/D-09, WR-05): user row + vault rows commit atomically.
-      const userMessage = userSecretEntries.length > 0
-        ? await prisma.$transaction(async (tx) => {
-            const created = await tx.chatMessage.create({ data: userMessageData });
-            await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
+      // Phase 291 (DLP-01, D-05): a vault failure degrades to a redacted
+      // canonical with zero vault rows and lets the turn continue.
+      let userMessage: { id: string };
+      if (userSecretEntries.length > 0) {
+        const entriesToVault = userSecretEntries;
+        try {
+          userMessage = await prisma.$transaction(async (tx) => {
+            const created = await tx.chatMessage.create({
+              data: buildUserMessageData(processedMessage, true),
+            });
+            await writeChatSecretsInTx(tx, created.id, userSecretScope, entriesToVault);
             return created;
-          })
-        : await prisma.chatMessage.create({ data: userMessageData });
+          });
+        } catch (err: unknown) {
+          logger.warn("[agent/stream] DLP vault write failed — degrading to [REDACTED]", {
+            requestId: req.requestId,
+            boundary: describeBoundaryError("dlp.vault", err),
+            stage: "dlp.vault",
+          });
+          processedMessage = redactChatSecretPlaceholders(
+            processedMessage,
+            entriesToVault.map((entry) => entry.placeholder),
+          );
+          userSecretEntries = [];
+          userMessage = await prisma.chatMessage.create({
+            data: buildUserMessageData(processedMessage, false),
+          });
+        }
+      } else {
+        userMessage = await prisma.chatMessage.create({
+          data: buildUserMessageData(processedMessage, false),
+        });
+      }
       // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
       await indexChatMessageVector(userMessage.id);
       persistedUserMessage = { id: userMessage.id, content: processedMessage };
@@ -1286,7 +1560,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // dropped the recent ones. Read the latest window, then restore order.
     const messages = (
       await prisma.chatMessage.findMany({
-        where: { chatId: chat.id },
+        // Retention-reaped rows (soft-deleted by the reaper) must neither be
+        // shown nor sent to the provider as conversation context.
+        where: { chatId: chat.id, deletedAt: null },
         orderBy: { createdAt: "desc" } as const,
         take: 20,
       })
@@ -1316,7 +1592,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         // D-09 explicit-invocation arm: SSE error event carrying the slug,
         // stream closed gracefully the same way existing error terminations
         // do — never a 500, never silent.
-        sendSSE("error", { error: resolved.error });
+        sendSSE(
+          "error",
+          withChatErrorDetail(
+            { error: resolved.error },
+            classifyChatError(resolved.error, { code: "skill_not_found" }),
+            gate,
+          ),
+        );
         if (!clientDisconnected) {
           try {
             res.end();
@@ -1338,10 +1621,22 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // 260829-ony: DB-backed patterns via scanContentAsync (built-in fallback
     // on DB failure — spec §2.4).
     if (dlpScanEnabled && effectiveRagContext && typeof effectiveRagContext === "string" && effectiveRagContext.trim()) {
-      const ragScan = await scanContentAsync(effectiveRagContext);
-      if (ragScan.hasMatch) {
-        const matchTypes = [...new Set(ragScan.matches.map(m => m.type))];
-        await logEvent("dlp", chat.id, "dlp.rag_context_match", req.userId!, { matchTypes, source: dlpSource });
+      try {
+        const ragScan = await withDlpStage("dlp.scanner", () =>
+          scanContentAsync(effectiveRagContext),
+        );
+        if (ragScan.hasMatch) {
+          const matchTypes = [...new Set(ragScan.matches.map(m => m.type))];
+          await logEvent("dlp", chat.id, "dlp.rag_context_match", req.userId!, { matchTypes, source: dlpSource });
+        }
+      } catch (err: unknown) {
+        // Phase 291 (DLP-01, D-05): a RAG scan failure is a logged no-op —
+        // ragContext is not redacted per Phase 190 WR-02 D-13.
+        logger.warn("[agent/stream] DLP RAG scan failed — continuing", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.scanner", err),
+          stage: "dlp.scanner",
+        });
       }
     }
 
@@ -1350,20 +1645,43 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // thinking scanners so holdback/masking never diverge; the content
     // scanner allocates vault placeholders only for eligible local turns while
     // thinking always uses allowVault=false ([REDACTED], never revealable).
-    let contentScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
-    let thinkingScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
+    // Phase 291 (DLP-01, D-05): both scanners ride createSafeStreamingScanner
+    // so a scanner failure degrades to [REDACTED] instead of failing the turn.
+    let contentScanner: StreamingSecretScanner | null = null;
+    let thinkingScanner: StreamingSecretScanner | null = null;
     if (dlpScanEnabled) {
-      const activePatterns = await resolveActiveScanPatterns();
-      contentScanner = createStreamingSecretScanner({
-        patterns: activePatterns,
-        allowVault: vaultEligible,
-        reservedText: message + "\n" + processedMessage,
-      });
-      thinkingScanner = createStreamingSecretScanner({
-        patterns: activePatterns,
-        allowVault: false,
-        reservedText: "",
-      });
+      const onScannerError = (phase: "create" | "push" | "flush", err: unknown): void => {
+        logger.warn("[agent/stream] DLP scanner degraded — emitting [REDACTED]", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("dlp.scanner", err),
+          stage: "dlp.scanner",
+        });
+      };
+      try {
+        const activePatterns = await resolveActiveScanPatterns();
+        contentScanner = createSafeStreamingScanner(
+          {
+            patterns: activePatterns,
+            allowVault: vaultEligible,
+            reservedText: message + "\n" + processedMessage,
+          },
+          onScannerError,
+        );
+        thinkingScanner = createSafeStreamingScanner(
+          {
+            patterns: activePatterns,
+            allowVault: false,
+            reservedText: "",
+          },
+          onScannerError,
+        );
+      } catch (err: unknown) {
+        // Scanner setup failed: the onToken/onThinking no-scanner arms emit
+        // [REDACTED] (never raw) while DLP is on, and the turn keeps going.
+        contentScanner = null;
+        thinkingScanner = null;
+        onScannerError("create", err);
+      }
     }
     let dlpHadMatch = false;
     // quick 260829-m6p: accumulate the matches found in EVERY progressive
@@ -1399,7 +1717,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const flushContentScanner = (): string => {
       if (scannersFlushed || !contentScanner) return "";
       scannersFlushed = true;
-      const flush = contentScanner.flush();
+      const flush = runDlpStage("dlp.scanner", () => contentScanner.flush());
       if (flush.matches.length > 0) dlpHadMatch = true;
       recordDlpMatches(flush.matches);
       assistantSecretEntries = contentScanner.entries();
@@ -1415,11 +1733,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // normal path and the outer catch (abort/error after partial tokens).
     const persistAssistantCanonical = async (): Promise<{ id: string } | null> => {
       if (assistantPersisted || fullResponse.length === 0) return assistantMessage;
-      const assistantData: Prisma.ChatMessageUncheckedCreateInput = {
-        chatId: activeChat.id,
-        role: "assistant",
-        content: fullResponse,
-        metadata: JSON.stringify({
+      const buildAssistantMetadata = (includeSecretDestination: boolean): string =>
+        JSON.stringify({
           sources: agentResultForPersistence?.sources ?? [],
           toolCalls: agentResultForPersistence?.toolCalls ?? [],
           iterations: agentResultForPersistence?.iterations ?? 0,
@@ -1430,21 +1745,28 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           modelProvider: agentResultForPersistence?.providerType ?? null,
           dlpMatches: finalDlpMatchesForPersistence.length > 0 ? finalDlpMatchesForPersistence : undefined,
           privacy: privacyRunSummaryForPersistence,
-          ...(vaultEligible && assistantSecretEntries.length > 0
+          ...(includeSecretDestination
             ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
             : {}),
-        }),
+        });
+      const assistantData: Prisma.ChatMessageUncheckedCreateInput = {
+        chatId: activeChat.id,
+        role: "assistant",
+        content: fullResponse,
+        metadata: buildAssistantMetadata(
+          vaultEligible && assistantSecretEntries.length > 0,
+        ),
         // CR-03 (185-05, D-04): explicit org stamp.
         organizationId: req.organizationId!,
       };
       const vaultEntries = vaultEligible ? assistantSecretEntries : [];
       let created: { id: string };
       try {
-        // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault rows
-        // commit atomically — a vault failure rolls the row back instead of
-        // leaving unrevealable [SECRET_N] placeholders persisted.
-        created = vaultEntries.length > 0
-          ? await prisma.$transaction(async (tx) => {
+        if (vaultEntries.length > 0) {
+          try {
+            // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault
+            // rows commit atomically.
+            created = await prisma.$transaction(async (tx) => {
               const row = await tx.chatMessage.create({ data: assistantData });
               await writeChatSecretsInTx(
                 tx,
@@ -1457,13 +1779,46 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
                 vaultEntries,
               );
               return row;
-            })
-          : await prisma.chatMessage.create({ data: assistantData });
-        // Only mark persisted AFTER the row + vault write committed.
+            });
+          } catch (err: unknown) {
+            // Phase 291 (DLP-01, D-05): a vault failure degrades to a redacted
+            // canonical with zero vault rows (never an unrevealable [SECRET_N])
+            // and the turn still completes.
+            logger.warn("[agent/stream] DLP vault write failed — degrading to [REDACTED]", {
+              requestId: req.requestId,
+              boundary: describeBoundaryError("dlp.vault", err),
+              stage: "dlp.vault",
+            });
+            const placeholders = vaultEntries.map((entry) => entry.placeholder);
+            fullResponse = redactChatSecretPlaceholders(fullResponse, placeholders);
+            // WR-01: the display/recomposed text must be redacted too — the
+            // done payload prefers it over the streamed tokens.
+            finalForUserStream =
+              finalForUserStream === null
+                ? fullResponse
+                : redactChatSecretPlaceholders(finalForUserStream, placeholders);
+            assistantRedactedAfterVaultFailure = true;
+            assistantSecretEntries = [];
+            created = await prisma.chatMessage.create({
+              data: {
+                ...assistantData,
+                content: fullResponse,
+                metadata: buildAssistantMetadata(false),
+              },
+            });
+          }
+        } else {
+          created = await prisma.chatMessage.create({ data: assistantData });
+        }
+        // Only mark persisted AFTER the row (+ vault write) committed.
         assistantMessage = created;
         assistantPersisted = true;
       } catch (err: unknown) {
-        logger.warn("[agent/stream] Failed to save assistant message: " + (err instanceof Error ? err.message : String(err)));
+        logger.warn("[agent/stream] Failed to save assistant message", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("persist_assistant", err),
+          stage: vaultEntries.length > 0 ? "dlp.vault" : "agent",
+        });
         return assistantMessage;
       }
       // Phase 276 (SEARCH-01, D-02): index the stored canonical content. A
@@ -1471,7 +1826,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       try {
         await indexChatMessageVector(created.id);
       } catch (err: unknown) {
-        logger.warn("[agent/stream] Failed to index assistant message: " + (err instanceof Error ? err.message : String(err)));
+        logger.warn("[agent/stream] Failed to index assistant message", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("index_assistant", err),
+        });
       }
       return assistantMessage;
     };
@@ -1504,12 +1862,19 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // (PII in reasoning passes through unredacted for bypassed roles).
     const onThinking = (thinking: string) => {
       if (!dlpScanEnabled || !thinkingScanner) {
-        if (!dlpScanEnabled && include_thinking === true && !clientDisconnected) {
-          sendSSE("thinking", { content: thinking });
+        if (!dlpScanEnabled) {
+          if (include_thinking === true && !clientDisconnected) {
+            sendSSE("thinking", { content: thinking });
+          }
+          return;
+        }
+        // DLP on but no live thinking scanner (setup failure): never emit raw.
+        if (include_thinking === true && !clientDisconnected) {
+          sendSSE("thinking", { content: "[REDACTED]" });
         }
         return;
       }
-      const step = thinkingScanner.push(thinking);
+      const step = runDlpStage("dlp.scanner", () => thinkingScanner.push(thinking));
       if (step.matches.length > 0) dlpHadMatch = true;
       recordDlpMatches(step.matches);
       if (step.safePrefix && include_thinking === true && !clientDisconnected) {
@@ -1601,11 +1966,17 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // entirely, emit the raw token (every-other-path gated below).
       (token: string) => {
         if (!dlpScanEnabled || !contentScanner) {
+          // DLP on but no live content scanner (setup failure): never emit raw.
+          if (dlpScanEnabled) {
+            fullResponse += "[REDACTED]";
+            if (!clientDisconnected) sendSSE("token", "[REDACTED]");
+            return;
+          }
           fullResponse += token;
           if (!clientDisconnected) sendSSE("token", token);
           return;
         }
-        const step = contentScanner.push(token);
+        const step = runDlpStage("dlp.scanner", () => contentScanner.push(token));
         if (step.matches.length > 0) dlpHadMatch = true;
         recordDlpMatches(step.matches);
         if (step.safePrefix && !clientDisconnected) {
@@ -1628,7 +1999,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // never allocates a vault placeholder (allowVault=false -> [REDACTED]) and
     // is emitted ONLY when `include_thinking === true` (opt-in gate, Pitfall 4).
     if (dlpScanEnabled && thinkingScanner) {
-      const thinkingFlush = thinkingScanner.flush();
+      const thinkingFlush = runDlpStage("dlp.scanner", () => thinkingScanner.flush());
       if (thinkingFlush.matches.length > 0) dlpHadMatch = true;
       recordDlpMatches(thinkingFlush.matches);
       if (thinkingFlush.text && include_thinking === true && !clientDisconnected) {
@@ -1655,21 +2026,24 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // a chat-source request (zero cost on every other chat).
     const dlpRecomposeEnabled = dlpScanEnabled && !isWidgetSource
       && ((result.sources?.length ?? 0) > 0 || effectiveDocumentIds.length > 0);
-    let finalForUser = fullResponse;
+    finalForUserStream = fullResponse;
     if (dlpRecomposeEnabled) {
-      const recomposed = await recomposeForUserWithReport(fullResponse, {
-        citedDocumentIds: extractCitedDocumentIds(result.sources),
-        attachedDocumentIds: effectiveDocumentIds,
-        userId: req.userId!,
-        workspaceId,
-        chatId: chat.id,
-        user: req.user,
-        isWidgetSource,
-        // WR-02: same effective turn selection as the vault-eligibility gate.
-        providerId: effectiveProviderId || chat.providerId,
-        model: effectiveModel || chat.model,
-      });
-      finalForUser = recomposed.text;
+      const recomposed = await withDlpStage("dlp.recompose", () =>
+        recomposeForUserWithReport(fullResponse, {
+          citedDocumentIds: extractCitedDocumentIds(result.sources),
+          attachedDocumentIds: effectiveDocumentIds,
+          userId: req.userId!,
+          workspaceId,
+          chatId: activeChat.id,
+          user: req.user,
+          isWidgetSource,
+          requestId: req.requestId,
+          // WR-02: same effective turn selection as the vault-eligibility gate.
+          providerId: effectiveProviderId || activeChat.providerId,
+          model: effectiveModel || activeChat.model,
+        }),
+      );
+      finalForUserStream = recomposed.text;
       // Phase 248 (UNMASK-03): one event per successful unmask — after
       // re-composition, before the masked canonical is persisted below. The
       // seam never blocks the reply (fail-open, D-04).
@@ -1747,7 +2121,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // D-04 breaker trip: surface the failure to the user as an SSE error event.
       // No assistant chatMessage.create — hallucinated tool-call content is not persisted.
       if (!clientDisconnected) {
-        sendSSE("error", { error: "Il modello ha tentato tool inesistenti ripetutamente" });
+        sendSSE(
+          "error",
+          withChatErrorDetail(
+            { error: "Il modello ha tentato tool inesistenti ripetutamente" },
+            classifyChatError(undefined, { code: "tool_loop" }),
+            gate,
+          ),
+        );
       }
     }
 
@@ -1764,9 +2145,18 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       const batchEnabled = (await getSetting("auto_batch_title_tags")).value === "true";
       const titleOn = (await getSetting("auto_title_enabled")).value === "true";
       const tagsOn = (await getSetting("auto_tags_enabled")).value === "true";
+      // Post-processing defaults to the provider/model that served THIS turn
+      // (same key principal as the turn: widget runs never use personal keys),
+      // so a local chat never gets an online title/tags call from the global
+      // default model. An explicit auto_title_model setting still overrides.
+      const postProcessingTarget = {
+        providerId: result.resolvedProviderId,
+        model: result.resolvedModel,
+        principalUserId: isWidgetSource ? undefined : req.userId!,
+      };
       if (batchEnabled && titleOn && tagsOn) {
         // Phase 281 (D-05): post-processing consumes the masked message only.
-        void generateBatchedTitleTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse).catch(
+        void generateBatchedTitleTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse, postProcessingTarget).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Batched generation failed", {
               chatId: activeChat.id,
@@ -1774,14 +2164,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
             }),
         );
       } else {
-        void generateAutoTitle(activeChat.id, processedMessage, fullResponse).catch((err: unknown) =>
+        void generateAutoTitle(activeChat.id, processedMessage, fullResponse, postProcessingTarget).catch((err: unknown) =>
           logger.warn("[post-proc] Auto title generation failed", {
             chatId: activeChat.id,
             error: err instanceof Error ? err.message : String(err),
           }),
         );
         // D-06: Tag + follow-up gen — fire-and-forget, parallel with title gen.
-        void generateTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse).catch(
+        void generateTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse, postProcessingTarget).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Tag/follow-up generation failed", {
               chatId: activeChat.id,
@@ -1842,7 +2232,13 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // ignore the field (doneReason convention) and the frontend falls
       // back to streamingContentRef byte-identically (Pitfall 9).
       // Canonical persistence stays MASKED (A4) — this field is per-request.
-      content: finalForUser !== fullResponse ? finalForUser : undefined,
+      // WR-01: also send the redacted display text after a vault-failure
+      // fallback so the client replaces the streamed [SECRET_N] placeholders.
+      content:
+        assistantRedactedAfterVaultFailure ||
+        (finalForUserStream !== null && finalForUserStream !== fullResponse)
+          ? (finalForUserStream ?? fullResponse)
+          : undefined,
       // Pipeline info — describes what tools were called and whether sources
       // were found. Used by the frontend to show the user how the answer was
       // produced.
@@ -1882,7 +2278,20 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       }
     }
   } catch (err: unknown) {
-    logger.error("[agent/stream] Error:", { error: (err instanceof Error ? err.message : String(err)), stack: (err instanceof Error ? err.stack : undefined) });
+    // Phase 291 (code-review WR-06): a failed/aborted streaming turn never
+    // reaches the normal getAndClearDlpMatches below — clear the per-chat
+    // match buffer here so stale counts never leak into the next turn.
+    if (chat) getAndClearDlpMatches(chat.id);
+    const stage = stageOfError(err);
+    const classified = classifyChatError(
+      err,
+      getDlpStage(err) ? { code: "dlp_blocked" } : undefined,
+    );
+    logger.error("[agent/stream] Error:", {
+      requestId: req.requestId,
+      boundary: describeBoundaryError(classified.code, err),
+      stage,
+    });
 
     // Phase 281 (D-09): an abort/error after partial tokens must still persist
     // the masked canonical assistant row and its vault rows before the error
@@ -1893,10 +2302,11 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         flushContentOnAbortFn?.();
         await persistAssistantCanonicalFn();
       } catch (persistErr: unknown) {
-        logger.warn(
-          "[agent/stream] Failed to persist partial assistant message: " +
-            (persistErr instanceof Error ? persistErr.message : String(persistErr)),
-        );
+        logger.warn("[agent/stream] Failed to persist partial assistant message", {
+          requestId: req.requestId,
+          boundary: describeBoundaryError("persist_partial_assistant", persistErr),
+          stage: getDlpStage(persistErr) ?? "dlp.vault",
+        });
       }
     }
 
@@ -1915,7 +2325,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           // the real error is already in the server log above; the client gets
           // a generic message instead of internal text. The structured
           // QuotaError payload above is intentional and unaffected.
-          sendSSE("error", { error: "Agent execution failed" });
+          sendSSE(
+            "error",
+            withChatErrorDetail({ error: "Agent execution failed" }, classified, gate),
+          );
           res.end();
         }
       } catch {

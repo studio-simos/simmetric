@@ -21,6 +21,7 @@ import {
   useMcpConnectionList,
   useMcpConnections,
   useMcpOauthProviders,
+  useReconnectMcpConnection,
   useRevokeMcpOauth,
   useStartMcpOauth,
   useTestMcpConnection,
@@ -50,6 +51,8 @@ const row = {
   liveStatus: "connected",
   toolCount: 7,
   lastError: null,
+  lastErrorCode: null,
+  lastErrorAt: null,
   headers: { Authorization: "Bearer x" },
   authType: "static",
 };
@@ -80,6 +83,8 @@ const baseConnection: McpConnection = {
   liveStatus: "connected",
   toolCount: 7,
   lastError: null,
+  lastErrorCode: null,
+  lastErrorAt: null,
   headers: { Authorization: "Bearer x" },
   authType: "oauth",
   hasCredential: false,
@@ -90,6 +95,9 @@ const baseConnection: McpConnection = {
   oauthErrorSummary: null,
   tokenExpiresAt: null,
   oauthScopes: [],
+  oauthClientId: null,
+  clientConfigured: false,
+  hasOAuthClientSecret: false,
   updatedAt: "2026-12-15T12:00:00.000Z",
 };
 
@@ -331,7 +339,55 @@ describe("MCP mutations", () => {
     });
 
     expect(calls()[0]?.[0]).toBe("/api/mcp-connections/c1/test");
-    expect(outcome).toEqual({ success: true, toolCount: 4, error: null });
+    expect(outcome).toEqual({ success: true, toolCount: 4, error: null, code: null });
+  });
+
+  it("useReconnectMcpConnection chiama /reconnect, normalizza e invalida queryKeys.mcp.all", async () => {
+    const { client, wrapper } = setup();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    fetchMock.mockResolvedValueOnce(
+      ok({ success: false, error: "boom", code: "connect_refused", hintKey: "ignored" }),
+    );
+    const { result } = renderHook(() => useReconnectMcpConnection(), { wrapper });
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync("c1");
+    });
+
+    const [url, init] = calls()[0] as [string, RequestInit];
+    expect(url).toBe("/api/mcp-connections/c1/reconnect");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe("{}");
+    expect(outcome).toEqual({
+      success: false,
+      toolCount: null,
+      error: "boom",
+      code: "connect_refused",
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.mcp.all });
+  });
+
+  it("useReconnectMcpConnection invalida la cache anche quando la mutazione fallisce", async () => {
+    const { client, wrapper } = setup();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      statusText: "Conflict",
+      json: async () => ({ error: "Connection is disabled" }),
+    } as Response);
+    const { result } = renderHook(() => useReconnectMcpConnection(), { wrapper });
+
+    await act(async () => {
+      try {
+        await result.current.mutateAsync("c1");
+      } catch {
+        // expected rejection
+      }
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.mcp.all });
   });
 
   it("elimina una connessione", async () => {
@@ -439,8 +495,8 @@ describe("MCP OAuth providers query and lifecycle mutations (CONN-03)", () => {
     expect(calls()[0]?.[0]).toBe("/api/mcp-connections/oauth/providers");
     expect(result.current.data).toEqual({
       providers: [
-        { id: "google", configured: true },
-        { id: "microsoft", configured: false },
+        { id: "google", configured: true, requiresSecret: true },
+        { id: "microsoft", configured: false, requiresSecret: true },
       ],
       scopeOptions: { google: ["a", "b"], microsoft: ["c"] },
     });

@@ -150,6 +150,7 @@ describe("detail breadcrumbs", () => {
       "/archives",
     );
     expect(screen.getByRole("link", { name: "Strumenti" })).toHaveAttribute("href", "/strumenti");
+    expect(screen.getByRole("link", { name: "Wiki" })).toHaveAttribute("href", "/knowledge-base");
     expect(screen.getByRole("heading", { name: "Manuale" })).toHaveAttribute(
       "aria-current",
       "page",
@@ -170,6 +171,7 @@ describe("detail breadcrumbs", () => {
       "href",
       "/archives",
     );
+    expect(screen.getByRole("link", { name: "Wiki" })).toHaveAttribute("href", "/knowledge-base");
     expect(await screen.findByRole("link", { name: "Manuale" })).toHaveAttribute(
       "href",
       "/archives/a1",
@@ -194,6 +196,7 @@ describe("detail breadcrumbs", () => {
       "href",
       "/synthesis",
     );
+    expect(screen.getByRole("link", { name: "Wiki" })).toHaveAttribute("href", "/knowledge-base");
     expect(screen.getByRole("heading", { name: "Prima sintesi" })).toHaveAttribute(
       "aria-current",
       "page",

@@ -21,7 +21,7 @@ import {
 } from "../services/embeddings";
 import { getVectorStore, type VectorDocument } from "../services/vectorStore";
 import { getReranker } from "../services/reranker";
-import { IngestResponseSchema, ReembedRequestSchema, WikiPagesIngestSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, sanitizeFileName, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
+import { IngestResponseSchema, ReembedRequestSchema, WikiPagesIngestSchema, memoryIndexSyncSchema, workspaceCollectionRenameSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, sanitizeFileName, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
 
 /**
  * Notify the server of document processing status.
@@ -191,6 +191,11 @@ const jsonBodyLarge = express.json({ limit: "50mb" });
 function buildCollectionName(workspaceId: string, workspaceName?: string): string {
   if (!workspaceId || workspaceId === "global") return "global";
   if (workspaceId.startsWith("archive:")) return "wiki_pages";
+  // Audit fix: the per-user-per-workspace memory namespace is a collection
+  // name in its own right (never a `ws_<id>` workspace), matching the
+  // documented `user_memory_<userId>_<workspaceId>` contract shared by the
+  // memory sync writer and the recall/memory_search readers.
+  if (workspaceId.startsWith("user_memory_")) return workspaceId;
 
   if (workspaceName) {
     const sanitized = workspaceName
@@ -345,7 +350,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
         details: parsedBody.error.flatten().fieldErrors,
       });
     }
-    const { documentId, workspaceId, workspaceName, embeddingModel, docType, ocrModel, ocrMode, dispatchId } = parsedBody.data;
+    const { documentId, workspaceId, workspaceName, embeddingModel, docType, ocrModel, ocrMode, ocrSkipped: bodyOcrSkipped, dispatchId } = parsedBody.data;
     failedDocumentId = documentId;
     failedDispatchId = dispatchId;
 
@@ -515,7 +520,11 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
     // Step 6: Notify server of completion. Forward ocrSkipped (if the parser
     // set it) as the statusMessage so the server can surface the skip reason
     // to the user instead of silently completing with 0 chunks (CR-01 fix).
-    const ocrSkipped = parsed.metadata?.ocrSkipped;
+    // Audit fix: the dispatch's own ocrSkipped form field (the server knows
+    // WHY it routed the file to text extraction — e.g. "Vision OCR failed",
+    // "OCR skipped: disabled by config") wins over the parser's generic
+    // fallback reason when supplied.
+    const ocrSkipped = bodyOcrSkipped ?? parsed.metadata?.ocrSkipped;
     // Phase 216 (COST-01/03, D-02): the usage rides the COMPLETION notify —
     // the server settles the dispatch principal's hold with the REAL billing
     // tokens (one WorkspaceTokenUsage row, D-01). Local/ollama configs carry
@@ -1108,6 +1117,102 @@ router.delete("/ingest/wiki-pages/:pageId", requireCollectorSecret, async (req, 
     return res.json({ status: "deleted", pageId });
   } catch (err: any) {
     logger.error("[ingest] wiki-pages delete failed", { error: err.message });
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/ingest/memory/sync — rebuild a user's semantic memory index.
+ *
+ * Audit fix: the `Memory.embedding` column never received a vector and the
+ * `user_memory_<userId>_<workspaceId>` collection was never written, so both
+ * the pre-LLM recall hook and the `memory_search` skill queried an empty
+ * collection. The server sends the COMPLETE current memory set for one
+ * (userId, workspaceId) pair; the collector embeds each content and replaces
+ * the whole collection (deleteByWorkspaceId then addDocuments) so removed or
+ * edited memories never leave stale vectors.
+ *
+ * The DB is the source of truth — the collection is a derived index, rebuilt
+ * on every memory mutation. Metadata carries the fields the readers map
+ * (`type`, `path`, `sensitivity`, `chunkText`).
+ */
+router.post("/ingest/memory/sync", requireCollectorSecret, jsonBodyLarge, async (req, res) => {
+  try {
+    const parsed = memoryIndexSyncSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid memory sync request", details: parsed.error.flatten().fieldErrors });
+    }
+    const { userId, workspaceId, memories } = parsed.data;
+    const collection = `user_memory_${userId}_${workspaceId}`;
+    const table = buildCollectionName(collection);
+    const vectorStore = await getVectorStore();
+
+    if (memories.length === 0) {
+      await vectorStore.deleteByWorkspaceId(table, collection);
+      return res.json({ status: "completed", indexed: 0 });
+    }
+
+    // Embed BEFORE deleting: an embedding failure must leave the previous
+    // index intact rather than wiping it.
+    const embeddingProvider = await getEmbeddingProvider();
+    const { embeddings } = await embeddingProvider.embed(memories.map((m) => m.content));
+    const documents: VectorDocument[] = memories.map((m, i) => {
+      const values = embeddings[i];
+      if (!values) throw new Error(`Missing embedding at index ${i}`);
+      return {
+        id: m.id,
+        values,
+        metadata: {
+          documentId: m.id,
+          workspaceId: collection,
+          documentName: m.path ?? `memory-${m.type}`,
+          chunkIndex: 0,
+          chunkText: m.content,
+          type: m.type,
+          path: m.path,
+          sensitivity: m.sensitivity,
+        },
+      };
+    });
+
+    await vectorStore.deleteByWorkspaceId(table, collection);
+    await vectorStore.addDocuments(table, documents);
+    return res.json({ status: "completed", indexed: documents.length });
+  } catch (err: any) {
+    logger.error("[ingest] memory sync failed", { error: err.message });
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/ingest/workspace-rename — move a renamed workspace's collection.
+ *
+ * Audit fix: `buildCollectionName(workspaceId, workspaceName)` embeds the
+ * sanitized workspace name, so renaming a workspace orphaned every vector
+ * written before the rename (search then queried an empty new collection).
+ * The server calls this right after a name change; the collector resolves the
+ * old and new collection names with the SAME function used by ingest/query
+ * and asks the provider to rename (or copy+drop where the provider has no
+ * rename) — absent source collection is a noop.
+ */
+router.post("/ingest/workspace-rename", requireCollectorSecret, jsonBodySmall, async (req, res) => {
+  try {
+    const parsed = workspaceCollectionRenameSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid rename request", details: parsed.error.flatten().fieldErrors });
+    }
+    const { workspaceId, oldName, newName } = parsed.data;
+    const oldTable = buildCollectionName(workspaceId, oldName);
+    const newTable = buildCollectionName(workspaceId, newName);
+    if (oldTable === newTable) {
+      return res.json({ status: "unchanged", oldTable, newTable });
+    }
+    const vectorStore = await getVectorStore();
+    await vectorStore.renameTable(oldTable, newTable);
+    logger.info(`[ingest] Workspace collection renamed "${oldTable}" → "${newTable}"`);
+    return res.json({ status: "renamed", oldTable, newTable });
+  } catch (err: any) {
+    logger.error("[ingest] workspace rename failed", { error: err.message });
     return res.status(500).json({ error: err.message });
   }
 });

@@ -4,7 +4,7 @@
 
 Welcome to the Simmetric Chat documentation. This is a local-first, privacy-first AI chat workspace with RAG, RBAC, and full air-gap capability.
 
-This index is the hub for the project documentation: the 9 canonical docs (README, CONTRIBUTING, ARCHITECTURE, GETTING_STARTED, DEVELOPMENT, TESTING, CONFIGURATION, API, DEPLOYMENT), the WIDGET integration guide, and the reference, operations, and user-guide pages listed below. Seven documents link back here from a closing footer (GETTING_STARTED, DEVELOPMENT, WIDGET, ENTERPRISE_PLUGIN, CONNECTORS, MCP_MARKETPLACE, DEPENDENCIES); the others cross-reference each other inline. User guides are listed separately below.
+This index is the hub for the project documentation: the 9 canonical docs (README, CONTRIBUTING, ARCHITECTURE, GETTING_STARTED, DEVELOPMENT, TESTING, CONFIGURATION, API, DEPLOYMENT), the WIDGET integration guide, and the reference, operations, and user-guide pages listed below. Ten documents link back here from a closing footer (GETTING_STARTED, DEVELOPMENT, WIDGET, ENTERPRISE_PLUGIN, CONNECTORS, MCP_MARKETPLACE, DEPENDENCIES, SEARXNG, README, CONTRIBUTING); the others cross-reference each other inline. User guides are listed separately below.
 
 ---
 
@@ -40,6 +40,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | [SCALING.md](SCALING.md) | Horizontal scaling: Redis layer, SSE fan-out, pg-boss, provider topologies, Milvus §8 |
 | [REPO_BOUNDARIES.md](REPO_BOUNDARIES.md) | The 4-repo boundary map (AGPL core vs private plugins) — CI-enforced |
 | [TYPESCRIPT7_SPIKE.md](TYPESCRIPT7_SPIKE.md) | TypeScript 7.1.2 compatibility spike: per-tool matrix, failing evidence and dated verdict |
+| [OLLAMA_INTEGRATION_TESTS.md](OLLAMA_INTEGRATION_TESTS.md) | Dated evaluation of Ollama's upstream integration tests vs the air-gap CI, with verdict and opt-in proposal |
 
 ---
 
@@ -57,6 +58,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | Document | Description |
 |----------|-------------|
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Multi-container & single-container Docker deployment, TLS, backups, air-gap notes |
+| [SEARXNG.md](SEARXNG.md) | Internal SearXNG deployment, secret, admin test, error codes, backup and upgrade runbook |
 | [TAURI_DESKTOP.md](TAURI_DESKTOP.md) | Standalone Linux, Windows and macOS desktop app: `.deb`/AppImage, NSIS and `.dmg`/`.app` install, data dir, backup, manual update, limits |
 | [COOLIFY.md](COOLIFY.md) | Coolify runbook (Enterprise/SaaS mount, quadruple NODE_PATH, INSTLIC paste-slot) |
 | [COOLIFY_TEMPLATE.md](COOLIFY_TEMPLATE.md) | Coolify Service template: six-service Community stack, magic-variable zero-config, wizard first run, provider setup, UAT checklist |

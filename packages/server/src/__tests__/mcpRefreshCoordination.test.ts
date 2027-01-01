@@ -57,7 +57,7 @@ describe("mcpRefreshCoordination", () => {
     );
   });
 
-  it("reads the whole row state (credentials AND provider identity) right now", async () => {
+  it("reads the whole row state (credentials, provider identity AND client override) right now", async () => {
     const expiry = new Date(Date.now() + 3_000_000);
     findUnique.mockResolvedValue({
       credentialsEncrypted: "iv:tag:ct",
@@ -65,6 +65,8 @@ describe("mcpRefreshCoordination", () => {
       oauthProvider: "google",
       oauthScopes: "a b",
       oauthStatus: "authorized",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: "row-secret-blob",
     });
     await expect(readStoredCredentials("conn-1")).resolves.toEqual({
       credentialsEncrypted: "iv:tag:ct",
@@ -72,10 +74,45 @@ describe("mcpRefreshCoordination", () => {
       oauthProvider: "google",
       oauthScopes: "a b",
       oauthStatus: "authorized",
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: "row-secret-blob",
+    });
+    // Phase 293 (MCP-01, D-03/Pitfall 7): the select carries the two client
+    // credential columns alongside the grant fields inside the lease.
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: "conn-1" },
+      select: {
+        credentialsEncrypted: true,
+        tokenExpiresAt: true,
+        oauthProvider: true,
+        oauthScopes: true,
+        oauthStatus: true,
+        oauthClientId: true,
+        oauthClientSecretEncrypted: true,
+      },
     });
 
     findUnique.mockResolvedValue(null);
     await expect(readStoredCredentials("conn-1")).resolves.toBeNull();
+  });
+
+  it("null-normalizes missing client credential columns", async () => {
+    findUnique.mockResolvedValue({
+      credentialsEncrypted: "iv:tag:ct",
+      tokenExpiresAt: null,
+      oauthProvider: "google",
+      oauthScopes: null,
+      oauthStatus: "authorized",
+    });
+    await expect(readStoredCredentials("conn-1")).resolves.toEqual({
+      credentialsEncrypted: "iv:tag:ct",
+      tokenExpiresAt: null,
+      oauthProvider: "google",
+      oauthScopes: null,
+      oauthStatus: "authorized",
+      oauthClientId: null,
+      oauthClientSecretEncrypted: null,
+    });
   });
 
   it("bases freshness on the row's persisted expiry, treating unknown as stale", () => {

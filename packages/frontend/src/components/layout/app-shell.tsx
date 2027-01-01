@@ -11,9 +11,9 @@ import { SidebarInset } from "@/components/ui/sidebar";
 /** Authenticated chrome: sidebar + content area. */
 export function AppShell({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-dvh w-full">
+    <div className="flex min-h-0 w-full flex-1">
       <AppSidebar />
-      <SidebarInset className="min-w-0">{children}</SidebarInset>
+      <SidebarInset className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</SidebarInset>
     </div>
   );
 }

@@ -32,6 +32,7 @@ jest.mock("../services/eventLogService", () => ({
 import dlpPlugin, { getAndClearDlpMatches } from "../filters/plugins/dlp";
 import { getSetting } from "../services/systemConfigService";
 import { logEvent } from "../services/eventLogService";
+import { logger } from "../utils/logger";
 import type { FilterContext } from "../filters/types";
 
 /**
@@ -52,6 +53,15 @@ jest.mock("../services/dlpPatternService", () => ({
   logDbFallback: jest.fn(),
 }));
 
+const mockMaskChatSecrets = jest.fn();
+jest.mock("../services/chatMaskingService", () => {
+  const actual = jest.requireActual("../services/chatMaskingService");
+  return {
+    ...actual,
+    maskChatSecrets: (...args: unknown[]) => mockMaskChatSecrets(...args),
+  };
+});
+
 const baseCtx = (overrides: Partial<FilterContext> = {}): FilterContext => ({
   message: "hello world",
   chatId: "chat-1",
@@ -66,6 +76,12 @@ const baseCtx = (overrides: Partial<FilterContext> = {}): FilterContext => ({
 describe("dlpPlugin", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockMaskChatSecrets.mockImplementation((...args: unknown[]) =>
+      (
+        jest.requireActual("../services/chatMaskingService")
+          .maskChatSecrets as (...a: unknown[]) => unknown
+      )(...args),
+    );
   });
 
   it("priority is -1, name is 'dlp', outletStreaming is true", () => {
@@ -262,6 +278,85 @@ describe("dlpPlugin", () => {
       const result = await dlpPlugin.outlet!(ctx);
       expect(result).toBeUndefined();
       expect(logEvent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("post-gate [REDACTED] fallback (291-09, D-05)", () => {
+    const SECRET_SENTINEL = "SENT-SECRET-291-09-boom";
+
+    it("inlet vault-aware mask throw degrades to [REDACTED] with metadata-only boundary log", async () => {
+      (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
+        value: key === "DLP_ENABLED" ? "true" : "[]",
+      }));
+      mockMaskChatSecrets.mockImplementationOnce(() => {
+        throw new Error(SECRET_SENTINEL);
+      });
+      const ctx = baseCtx({
+        message: `my secret ${SECRET_SENTINEL}`,
+        requestId: "req-291-inlet",
+        chatSecretVault: { allowVault: true, reservedText: "my secret" },
+      });
+
+      const result = await dlpPlugin.inlet!(ctx);
+
+      expect(result).toBeDefined();
+      expect(result!.message).toBe("[REDACTED]");
+      expect(
+        (result!.metadata as Record<string, unknown>).chatSecretEntries,
+      ).toEqual([]);
+
+      const warnCalls = (logger.warn as jest.Mock).mock.calls;
+      const fallback = warnCalls.find(
+        (call) => (call[1] as { stage?: unknown } | undefined)?.stage === "dlp.inlet",
+      );
+      expect(fallback).toBeDefined();
+      expect(fallback![1]).toMatchObject({
+        requestId: "req-291-inlet",
+        stage: "dlp.inlet",
+        boundary: "code=dlp.inlet class=Error",
+      });
+      const serialized = JSON.stringify(warnCalls);
+      expect(serialized).not.toContain(SECRET_SENTINEL);
+      expect(serialized).toContain("code=dlp.inlet class=Error");
+    });
+
+    it("outlet vault-aware mask throw degrades to [REDACTED] with stage dlp.inlet and dlp.outlet boundary log", async () => {
+      (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
+        value: key === "DLP_ENABLED" ? "true" : "[]",
+      }));
+      mockMaskChatSecrets.mockImplementationOnce(() => {
+        throw new Error(SECRET_SENTINEL);
+      });
+      const ctx = baseCtx({
+        role: "assistant",
+        message: `assistant secret ${SECRET_SENTINEL}`,
+        streaming: false,
+        requestId: "req-291-outlet",
+        chatSecretVault: { allowVault: true, reservedText: "assistant secret" },
+      });
+
+      const result = await dlpPlugin.outlet!(ctx);
+
+      expect(result).toBeDefined();
+      expect(result!.message).toBe("[REDACTED]");
+      expect(
+        (result!.metadata as Record<string, unknown>).chatSecretEntries,
+      ).toEqual([]);
+
+      const warnCalls = (logger.warn as jest.Mock).mock.calls;
+      const fallback = warnCalls.find(
+        (call) => (call[1] as { boundary?: unknown } | undefined)?.boundary ===
+          "code=dlp.outlet class=Error",
+      );
+      expect(fallback).toBeDefined();
+      expect(fallback![1]).toEqual({
+        requestId: "req-291-outlet",
+        stage: "dlp.inlet",
+        boundary: "code=dlp.outlet class=Error",
+      });
+      const serialized = JSON.stringify(warnCalls);
+      expect(serialized).not.toContain(SECRET_SENTINEL);
+      expect(serialized).toContain("code=dlp.outlet class=Error");
     });
   });
 });

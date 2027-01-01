@@ -25,9 +25,12 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 describe("chat search write sites (source pin)", () => {
-  it("routes/chat.ts wires the helper after all four chatMessage.create sites", () => {
+  it("routes/chat.ts wires the helper after all four logical chatMessage.create flows", () => {
     const source = read("routes/chat.ts");
-    expect(countOccurrences(source, "prisma.chatMessage.create(")).toBe(4);
+    // Phase 291 (DLP-01, D-05): the four logical persist sites gained vault
+    // degradation fallback arms (8 create calls total), while each flow still
+    // funnels through one indexChatMessageVector call (4).
+    expect(countOccurrences(source, "prisma.chatMessage.create(")).toBe(8);
     expect(countOccurrences(source, "indexChatMessageVector(")).toBe(4);
   });
 

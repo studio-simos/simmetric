@@ -8,6 +8,7 @@ import { sessionMiddleware } from "../middleware/session";
 import { submitLead } from "../services/widgetApi";
 import { widgetLeadSubmitSchema } from "@simmetric-chat/shared";
 import { forwardedVisitorOrigin } from "../utils/visitorOrigin";
+import { resolveClientIp } from "../utils/clientIp";
 import { logger } from "../utils/logger";
 
 const router: Router = Router();
@@ -49,6 +50,9 @@ router.post("/:widgetId", sessionMiddleware, async (req: Request, res: Response)
       transcript,
       sessionId,
       forwardedVisitorOrigin(req),
+      // Audit fix: forward the visitor IP so the server's lead limiter keys
+      // per visitor per widget instead of one shared service-IP bucket.
+      resolveClientIp(req),
     );
 
     res.status(201).json(result);

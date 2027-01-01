@@ -41,7 +41,7 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getEnv } from "../config/env";
 import { verifyOAuthState, consumeVerifier } from "../services/oauthStateService";
-import { resolveProvider, hasClientConfigured, resolveClientCredentials, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveMcpClientCredentials, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
 import { exchangeAuthorizationCode, encryptTokenBlob } from "../services/oauthTokenLifecycle";
 import { connectMCPServer } from "../agent/mcpClient";
 import { logEvent } from "../services/eventLogService";
@@ -132,7 +132,11 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
     failClosed(res, "unknown provider", providerId);
     return;
   }
-  if (!hasClientConfigured(providerId)) {
+  // Phase 293 (MCP-01, D-03): the gate and the exchange credentials both use
+  // the single row→env resolver with the connection row — a complete
+  // per-connection override completes the flow without provider env; a partial
+  // override yields source null and fails closed (never mixes identities).
+  if (!hasClientConfigured(providerId, connection)) {
     await markCallbackError(connectionId, "OAuth provider client not configured");
     failClosed(res, "provider client not configured", providerId);
     return;
@@ -150,9 +154,16 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
 
   // (f) Code exchange → encrypt → authorized → reconnect kick → redirect.
   try {
+    const clientCredentials = resolveMcpClientCredentials(providerId, connection);
+    if (clientCredentials.source === null) {
+      await markCallbackError(connectionId, "OAuth provider client not configured");
+      failClosed(res, "provider client not configured", providerId);
+      return;
+    }
     const result = await exchangeAuthorizationCode(def, {
       code,
-      ...resolveClientCredentials(providerId),
+      clientId: clientCredentials.clientId,
+      clientSecret: clientCredentials.clientSecret,
       redirectUri: resolveRedirectUri(),
       verifier,
       // The state-authorized scopes ride the row (set at start time from the

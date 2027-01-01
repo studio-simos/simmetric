@@ -302,6 +302,8 @@ export const SETTINGS_SUBSECTION_PERMISSIONS: Record<string, PermissionName[]> =
   // Phase 282 (D-09): the admin env editor and runtime-parameters panels.
   "configurazione-env": ["admin:settings"],
   "parametri-runtime": ["admin:settings"],
+  // Phase 290 (DIAG-01, D-02): the admin diagnostics settings panel.
+  diagnostica: ["admin:settings"],
   resetDb: ["admin:settings"],
   // team
   agencyUsers: ["agency:users:manage"],
@@ -352,6 +354,7 @@ export const SETTINGS_SUBSECTION_PARENT: Record<string, string> = {
   images: "advanced",
   "configurazione-env": "advanced",
   "parametri-runtime": "advanced",
+  diagnostica: "advanced",
   resetDb: "advanced",
   agencyUsers: "team",
   // The appearance tab IS its own section (single-component tab). It was the
@@ -413,6 +416,7 @@ export const SETTINGS_SUBSECTION_MODIFY_DOMAIN: Record<string, string> = {
   images: "advanced",
   "configurazione-env": "advanced",
   "parametri-runtime": "advanced",
+  diagnostica: "advanced",
   resetDb: "advanced",
   agencyUsers: "",
 } as const;
@@ -709,7 +713,11 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   SERVER_PORT: "3000",
   COLLECTOR_PORT: "3210",
   SESSION_EXPIRY: "86400000", // 24h in ms
-  ALLOW_REGISTRATION: "true",
+  // Phase 288 (REG-01, D-01/D-02): default closed. The authoritative policy is
+  // the shared server resolver (env presence incl. "" wins via parseEnvBoolean,
+  // else the global SystemConfig row, else this default). Existing DB rows are
+  // intentionally NOT backfilled (D-02).
+  ALLOW_REGISTRATION: "false",
   DISABLE_TELEMETRY: "true",
   DLP_ENABLED: "true",
   // 260829-n95 — DLP_FEATURES_SPEC §2.2: JSON array of role NAMES whose
@@ -862,8 +870,10 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // endpoint answers 404 and the login-page link is hidden — D-15; feature
   // dark-launches OFF per AUTH-02). The empty-chain sentinel is what lets the
   // ENV tier fill (repo doctrine: ENV only wins an empty chain) — the DB tier
-  // (admin toggle) overrides it without reboot. ALLOW_REGISTRATION keeps
-  // its current default — the DB tier closes it without reboot. ORG_USER_CEILING:
+  // (admin toggle) overrides it without reboot. ALLOW_REGISTRATION (Phase 288,
+  // D-01/D-02) is the exception: it defaults to "false", env presence wins via
+  // the shared server resolver, the DB row is second, and existing DB rows are
+  // not backfilled. ORG_USER_CEILING:
   // "" = unlimited (D-14 fail-open for registration); a positive integer caps
   // the member count of the org a self-registered user joins (consumed by the
   // register() ceiling check, Plan 208-03). All three audited via logEvent.
@@ -886,6 +896,11 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // effective default { requirement: "optional", roleIds: [] }. Deliberately
   // NOT in NON_ADMIN_SETTINGS_READ_KEYS — admins only.
   MFA_POLICY: "",
+  // Phase 290 (DIAG-01, D-01/D-02) — global-only, admin-only diagnostics flag.
+  // Non-empty "false" default: the seeded/DB row is the source and it shadows
+  // any process.env.SHOW_SERVER_ERRORS override (DB > ENV). Deliberately NOT
+  // in NON_ADMIN_SETTINGS_READ_KEYS — admins only.
+  SHOW_SERVER_ERRORS: "false",
   // Phase 280 (DLP-01, D-01) — global selectable DLP analysis model. The empty
   // string is the same load-bearing sentinel (MFA_POLICY / ADMIN_PRIVACY_MODE
   // precedent): getSetting's global path evaluates `dbValue || (hasEnvOverride

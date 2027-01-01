@@ -10,12 +10,14 @@ import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
+import { availabilityVariant } from "@/lib/marketplace-normalize";
 import type { MarketplaceEntry } from "@/lib/marketplace-types";
 import { MarketplaceInstallDialog } from "@/components/marketplace/marketplace-install-dialog";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
@@ -33,6 +35,7 @@ const ADMIN_PERMISSION = "admin:settings";
 /** Strumenti → MCP Marketplace → dettaglio di una voce del catalogo. */
 export function MarketplaceDetailPage() {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const { entryId } = useParams({ from: "/mcp-marketplace/$entryId" });
   const me = useMe();
   const isAdmin = (me.data?.permissions ?? []).includes(ADMIN_PERMISSION);
@@ -83,12 +86,16 @@ export function MarketplaceDetailPage() {
           : t("marketplace.toast.installed", { name: target.name }),
       );
     } catch (error) {
+      // Phase 293 (MCP-03, D-14): the server's 409 gate for a non-available
+      // entry carries this machine-readable code — map it before the status arms.
       const key =
-        error instanceof ApiError && error.status === 409
-          ? "marketplace.toast.install.conflict"
-          : error instanceof ApiError && error.status === 403
-            ? "marketplace.toast.install.forbidden"
-            : "marketplace.toast.install.failed";
+        error instanceof ApiError && error.code === "provider_unavailable"
+          ? "marketplace.toast.install.unavailable"
+          : error instanceof ApiError && error.status === 409
+            ? "marketplace.toast.install.conflict"
+            : error instanceof ApiError && error.status === 403
+              ? "marketplace.toast.install.forbidden"
+              : "marketplace.toast.install.failed";
       toast.error(t(key));
     } finally {
       setPendingInstall(null);
@@ -96,6 +103,7 @@ export function MarketplaceDetailPage() {
   };
 
   const busy = install.isPending || uninstall.isPending;
+  const available = entry?.availabilityStatus === "available";
 
   const runTest = async () => {
     if (!entry) return;
@@ -125,19 +133,17 @@ export function MarketplaceDetailPage() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs
           items={[
-            { label: t("marketplace.title"), to: "/mcp-marketplace" },
+            breadcrumbLink(breadcrumbTargets.marketplace, t, reach),
             { label: entry?.name ?? t("marketplace.detailFallbackTitle") },
           ]}
         />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl space-y-5 px-4 pb-14">
+      <div className="mx-auto w-full max-w-3xl space-y-5 px-4 pt-4 pb-14">
         <Button asChild variant="ghost" size="sm" className="gap-1">
           <Link to="/mcp-marketplace">
             <ArrowLeft className="h-4 w-4" /> {t("marketplace.backToCatalog")}
@@ -165,6 +171,11 @@ export function MarketplaceDetailPage() {
                 {entry.isInstalled ? (
                   <Badge variant="secondary">{t("marketplace.installedBadge")}</Badge>
                 ) : null}
+                {!available ? (
+                  <Badge variant={availabilityVariant(entry.availabilityStatus)}>
+                    {t(`marketplace.availability.${entry.availabilityStatus}`)}
+                  </Badge>
+                ) : null}
                 <Badge variant="outline">
                   {t(`marketplace.tier.${entry.verificationTier}`, {
                     defaultValue: entry.verificationTier,
@@ -179,9 +190,23 @@ export function MarketplaceDetailPage() {
               <p className="text-sm text-muted-foreground">
                 {entry.description ?? t("marketplace.noDescription")}
               </p>
+              {entry.availabilityNote ? (
+                <p
+                  id="marketplace-detail-availability-note"
+                  className="break-words text-xs text-muted-foreground"
+                >
+                  {entry.availabilityNote}
+                </p>
+              ) : null}
             </div>
 
             <dl className="grid gap-3 rounded-xl border p-4 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-xs text-muted-foreground">
+                  {t("marketplace.availabilityLabel")}
+                </dt>
+                <dd>{t(`marketplace.availability.${entry.availabilityStatus}`)}</dd>
+              </div>
               <div>
                 <dt className="text-xs text-muted-foreground">{t("marketplace.field.url")}</dt>
                 <dd className="break-all font-mono text-xs">{entry.url}</dd>
@@ -204,7 +229,20 @@ export function MarketplaceDetailPage() {
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">{t("marketplace.field.category")}</dt>
-                <dd>{entry.category ?? t("marketplace.field.unknown")}</dd>
+                <dd className="break-words">
+                  {entry.categoryRaw === null ? (
+                    t("marketplace.field.unknown")
+                  ) : (
+                    <>
+                      {t(`marketplace.category.${entry.categoryId}`, {
+                        defaultValue: entry.categoryId,
+                      })}
+                      {entry.categoryId === "other" && entry.categoryRaw !== "other"
+                        ? ` · ${entry.categoryRaw}`
+                        : null}
+                    </>
+                  )}
+                </dd>
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">{t("marketplace.field.version")}</dt>
@@ -247,8 +285,13 @@ export function MarketplaceDetailPage() {
                 ) : (
                   <Button
                     type="button"
-                    disabled={busy || !workspaceId}
-                    onClick={() => setPendingInstall(entry)}
+                    disabled={busy || !workspaceId || !available}
+                    {...(!available && entry.availabilityNote
+                      ? { "aria-describedby": "marketplace-detail-availability-note" }
+                      : {})}
+                    onClick={() => {
+                      if (available) setPendingInstall(entry);
+                    }}
                   >
                     {t("marketplace.install")}
                   </Button>

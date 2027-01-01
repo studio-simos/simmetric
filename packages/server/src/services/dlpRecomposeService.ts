@@ -50,6 +50,7 @@ import {
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
 import { logger } from "../utils/logger";
+import { describeBoundaryError } from "../utils/boundaryError";
 import {
   partitionDocumentIdsByAccess,
   resolveAccessContext,
@@ -79,6 +80,8 @@ export interface RecomposeOptions {
   user: unknown;
   /** D-08 hard never — widget requests are structurally excluded. */
   isWidgetSource: boolean;
+  /** Phase 291 (WR-04): request correlation id for the fail-closed degrade log. */
+  requestId?: string;
   /**
    * Effective turn selection (per-request providerId/model override merged
    * with the chat row), matching the selection used for vault eligibility.
@@ -364,8 +367,10 @@ async function runRecompositionLadder(
     // Fail-closed: any gate/DB/decrypt error returns the masked text —
     // a re-composition failure must never break the chat stream.
     logger.warn("[dlp-recompose] re-composition skipped (fail-closed)", {
+      requestId: opts.requestId,
       workspaceId: opts.workspaceId,
-      error: err instanceof Error ? err.message : String(err),
+      stage: "dlp.recompose",
+      boundary: describeBoundaryError("dlp.recompose", err),
     });
     return { text, report: null };
   }

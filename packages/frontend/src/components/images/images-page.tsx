@@ -10,8 +10,8 @@ import { useTranslation } from "react-i18next";
 
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import { formatBytes } from "@/lib/format-bytes";
@@ -85,14 +85,12 @@ export function ImagesPage() {
     : null;
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("image.gallery.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div ref={galleryRef} className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div ref={galleryRef} className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-4 pb-12">
         {workspacesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className={GRID_CLASS}>
             {Array.from({ length: GALLERY_SKELETON_TILES }).map((_, index) => (

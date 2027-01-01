@@ -9,7 +9,7 @@ import { AlertCircle, Check, Copy, Paperclip, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ChatMessage } from "@/lib/chat-types";
+import { isChatErrorCode, type ChatMessage } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
 import { ChatCitations } from "./chat-citations";
 import { ChatCostBadge } from "./chat-cost-badge";
@@ -178,6 +178,12 @@ export function ChatMessageItem({
 
   const streaming = message.status === "streaming";
   const time = formatTime(message.createdAt, i18n.resolvedLanguage ?? i18n.language);
+  // Phase 290 (D-04/D-06): only a closed-enum code may drive a translation
+  // key; the raw server detail is never rendered.
+  const errorCopy =
+    message.errorDetail?.code && isChatErrorCode(message.errorDetail.code)
+      ? t(`chat.errorCode.${message.errorDetail.code}`, { defaultValue: t("chat.error") })
+      : t("chat.error");
 
   return (
     <div
@@ -223,7 +229,7 @@ export function ChatMessageItem({
         {message.status === "error" ? (
           <div className="flex items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span className="flex-1">{t("chat.error")}</span>
+            <span className="min-w-0 flex-1 break-words">{errorCopy}</span>
             {onRetry ? (
               <button
                 type="button"
@@ -243,7 +249,7 @@ export function ChatMessageItem({
         {!streaming && message.status !== "error" ? (
           <div
             className={cn(
-              "mt-2 flex items-center gap-2 text-xs text-muted-foreground transition-opacity",
+              "mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground transition-opacity",
               "opacity-100 group-hover:opacity-100",
             )}
           >
@@ -251,14 +257,16 @@ export function ChatMessageItem({
             <ChatCostBadge cost={message.metadata?.cost} />
             {message.metadata?.modelUsed ? <span>{message.metadata.modelUsed}</span> : null}
             {time ? <time dateTime={message.createdAt}>{time}</time> : null}
-            <ActionButton label={copied ? t("chat.copied") : t("chat.copy")} onClick={copy}>
-              {copied ? <Check className="h-4 w-4 text-brand" /> : <Copy className="h-4 w-4" />}
-            </ActionButton>
-            {onRetry ? (
-              <ActionButton label={t("chat.regenerate")} onClick={onRetry}>
-                <RefreshCw className="h-4 w-4" />
+            <span className="flex shrink-0 items-center gap-1">
+              <ActionButton label={copied ? t("chat.copied") : t("chat.copy")} onClick={copy}>
+                {copied ? <Check className="h-4 w-4 text-brand" /> : <Copy className="h-4 w-4" />}
               </ActionButton>
-            ) : null}
+              {onRetry ? (
+                <ActionButton label={t("chat.regenerate")} onClick={onRetry}>
+                  <RefreshCw className="h-4 w-4" />
+                </ActionButton>
+              ) : null}
+            </span>
           </div>
         ) : null}
       </div>

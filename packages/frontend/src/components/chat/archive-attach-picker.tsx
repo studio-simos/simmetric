@@ -60,9 +60,9 @@ function ArchiveChip({ name, onRemove, buttonRef }: ArchiveChipProps) {
   const { t } = useTranslation();
 
   return (
-    <div className="inline-flex items-center gap-2 rounded-xl border bg-surface px-2 py-1 text-xs">
+    <div className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl border bg-surface px-2 py-1 text-xs">
       <Library className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
-      <span className="max-w-48 truncate text-foreground" title={name}>
+      <span className="min-w-0 flex-1 truncate text-foreground" title={name}>
         {name}
       </span>
       <button
@@ -70,7 +70,7 @@ function ArchiveChip({ name, onRemove, buttonRef }: ArchiveChipProps) {
         type="button"
         aria-label={t("chat.knowledge.remove")}
         onClick={onRemove}
-        className="ml-1 flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       >
         <X className="h-3 w-3" aria-hidden="true" />
       </button>
@@ -100,7 +100,7 @@ export function ArchiveAttachPicker({
     if (selectedIds.length === 0) return null;
 
     return (
-      <div data-testid="archive-attach-picker" className="flex flex-wrap items-center gap-2">
+      <div data-testid="archive-attach-picker" className="flex min-w-0 flex-wrap items-center gap-2">
         {selectedIds.map((id) => (
           <ArchiveChip
             key={id}

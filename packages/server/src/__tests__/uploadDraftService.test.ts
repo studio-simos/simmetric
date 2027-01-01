@@ -37,6 +37,8 @@ jest.mock("../utils/prisma", () => ({
     // FT-1 + QT-4: the KB leg stamps the workspaceId into the ocrJob's result
     // JSON (the usage-ledger arm keys it) — the mock needs the method.
     ocrJob: { update: jest.fn(async () => ({})) },
+    // Audit fix: AIJ creation inherits the archive's organizationId.
+    archive: { findUnique: jest.fn(async () => ({ organizationId: "org-abc" })) },
   },
   withSoftDelete: (where: unknown) => where,
 }));
@@ -90,11 +92,13 @@ jest.mock("fs", () => {
 // preserves real call arity (a fixed-arity wrapper would pad two-argument
 // calls and hide the pre-fix branch).
 const mockAttachHoldToDocument = jest.fn();
+const mockReleaseIngestHold = jest.fn();
 
 jest.mock("../services/costQuotaService", () => ({
   __esModule: true,
   ...jest.requireActual("../services/costQuotaService"),
   attachHoldToDocument: (...args: unknown[]) => mockAttachHoldToDocument(...args),
+  releaseIngestHold: (...args: unknown[]) => mockReleaseIngestHold(...args),
 }));
 
 import fs from "fs";
@@ -273,6 +277,60 @@ describe("dispatchRagLeg image handoff (261205-jg3)", () => {
     expect((mockPrisma.document.create as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
       mockedForward.mock.invocationCallOrder[0],
     );
+  });
+});
+
+// Audit fix: the RAG leg used to await forwardToCollector (the full collector
+// ingest) BEFORE saving ragJobId — /assign blocked for the whole ingest and an
+// aborted request lost the draft↔document link (duplicate on retry).
+describe("dispatchRagLeg non-blocking RAG ingest (audit fix)", () => {
+  it("persists ragJobId before the ingest starts and returns while forwardToCollector is still pending", async () => {
+    const mockedForward = forwardToCollector as unknown as jest.Mock;
+    let resolveForward!: () => void;
+    mockedForward.mockReset();
+    mockedForward.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveForward = resolve; }),
+    );
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValue({ id: "ws-1", name: "WS" });
+    (mockPrisma.document.create as jest.Mock).mockResolvedValue({ id: "doc-async" });
+    (mockPrisma.uploadDraft.update as jest.Mock).mockResolvedValue({});
+
+    const draft = draftFixture({ mimeType: "image/png", originalName: "scan.png" });
+    const result = await dispatchRagLeg(draft);
+
+    expect(result).toEqual({ ragJobId: "doc-async" });
+    const updateArg = (mockPrisma.uploadDraft.update as jest.Mock).mock.calls[0][0];
+    expect(updateArg).toEqual({
+      where: { id: "draft-uuid-1234" },
+      data: { ragJobId: "doc-async", ragEnabled: true },
+    });
+    // The draft link is persisted BEFORE the collector dispatch starts.
+    expect(
+      (mockPrisma.uploadDraft.update as jest.Mock).mock.invocationCallOrder[0],
+    ).toBeLessThan(mockedForward.mock.invocationCallOrder[0]);
+    // Returned while the ingest promise is still pending (no HTTP block).
+    expect(mockedForward).toHaveBeenCalledTimes(1);
+    resolveForward();
+    await Promise.resolve();
+    mockedForward.mockImplementation(() => Promise.resolve());
+  });
+});
+
+// Audit fix: a pre-dispatch failure (e.g. a concurrent row-create error) must
+// release the reserved ingest holds instead of stranding them until the reaper.
+describe("dispatchRagLeg hold release on pre-dispatch failure (audit fix)", () => {
+  it("releases the reserved hold when the Document row cannot be created", async () => {
+    mockReleaseIngestHold.mockReset().mockResolvedValue(undefined);
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValue({ id: "ws-1", name: "WS" });
+    (mockPrisma.document.create as jest.Mock).mockRejectedValueOnce(new Error("unique race"));
+
+    const hold = { costHoldId: "cost-h", tokenHoldId: "tok-h", dispatchId: "d-1" };
+    await expect(dispatchRagLeg(draftFixture({ mimeType: "image/png", originalName: "scan.png" }), hold)).rejects.toThrow(
+      "unique race",
+    );
+
+    expect(mockReleaseIngestHold).toHaveBeenCalledTimes(1);
+    expect(mockReleaseIngestHold).toHaveBeenCalledWith(hold);
   });
 });
 

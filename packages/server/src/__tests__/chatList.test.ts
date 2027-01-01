@@ -773,6 +773,8 @@ describe("unbounded-query safety caps (no pagination)", () => {
     expect(arg.where).toEqual({
       chatId: "chat-1",
       chat: { workspaceId: WS_ID, deletedAt: null },
+      // Retention-reaped (soft-deleted) rows must stay out of the listing.
+      deletedAt: null,
     });
     expect(arg.take).toBe(5000);
     expect(arg.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
@@ -812,6 +814,8 @@ describe("GET /messages — opt-in cursor pagination (envelope mode)", () => {
     expect(arg.where).toEqual({
       chatId: "chat-1",
       chat: { workspaceId: WS_ID, deletedAt: null },
+      // Retention-reaped (soft-deleted) rows must stay out of the listing.
+      deletedAt: null,
     });
     expect(arg.take).toBe(4);
     expect(arg.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
@@ -921,5 +925,47 @@ describe("GET /messages — opt-in cursor pagination (envelope mode)", () => {
       metadata: { modelUsed: "m" },
       attachedDocumentName: "Manuale.pdf",
     });
+  });
+});
+
+// Audit fix: single-chat endpoint for deep-link resolution beyond the paged
+// sidebar list (100 chats per page).
+describe("GET /chats/:chatId — single chat summary (deep-link resolution)", () => {
+  it("returns the 404 chat_not_found envelope for an absent chat", async () => {
+    (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-missing`);
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("chat_not_found");
+  });
+
+  it("returns the chat summary with the list-shaped derived fields", async () => {
+    workspaceRole = "editor";
+    (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-old",
+      name: "Older chat",
+      workspaceId: WS_ID,
+      createdBy: USER_ID,
+      deletedAt: null,
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      updatedAt: new Date("2026-01-02T00:00:00Z"),
+      _count: { messages: 7 },
+      pins: [{ id: "pin-1" }],
+      connectorSessions: [{ connector: { platform: "telegram" } }],
+    });
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-old`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      id: "chat-old",
+      name: "Older chat",
+      isPinned: true,
+      messageCount: 7,
+      connectorPlatform: "telegram",
+    });
+    // Internal include artifacts never cross the boundary.
+    expect(res.body).not.toHaveProperty("_count");
+    expect(res.body).not.toHaveProperty("pins");
+    expect(res.body).not.toHaveProperty("connectorSessions");
   });
 });

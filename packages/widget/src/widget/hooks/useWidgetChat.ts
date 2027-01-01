@@ -590,7 +590,7 @@ export function useWidgetChat(
     // headers re-read sessionTokenRef at call time. Any second failure (or a
     // failed rotation) surfaces as before. Legacy paths (429/502/abort/
     // stream errors) behave byte-identically on attempt 0.
-    const runStream = async (): Promise<void> => {
+    const runStream = async (freshChat = false): Promise<void> => {
       const token = sessionTokenRef.current;
       await fetchEventSource(`${API_BASE}/chat/${widgetId}/stream`, {
         method: "POST",
@@ -600,7 +600,10 @@ export function useWidgetChat(
           // Quick 261117-fqz: the same embedder origin the session carried.
           ...(embedOrigin ? { "X-Widget-Origin": embedOrigin } : {}),
         },
-        body: JSON.stringify(buildStreamBody(message.trim(), chatId, locale)),
+        // Audit fix: after a session rotation the captured chatId belongs to
+        // the OLD session — the retry must start a fresh chat instead of
+        // reusing it (the server rejects the cross-session id).
+        body: JSON.stringify(buildStreamBody(message.trim(), freshChat ? null : chatId, locale)),
         signal: controller.signal,
         openWhenHidden: true,
 
@@ -818,10 +821,14 @@ export function useWidgetChat(
       }
       setSessionToken(freshToken);
       sessionTokenRef.current = freshToken;
+      // Audit fix: drop the old session's chatId from state too (the loader
+      // slot was already cleared by createVisitorSession) so the retried
+      // stream starts a fresh chat and the next render cannot reuse it.
+      setChatId(null);
       streamingContentRef.current = "";
       currentCitationsRef.current = [];
       try {
-        await runStream();
+        await runStream(true);
       } catch (err: unknown) {
         const errorObj = err as { name?: string; message?: string };
         if (errorObj.name !== "AbortError") {

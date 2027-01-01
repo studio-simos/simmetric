@@ -57,7 +57,8 @@ services:
       - REDIS_URL=redis://:${SERVICE_PASSWORD_REDIS}@redis:6379
       # No bootstrap admin: the /setup wizard creates the first admin.
       - SEED_BOOTSTRAP_ADMIN=false
-      # The env value precedes the seeded DB default ("true").
+      # Deploy pin: env presence wins over the DB toggle; remove this
+      # variable to use the Settings registration switch.
       - ALLOW_REGISTRATION=false
       - DISABLE_TELEMETRY=true
       - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}

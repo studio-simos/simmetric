@@ -1053,6 +1053,18 @@ export async function reserveIngestHold(
   return attach;
 }
 
+/**
+ * Audit fix — release a just-reserved ingest hold pair (refund at 0 through
+ * the fail-open settle facade). Used when a dispatch fails before the holds
+ * were handed to a document (e.g. a concurrent row-create error), so the
+ * estimate is not stranded until the TTL reaper. Idempotent: empty ids are a
+ * no-op and an already-settled hold is ignored by the provider.
+ */
+export async function releaseIngestHold(hold: QuotaHoldAttach): Promise<void> {
+  if (hold.costHoldId) await settleCostHold(hold.costHoldId, 0, { holdKind: "cost" });
+  if (hold.tokenHoldId) await settleCostHold(hold.tokenHoldId, 0, { holdKind: "tokens" });
+}
+
 /** Associate the dispatch hold with its document row (the server creates the
  * row AFTER the gate — the collector's terminal callback keys on documentId).
  * Provider-owned post-port; no-op for unlimited principals and fail-open. */

@@ -12,10 +12,12 @@ import {
 } from "@simmetric-chat/shared/constants/uiLanguages";
 import {
   adminPrivacyModeSchema,
+  showServerErrorsSettingSchema,
   type AdminPrivacyMode,
   type AdminPrivacySettingInput,
   type AvatarCapInput,
   type LanguagePolicyInput,
+  type ShowServerErrorsSettingInput,
 } from "@simmetric-chat/shared/schemas/config.schema";
 import type {
   MfaPolicy,
@@ -100,7 +102,12 @@ export function useUpdateSystemSettings() {
     mutationFn: async (input) =>
       normalizeSettingsUpdateResult(await apiPut<unknown>("/system/settings", input)),
     onSuccess: () => {
-      void client.invalidateQueries({ queryKey: queryKeys.systemSettings.all });
+      // A toggle such as ALLOW_REGISTRATION changes the public login/register
+      // policy, so auth-config must refetch too (Phase 288, D-03).
+      return Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.systemSettings.all }),
+        client.invalidateQueries({ queryKey: queryKeys.authLifecycle.authConfig }),
+      ]);
     },
   });
 }
@@ -217,6 +224,54 @@ export function useUpdateAdminPrivacy() {
           next.push({
             key: ADMIN_PRIVACY_KEY,
             value: mode,
+            readOnly: false,
+            envOverridden: false,
+          });
+        }
+        return next;
+      });
+      return client.invalidateQueries({ queryKey: queryKeys.systemSettings.all });
+    },
+  });
+}
+
+const SHOW_SERVER_ERRORS_KEY = "SHOW_SERVER_ERRORS";
+
+/**
+ * One whole-value write of the global chat error-detail toggle (Phase 290,
+ * DIAG-01, D-02) through `PUT /api/system/settings/server-errors`. The 200
+ * body is the stored `{ enabled }` echo, untrusted input validated with the
+ * shared `showServerErrorsSettingSchema`: an invalid echo is a failure. The
+ * validated echo seeds the cached `SHOW_SERVER_ERRORS` entry as
+ * `String(enabled)` (preserving `readOnly`/`envOverridden`, upserting when
+ * absent) before the settings read is invalidated, so a failed post-save
+ * refetch keeps the saved value instead of snapping back to the stale
+ * baseline. The invalidation promise is returned, so `isPending` covers the
+ * refetch.
+ */
+export function useUpdateServerErrors() {
+  const client = useQueryClient();
+  return useMutation<{ enabled: boolean }, ApiError, ShowServerErrorsSettingInput>({
+    mutationFn: async (input) => {
+      const raw = await apiPut<Record<string, unknown>>("/system/settings/server-errors", input);
+      const enabled = showServerErrorsSettingSchema.safeParse(raw);
+      if (!enabled.success) throw new Error("Invalid server errors echo");
+      return { enabled: enabled.data.enabled };
+    },
+    onSuccess: ({ enabled }) => {
+      const value = String(enabled);
+      client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, (current) => {
+        const entries = current ?? [];
+        let found = false;
+        const next = entries.map((entry) => {
+          if (entry.key !== SHOW_SERVER_ERRORS_KEY) return entry;
+          found = true;
+          return { ...entry, value };
+        });
+        if (!found) {
+          next.push({
+            key: SHOW_SERVER_ERRORS_KEY,
+            value,
             readOnly: false,
             envOverridden: false,
           });

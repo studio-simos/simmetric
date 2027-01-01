@@ -59,7 +59,11 @@ const meFixture = {
   permissions: ["admin:settings"],
 };
 
-function entryFixture(isInstalled: boolean, staticAuth = false) {
+function entryFixture(
+  isInstalled: boolean,
+  staticAuth = false,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     id: "e1",
     name: "Esempio MCP",
@@ -76,7 +80,10 @@ function entryFixture(isInstalled: boolean, staticAuth = false) {
     verificationTier: "official",
     healthStatus: "unknown",
     lastHealthError: null,
+    availabilityStatus: "available",
+    availabilityNote: null,
     isInstalled,
+    ...overrides,
   };
 }
 
@@ -84,9 +91,25 @@ interface MockOptions {
   installed?: boolean;
   staticEntry?: boolean;
   testResponse?: () => Promise<Response>;
+  availabilityStatus?: string;
+  availabilityNote?: string | null;
+  category?: string;
+  installResponse?: () => Promise<Response>;
 }
 
-function mockApi({ installed = false, staticEntry = false, testResponse }: MockOptions = {}) {
+function mockApi({
+  installed = false,
+  staticEntry = false,
+  testResponse,
+  availabilityStatus,
+  availabilityNote,
+  category,
+  installResponse,
+}: MockOptions = {}) {
+  const overrides: Record<string, unknown> = {};
+  if (availabilityStatus !== undefined) overrides["availabilityStatus"] = availabilityStatus;
+  if (availabilityNote !== undefined) overrides["availabilityNote"] = availabilityNote;
+  if (category !== undefined) overrides["category"] = category;
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/auth/me")) return Promise.resolve(ok(meFixture));
@@ -97,9 +120,10 @@ function mockApi({ installed = false, staticEntry = false, testResponse }: MockO
     if (url.endsWith("/uninstall")) {
       return Promise.resolve(ok({ message: "MCP server uninstalled" }));
     }
+    if (url.endsWith("/install") && installResponse) return installResponse();
     if (url.endsWith("/install")) return Promise.resolve(ok({}));
     if (url.startsWith("/api/mcp-marketplace/e1")) {
-      return Promise.resolve(ok(entryFixture(installed, staticEntry)));
+      return Promise.resolve(ok(entryFixture(installed, staticEntry, overrides)));
     }
     return Promise.resolve(ok({}));
   });
@@ -161,6 +185,16 @@ describe("MarketplaceDetailPage", () => {
 
     expect(await screen.findByRole("button", { name: "Installa" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Disinstalla" })).toBeNull();
+  });
+
+  it("links the MCP Marketplace intermediate crumb to the catalog", async () => {
+    mockApi({ installed: false });
+    renderDetail();
+
+    expect(await screen.findByRole("link", { name: "MCP Marketplace" })).toHaveAttribute(
+      "href",
+      "/mcp-marketplace",
+    );
   });
 
   it("carries the active workspace in the detail request", async () => {
@@ -259,5 +293,119 @@ describe("MarketplaceDetailPage — static credential install (quick 261117-stu)
         }),
       ),
     );
+  });
+});
+
+// ─── phase 293 (MCP-03/MCP-04): availability and canonical category ──
+
+describe("MarketplaceDetailPage — availability and canonical category", () => {
+  it("shows the Availability field for an available entry with no badge or note", async () => {
+    mockApi();
+    renderDetail();
+
+    expect(await screen.findByText("Disponibilità")).toBeInTheDocument();
+    expect(screen.getByText("Disponibile")).toBeInTheDocument();
+    expect(screen.queryByText("Non disponibile")).toBeNull();
+    expect(screen.queryByText("Needs a partner agreement.")).toBeNull();
+  });
+
+  it("renders the availability badge, note, field and a disabled Install for a non-available entry", async () => {
+    mockApi({
+      availabilityStatus: "unavailable",
+      availabilityNote: "Needs a partner agreement.",
+    });
+    renderDetail();
+
+    expect(await screen.findAllByText("Non disponibile")).toHaveLength(2);
+    const note = screen.getByText("Needs a partner agreement.");
+    expect(note).toHaveAttribute("id", "marketplace-detail-availability-note");
+    expect(screen.getByText("Disponibilità")).toBeInTheDocument();
+
+    const install = screen.getByRole("button", { name: "Installa" });
+    expect(install).toBeDisabled();
+    expect(install).toHaveAttribute("aria-describedby", "marketplace-detail-availability-note");
+
+    fireEvent.click(install);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows the badge and field without a note for a non-available entry with no note", async () => {
+    mockApi({ availabilityStatus: "partner_gated" });
+    renderDetail();
+
+    expect(await screen.findAllByText("Solo partner")).toHaveLength(2);
+    expect(screen.getByText("Disponibilità")).toBeInTheDocument();
+    const install = screen.getByRole("button", { name: "Installa" });
+    expect(install).toBeDisabled();
+    expect(install).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("renders the stored note on an available entry without disabling Install", async () => {
+    mockApi({ availabilityStatus: "available", availabilityNote: "Works with the free plan." });
+    renderDetail();
+
+    expect(await screen.findByText("Works with the free plan.")).toBeInTheDocument();
+    expect(screen.queryByText("Non disponibile")).toBeNull();
+    expect(screen.getByRole("button", { name: "Installa" })).toBeEnabled();
+  });
+
+  it("localizes the category field and appends the raw legacy label as plain text", async () => {
+    mockApi({ category: "Utility" });
+    renderDetail();
+
+    const dt = await screen.findByText("Categoria");
+    expect(dt.nextElementSibling?.textContent).toBe("Altro · Utility");
+  });
+
+  it("shows only the localized label for a canonical category", async () => {
+    mockApi({ category: "design" });
+    renderDetail();
+
+    const dt = await screen.findByText("Categoria");
+    expect(dt.nextElementSibling?.textContent).toBe("Design");
+  });
+
+  it("maps a provider_unavailable 409 to the unavailable toast before the conflict arm", async () => {
+    mockApi({
+      installResponse: () =>
+        Promise.resolve({
+          ok: false,
+          status: 409,
+          statusText: "Conflict",
+          json: async () => ({ error: "not available", code: "provider_unavailable" }),
+        } as Response),
+    });
+    renderDetail();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Installa" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Installa" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Questo server non è ancora disponibile per l'installazione.",
+      ),
+    );
+  });
+
+  it("keeps the 320px layout contract classes on the dl, note and category dd", async () => {
+    mockApi({
+      availabilityStatus: "unavailable",
+      availabilityNote: "A very long availability note that must wrap inside the detail page.",
+      category: "Utility",
+    });
+    renderDetail();
+
+    const note = await screen.findByText(
+      "A very long availability note that must wrap inside the detail page.",
+    );
+    expect(note).toHaveClass("break-words");
+    expect(note).not.toHaveClass("whitespace-nowrap");
+
+    const dl = screen.getByText("Disponibilità").closest("dl") as HTMLElement;
+    expect(dl).toHaveClass("sm:grid-cols-2");
+
+    const categoryDd = screen.getByText("Categoria").nextElementSibling as HTMLElement;
+    expect(categoryDd).toHaveClass("break-words");
   });
 });

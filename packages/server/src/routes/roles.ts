@@ -337,6 +337,15 @@ router.put("/:roleId", requireAdmin, async (req, res) => {
       });
     }
 
+    // Invalidate the auth cache for every holder so a revoked (or granted)
+    // permission takes effect immediately instead of after the cache TTL.
+    if (validated.permissionNames || validated.name || validated.description !== undefined) {
+      const holders = await prisma.userRole.findMany({ where: { roleId }, select: { userId: true } });
+      for (const holder of holders) {
+        invalidateAuthCache(holder.userId).catch(() => {});
+      }
+    }
+
     const updated = await prisma.role.findUnique({
       where: { id: roleId },
       include: { permissions: { include: { permission: true } }, menuSections: true },
@@ -415,7 +424,13 @@ router.delete("/:roleId", requireAdmin, async (req, res) => {
       return;
     }
 
+    const holders = await prisma.userRole.findMany({ where: { roleId }, select: { userId: true } });
     await prisma.role.delete({ where: { id: roleId } });
+    // Drop the cached permission set for former holders (deleting the role
+    // does not go through /revoke).
+    for (const holder of holders) {
+      invalidateAuthCache(holder.userId).catch(() => {});
+    }
     res.json({ message: "Role deleted" });
   } catch (err: unknown) {
     sendInternalServerError(res, err);

@@ -27,6 +27,19 @@ export const vectorDbTestSchema = z.object({
 });
 
 /**
+ * Phase 292 (SEARCH-03, D-06) — body of POST /api/system/settings/web-search-test.
+ *
+ * A present non-empty `url` is tested as a draft (test-before-save, the
+ * vector-db-test/mail-test precedent); an absent or empty value resolves like
+ * the runtime (SystemConfig searxng_url then env SEARXNG_URL). 400 is reserved
+ * for schema-shape failures only; URL/scheme/credential/SSRF rejections answer
+ * 200 `{ ok: false, code: "invalid_url" }` (Open Question 2, resolved).
+ */
+export const webSearchTestSchema = z.object({
+  url: z.string().optional(),
+});
+
+/**
  * Phase 274 (D-07) — admin privacy mode skeleton. Semantics:
  *  - "full": admins keep the workspace bypass (legacy behavior).
  *  - "explicit" (default): admins access only workspaces they own or for which
@@ -326,6 +339,15 @@ export const configKeySchema = z.enum([
   // generic bulk PUT rejects the key at the schema boundary (bulkSetConfigSchema).
   "MFA_POLICY",
 
+  // Phase 290 (DIAG-01, D-01/D-02) — global-only admin diagnostics flag for
+  // showing classified/sanitized server errors in chat. The sole write path is
+  // the dedicated admin route PUT /api/system/settings/server-errors (the
+  // generic bulk PUT rejects the key); the non-empty "false" default makes the
+  // persisted/seeded global row the source (DB > ENV) and the non-admin read
+  // whitelist deliberately excludes it. Never a per-organization override and
+  // never a client-provided flag.
+  "SHOW_SERVER_ERRORS",
+
   // Phase 282 (CFG-03, D-04) — 12 runtime-normal keys promoted from env-only
   // to SystemConfig (DB > ENV > default). Admin-editable via the generic bulk
   // PUT /api/system/settings (no dedicated route, so NO bulkSetConfigSchema
@@ -424,6 +446,49 @@ export const adminPrivacySettingSchema = z.strictObject({
 });
 
 export type AdminPrivacySettingInput = z.infer<typeof adminPrivacySettingSchema>;
+
+/**
+ * Phase 290 (DIAG-01, D-01/D-02) — the whole setting body of the dedicated
+ * admin route PUT /api/system/settings/server-errors.
+ *
+ * `strictObject` rejects unknown keys instead of silently stripping them, so an
+ * `organizationId` in the body is an explicit 400 (the key is global-only and
+ * the dedicated route is the sole write path).
+ */
+export const showServerErrorsSettingSchema = z.strictObject({
+  enabled: z.boolean(),
+});
+
+export type ShowServerErrorsSettingInput = z.infer<
+  typeof showServerErrorsSettingSchema
+>;
+
+/**
+ * Phase 290 (DIAG-01, D-02) — the ONE boolean truth table for
+ * SHOW_SERVER_ERRORS, mirroring parseEnvBoolean / resolveAllowWebSearch: false
+ * only for "false", "0", "no", "off", "" after trim+lowercase (absent/null is
+ * also false); every other value is true.
+ */
+export function resolveShowServerErrors(
+  raw: string | null | undefined,
+): boolean {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return !["false", "0", "no", "off", ""].includes(normalized);
+}
+
+/**
+ * Phase 291 (DLP-02, D-07) — the ONE boolean truth table for DLP_ENABLED,
+ * mirroring resolveShowServerErrors / parseEnvBoolean: false only for
+ * "false", "0", "no", "off", "" after trim+lowercase (absent/null is also
+ * false); every other value is true. Fail-safe toward masking: an unknown or
+ * garbage non-empty spelling resolves enabled, never silently disabled.
+ */
+export function resolveDlpEnabledValue(
+  raw: string | null | undefined,
+): boolean {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return !["false", "0", "no", "off", ""].includes(normalized);
+}
 
 export const setConfigSchema = z.object({
   key: configKeySchema,
@@ -533,6 +598,19 @@ export const bulkSetConfigSchema = z
           path: ["configs", index, "key"],
           message:
             "DLP_MODEL is written only through PUT /api/system/settings/dlp-model",
+        });
+      }
+      // Phase 290 (DIAG-01, D-01/D-02) — the global server-error diagnostics
+      // flag has a DEDICATED write surface (PUT /api/system/settings/server-errors)
+      // whose strict global-only schema owns its contract. The generic bulk path
+      // must reject the key at the schema boundary so it can never become a
+      // second write path (the DLP_MODEL / MFA_POLICY / admin-privacy precedent).
+      if (config.key === "SHOW_SERVER_ERRORS") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index, "key"],
+          message:
+            "SHOW_SERVER_ERRORS is written only through PUT /api/system/settings/server-errors",
         });
       }
       if (seen.has(config.key)) {

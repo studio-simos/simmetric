@@ -92,6 +92,7 @@ function toRowJson(row: {
   id: string;
   slug: string;
   name: string;
+  displayName?: string | null;
   description: string;
   skillMode: string;
   isEnabled: boolean;
@@ -124,7 +125,10 @@ function toRowJson(row: {
   return {
     id: row.id,
     slug: row.slug,
-    name: row.name,
+    // Wire `name` is the user-visible label (displayName): custom rows store
+    // the internal registry name `custom_<slug>` in `name`, so returning it
+    // showed custom_<slug> in the list and edit form.
+    name: row.displayName || row.name,
     description: row.description,
     skillMode: row.skillMode,
     scope: row.workspaceId !== null ? ("workspace" as const) : row.userId !== null ? ("personal" as const) : ("global" as const),
@@ -195,11 +199,16 @@ skillsCrudRouter.get("/", requirePermission("skill:read"), async (req: Request, 
     // is excluded from `accessible`, so the palette union stays duplicate-free.
     // Admins see all org rows in `custom`; `accessible` stays empty (already
     // covered — no duplicates).
+    // Explicit organizationId on every arm: the admin bypass on tenant scoping
+    // skips the extension's org AND-merge, so an admin of org A would list
+    // org B's custom skills without it.
+    const organizationId = req.organizationId!;
     const visibility = isAdminCaller
-      ? { deletedAt: null, type: "custom" as const }
+      ? { deletedAt: null, type: "custom" as const, organizationId }
       : {
           deletedAt: null,
           type: "custom" as const,
+          organizationId,
           OR: [
             { userId: req.userId! },
             { userId: null, workspaceId: null },
@@ -233,6 +242,7 @@ skillsCrudRouter.get("/", requirePermission("skill:read"), async (req: Request, 
             where: {
               deletedAt: null,
               type: "custom",
+              organizationId,
               userId: null,
               workspaceId: { in: accessibleWorkspaceIds },
               createdBy: { not: req.userId! },
@@ -276,6 +286,10 @@ skillsCrudRouter.post(
         userId = null;
       } else {
         // scope "workspace" — editor+ required (admin bypass rides the resolver).
+        if (!(await workspaceInCallerOrg(req, workspaceId!))) {
+          res.status(404).json({ error: "Workspace not found" });
+          return;
+        }
         const role = await resolveWorkspaceRole(req.userId!, workspaceId!, req.user);
         if (role === null) {
           // Existence hiding — an absent/no-access workspace is "not found".
@@ -350,12 +364,32 @@ function visibilityOrFor(
 
 /** Resolve the row by id behind the D-05 visibility gate (WR-01). */
 async function findVisibleSkillRow(req: Request, id: string) {
-  const where: Record<string, unknown> = { id, deletedAt: null };
+  // Explicit org filter: the admin bypass skips the tenant extension, so the
+  // admin arm must still carry the caller's org (cross-org rows → 404).
+  const where: Record<string, unknown> = {
+    id,
+    deletedAt: null,
+    organizationId: req.organizationId!,
+  };
   if (!isAdmin(req.user)) {
     const accessibleWorkspaceIds = await resolveAccessibleWorkspaceIds(req.userId!);
     where.OR = visibilityOrFor(req.userId!, accessibleWorkspaceIds);
   }
   return prisma.agentSkill.findFirst({ where });
+}
+
+/**
+ * Cross-org workspace guard: `resolveWorkspaceRole` returns "admin" for any
+ * admin without a lookup, and the admin tenant bypass skips the extension's
+ * org filter — verify the target workspace belongs to the caller's org before
+ * a workspace-scoped skill write links to it.
+ */
+async function workspaceInCallerOrg(req: Request, workspaceId: string): Promise<boolean> {
+  const workspace = await prisma.workspace.findFirst({
+    where: { id: workspaceId, organizationId: req.organizationId!, deletedAt: null },
+    select: { id: true },
+  });
+  return workspace !== null;
 }
 
 // GET /api/skills/:id
@@ -388,7 +422,8 @@ skillsCrudRouter.put("/:id", requirePermission("skill:write"), async (req: Reque
       return;
     }
     const row = await prisma.agentSkill.findFirst({
-      where: { id: param.data.id, deletedAt: null },
+      // Explicit org filter (admin bypass skips the tenant extension).
+      where: { id: param.data.id, deletedAt: null, organizationId: req.organizationId! },
     });
     if (!row) {
       res.status(404).json({ error: "Skill not found" });
@@ -417,6 +452,10 @@ skillsCrudRouter.put("/:id", requirePermission("skill:write"), async (req: Reque
         res.status(400).json({ error: "workspaceId is required when scope is 'workspace'" });
         return;
       }
+      if (!(await workspaceInCallerOrg(req, targetWorkspaceId))) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
       const role = await resolveWorkspaceRole(req.userId!, targetWorkspaceId, req.user);
       if (role === null) {
         res.status(404).json({ error: "Workspace not found" });
@@ -438,7 +477,7 @@ skillsCrudRouter.put("/:id", requirePermission("skill:write"), async (req: Reque
     }
 
     const data: Record<string, unknown> = {};
-    if (name !== undefined) data.name = `custom_${row.slug}`;
+    if (name !== undefined) data.displayName = name;
     if (description !== undefined) data.description = description;
     if (config !== undefined) data.config = JSON.stringify(config);
     if (inputSchema !== undefined) data.inputSchema = JSON.stringify(inputSchema);
@@ -478,7 +517,8 @@ skillsCrudRouter.delete("/:id", requirePermission("skill:delete"), async (req: R
       return;
     }
     const row = await prisma.agentSkill.findFirst({
-      where: { id: param.data.id, deletedAt: null },
+      // Explicit org filter (admin bypass skips the tenant extension).
+      where: { id: param.data.id, deletedAt: null, organizationId: req.organizationId! },
     });
     if (!row) {
       res.status(404).json({ error: "Skill not found" });

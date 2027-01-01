@@ -209,6 +209,9 @@ export const queryKeys = {
     folders: (workspaceId: string) => ["chats", "folders", workspaceId] as const,
     messages: (workspaceId: string, chatId: string) =>
       ["chats", "messages", workspaceId, chatId] as const,
+    /** Single-chat summary for deep-link resolution beyond the paged list. */
+    detail: (workspaceId: string, chatId: string) =>
+      ["chats", "detail", workspaceId, chatId] as const,
     /** Phase 276 (D-07): full-text search keyed on workspace and query. */
     search: (workspaceId: string, query: string) =>
       ["chats", "search", workspaceId, query] as const,

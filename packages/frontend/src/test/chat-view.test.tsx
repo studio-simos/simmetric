@@ -13,11 +13,31 @@ import {
   createRouter,
   useParams,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createElement } from "react";
 
 const { fetchEventSource } = vi.hoisted(() => ({ fetchEventSource: vi.fn() }));
 vi.mock("@microsoft/fetch-event-source", () => ({ fetchEventSource }));
+
+const chatMessages = vi.hoisted(() => ({
+  seen: [] as Array<{
+    id: string;
+    status?: string;
+    errorDetail?: { code: string; detail: string | null };
+  }>,
+}));
+vi.mock("@/components/chat/chat-message", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/chat/chat-message")>();
+  return {
+    ...actual,
+    ChatMessageItem: (props: Parameters<typeof actual.ChatMessageItem>[0]) => {
+      chatMessages.seen.push(props.message);
+      return createElement(actual.ChatMessageItem, props);
+    },
+  };
+});
 
 import { i18n } from "@/i18n";
 import { ChatView } from "@/components/chat/chat-view";
@@ -66,6 +86,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("ResizeObserver", NoopResizeObserver);
   Element.prototype.scrollIntoView = () => {};
+  chatMessages.seen.length = 0;
   fetchMock.mockReset();
   fetchEventSource.mockReset();
   setToken("jwt");
@@ -414,6 +435,29 @@ describe("ChatView", () => {
     await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
     expect(screen.getByText("Risposta")).toBeTruthy();
     expect(screen.getByText("Prova")).toBeTruthy();
+  });
+
+  it("links the overview intermediate in the header to /chats", async () => {
+    mockHappyPath();
+
+    renderView();
+
+    const nav = await screen.findByRole("navigation", { name: i18n.t("common.breadcrumb") });
+    expect(
+      await within(nav).findByRole("link", { name: i18n.t("chat.overview.title") }),
+    ).toHaveAttribute("href", "/chats");
+  });
+
+  it("shows the overview title as the current heading on a new chat", async () => {
+    mockHappyPath();
+
+    renderView(null);
+
+    const nav = await screen.findByRole("navigation", { name: i18n.t("common.breadcrumb") });
+    expect(
+      await within(nav).findByRole("heading", { name: i18n.t("chat.overview.title") }),
+    ).toHaveAttribute("aria-current", "page");
+    expect(within(nav).queryByRole("link", { name: i18n.t("chat.overview.title") })).toBeNull();
   });
 
   it("shows the no-workspace banner and sends nothing without a workspace", async () => {
@@ -1085,6 +1129,67 @@ describe("ChatView", () => {
 
     await act(async () => {
       stream.finish();
+    });
+  });
+
+  it("attaches errorDetail to the new-chat local assistant message on a classified error", async () => {
+    mockNewChatPath({ chats: () => [] });
+    const stream = installStreamCapture();
+
+    renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Domanda" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      stream.handlers.onmessage?.({
+        event: "error",
+        data: JSON.stringify({
+          error: "Agent execution failed",
+          code: "provider_unreachable",
+          detail: "upstream down",
+        }),
+      });
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
+
+    await waitFor(() => {
+      const assistant = chatMessages.seen.find(
+        (message) => message.id === "local-assistant" && message.status === "error",
+      );
+      expect(assistant?.errorDetail).toEqual({
+        code: "provider_unreachable",
+        detail: "upstream down",
+      });
+    });
+  });
+
+  it("leaves a generic new-chat error without errorDetail", async () => {
+    mockNewChatPath({ chats: () => [] });
+    const stream = installStreamCapture();
+
+    renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Domanda" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      stream.handlers.onmessage?.({ event: "error", data: JSON.stringify({ error: "boom" }) });
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
+
+    await waitFor(() => {
+      const assistant = chatMessages.seen.find(
+        (message) => message.id === "local-assistant" && message.status === "error",
+      );
+      expect(assistant).toBeDefined();
+      expect(assistant?.errorDetail).toBeUndefined();
     });
   });
 

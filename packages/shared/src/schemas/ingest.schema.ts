@@ -171,6 +171,20 @@ type WikiPagesIngest = z.infer<typeof WikiPagesIngestSchema>;
 const SAFE_ID_RE = /^[A-Za-z0-9_:-]+$/;
 const safeIdSchema = z.string().regex(SAFE_ID_RE, "Invalid id (allowlist: A-Za-z0-9_:-)");
 
+/**
+ * Audit fix — workspace rename collection move (server → collector).
+ *
+ * `buildCollectionName(workspaceId, workspaceName)` embeds the workspace name;
+ * after a rename the server asks the collector to move the old collection to
+ * the new name so vectors written before the rename stay reachable.
+ */
+export const workspaceCollectionRenameSchema = z.object({
+  workspaceId: safeIdSchema,
+  oldName: z.string().min(1).max(200),
+  newName: z.string().min(1).max(200),
+});
+type WorkspaceCollectionRename = z.infer<typeof workspaceCollectionRenameSchema>;
+
 // --- RAG metadata filter schemas (260830-ur9) ---
 // Optional documentTypes + dateFrom/dateTo filters threaded from rag_search
 // through hybridSearch → collector → vector providers.
@@ -201,6 +215,12 @@ export const RagMetadataFilterSchema = z
       .optional(),
     dateFrom: isoDateString.optional(),
     dateTo: isoDateString.optional(),
+    // Audit fix: the server sends the epoch-ms mirrors of dateFrom/dateTo
+    // (HybridSearchFilters) for Qdrant/Milvus numeric-range payloads; the
+    // query schema used to strip them, making the date filter inert on those
+    // providers.
+    dateFromMs: z.number().int().nonnegative().optional(),
+    dateToMs: z.number().int().nonnegative().optional(),
     // Phase 278 (RBAC-04): visible-document allowlist from the server's access
     // predicate. Empty array is valid and reaches providers as "zero results".
     documentIds: z.array(safeIdSchema).max(MAX_RAG_DOCUMENT_IDS).optional(),

@@ -30,7 +30,7 @@ import { runAgent } from "../../agent/orchestrator";
 // P2). Breach throws QuotaError(409, { error, quota: "tokens" }) which the
 // messageRouter's fallback path surfaces to the channel (SC-1 clear error).
 import { runInlet, runOutlet } from "../../filters/filterChain";
-import { getSetting } from "../../services/systemConfigService";
+import { isDlpEnabled } from "../../services/dlpEnabledService";
 import { getDlpBypassRoles } from "../../filters/plugins/dlp";
 import { resolveWidgetSystemPrompt } from "../../services/widgetChatPrompt";
 import { loadVisibilityScope } from "../visibilityScopeService";
@@ -80,8 +80,9 @@ export function resetServiceAccountIdCache(): void {
  * no handleChatStream import, spec §7.4):
  *  (a) acting user = the widget service account (module-cached id);
  *  (b) history = the chat's NEWEST 20 rows → chronological last-10 entries;
- *  (c) DLP gate: getSetting("DLP_ENABLED") + getDlpBypassRoles — the service
- *      account has no bypass roles, so scanning is ACTIVE whenever DLP_ENABLED;
+ *  (c) DLP gate: isDlpEnabled() + getDlpBypassRoles — the service
+ *      account has no bypass roles, so scanning is ACTIVE whenever DLP_ENABLED
+ *      resolves enabled through the single shared resolver;
  *  (d) runInlet({ ..., source: "chat" }) — the same DLP masking/audit chain
  *      as the authenticated chat path (D-21: connectors never bypass it);
  *  (e) runAgent — workspaceId/archiveId/locale from the CONNECTOR ROW (never
@@ -182,8 +183,9 @@ export async function runConnectorChatTurn(
     .slice(-HISTORY_PAIRS * 2);
 
   // (c) DLP gate (chat.ts:433-434 pattern) — the service account carries no
-  // bypass roles (its only role is "member"), so scan active when DLP_ENABLED.
-  const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+  // bypass roles (its only role is "member"), so scan active when DLP_ENABLED
+  // resolves enabled through the single fail-safe isDlpEnabled() wrapper.
+  const dlpEnabled = await isDlpEnabled();
   const userRoles: string[] = []; // service account — no bypass roles by contract
   const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoles)).length === 0;
 

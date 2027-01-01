@@ -56,6 +56,7 @@ const EXPECTED_IDS = [
   "backupDestination.config",
   "userProviderKey.apiKeyEncrypted",
   "mCPConnection.credentialsEncrypted",
+  "mCPConnection.oauthClientSecretEncrypted",
   "chatConnector.botTokenEncrypted",
   "chatConnector.configEncrypted",
   "pluginInstall.licenseKeyEncrypted",
@@ -116,7 +117,7 @@ describe("verify-encryption-key — ENCRYPTED_COLUMNS registry", () => {
   it("pins the complete ordered registry and fails when a *Encrypted schema column is absent", () => {
     expect(ENCRYPTED_COLUMNS.map((c) => c.id)).toEqual(EXPECTED_IDS);
     expect(new Set(ENCRYPTED_COLUMNS.map((c) => c.id)).size).toBe(EXPECTED_IDS.length);
-    expect(ENCRYPTED_COLUMNS).toHaveLength(16);
+    expect(ENCRYPTED_COLUMNS).toHaveLength(17);
 
     // Drift guard: every *Encrypted schema field must be registered. Limitation:
     // columns whose name does not end in `Encrypted` (provider.apiKey,
@@ -131,7 +132,7 @@ describe("verify-encryption-key — ENCRYPTED_COLUMNS registry", () => {
         if (match) schemaEncryptedColumns.add(`${match[1]}Encrypted`);
       }
     }
-    expect(schemaEncryptedColumns.size).toBe(10);
+    expect(schemaEncryptedColumns.size).toBe(11);
     const registryColumns = new Set(ENCRYPTED_COLUMNS.map((c) => c.column));
     for (const column of schemaEncryptedColumns) {
       expect(registryColumns.has(column)).toBe(true);

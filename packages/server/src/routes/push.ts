@@ -112,6 +112,10 @@ router.post("/subscribe", authMiddleware, tenantContextMiddleware, async (req: R
       where: { endpoint },
       create: {
         userId: req.userId!,
+        // Explicit org stamp: PushSubscription is tenant-scoped, so the
+        // schema @default made the row unreachable (delete/test miss it) in
+        // every non-default org.
+        organizationId: req.organizationId!,
         endpoint,
         keys: JSON.stringify(keys),
       },

@@ -7,10 +7,10 @@ import { Link } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutoLoadOnVisible } from "@/hooks/use-auto-load-on-visible";
 import { useChats } from "@/queries/use-chats";
@@ -86,14 +86,12 @@ export function ChatsOverviewPage() {
   const failed = projects.isError || workspaces.isError;
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("chat.overview.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pt-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("chat.overview.subtitle")}</p>
 
         {loading ? (

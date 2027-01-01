@@ -233,7 +233,10 @@ router.get("/:projectId/export", requireProjectAccess, async (req: Request, res:
 });
 
 // PUT /api/projects/:projectId — update a project
-router.put("/:projectId", requireProjectAccess, async (req: Request, res: Response) => {
+// Audit fix: the write routes now require the project write/delete
+// permission in addition to the project access gate (mirrors POST / which
+// already requires project:create).
+router.put("/:projectId", requirePermission("project:write"), requireProjectAccess, async (req: Request, res: Response) => {
   try {
     const parsed = updateProjectSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -261,7 +264,7 @@ router.put("/:projectId", requireProjectAccess, async (req: Request, res: Respon
 });
 
 // DELETE /api/projects/:projectId — soft-delete a project
-router.delete("/:projectId", requireProjectAccess, async (req: Request, res: Response) => {
+router.delete("/:projectId", requirePermission("project:delete"), requireProjectAccess, async (req: Request, res: Response) => {
   try {
     await prisma.project.update({
       where: { id: req.params.projectId as string },

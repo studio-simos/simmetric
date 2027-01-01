@@ -48,8 +48,21 @@ export async function sessionMiddleware(req: Request, res: Response, next: NextF
     req.widgetConfig = config;
     next();
   } catch (err: any) {
-    if (err.response?.status === 401) {
+    // Audit fix: map the upstream statuses instead of turning every non-401
+    // into a 500 — 403 = origin not allowed, 402 = widget disabled by license
+    // (503, mirroring routes/session.ts), 404 = widget/session gone (same
+    // non-enumerating 401 as an invalid session).
+    const status = err?.response?.status;
+    if (status === 401 || status === 404) {
       res.status(401).json({ error: "Invalid or expired session" });
+      return;
+    }
+    if (status === 403) {
+      res.status(403).json({ error: "Origin not allowed" });
+      return;
+    }
+    if (status === 402) {
+      res.status(503).json({ error: "Widget disabled" });
       return;
     }
     logger.error("[widget/session] Validation error", { error: err.message });

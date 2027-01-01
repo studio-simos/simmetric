@@ -83,8 +83,11 @@ directive" warnings + 29 `no-unused-vars` warnings that
 (`typescript/no-explicit-any` 2405, `react/exhaustive-deps` 4,
 `react/only-export-components` 65).
 
-File coverage (`eslint . --format json` vs `oxlint --debug=files`) is
-identical: shared 118, server 955, collector 49, widget 83, frontend 941 files.
+File coverage at migration time (`eslint . --format json` vs `oxlint
+--debug=files`) was identical: shared 118, server 955, collector 49, widget 83,
+frontend 941 files. On the live tree (2027-01-01) `oxlint --debug=files` reports
+shared 120, server 980, collector 49, widget 83, frontend 949 files, the delta
+being source files added since the 2026-12-28 run.
 
 Mechanical parity fixes applied (no application code changes; D-04 amended):
 
@@ -147,7 +150,7 @@ used.
 
 Migration accepted on 2026-12-28: oxlint 1.99.0 replaces ESLint 10 +
 typescript-eslint with 0 lint errors, identical file coverage and a documented
-parity reconciliation, and the pnpm default catalog centralizes 173 dependency
+parity reconciliation, and the pnpm default catalog centralizes 175 dependency
 ranges without resolved-version drift. The four deferred React Compiler rules
 (`react/immutability`, `react/refs`, `react/set-state-in-effect`,
 `react/static-components`) are accepted as a dated deferral to a follow-up

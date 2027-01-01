@@ -7,7 +7,7 @@
  * Phase 282 (CFG-01/CFG-03, D-03/D-04) — parity tripwire between the root
  * `.env.example` and the single shared classification contract.
  *
- * Pins: 149 documented keys, 26/59/64 class counts, editable allowlist
+ * Pins: 162 documented keys, 26/59/77 class counts, editable allowlist
  * disjointness (configKeySchema + ALWAYS_READONLY + no secret shape), the
  * always-readonly set as the only readonly keys inside configKeySchema,
  * per-key validators accepting the documented default, forbidden-character
@@ -66,9 +66,9 @@ const classification = ENV_EDITOR_CLASSIFICATION as Record<string, string>;
 describe("Phase 282 envEditor — .env.example classification parity", () => {
   const exampleKeys = parseExampleKeys();
 
-  it("parses exactly 149 unique documented keys", () => {
-    expect(exampleKeys.length).toBe(149);
-    expect(ENV_EDITOR_KEYS.length).toBe(149);
+  it("parses exactly 162 unique documented keys", () => {
+    expect(exampleKeys.length).toBe(162);
+    expect(ENV_EDITOR_KEYS.length).toBe(162);
   });
 
   it("classifies every documented key and invents no unknown keys", () => {
@@ -80,7 +80,7 @@ describe("Phase 282 envEditor — .env.example classification parity", () => {
     expect(unknown).toEqual([]);
   });
 
-  it("pins the class counts: 26 editable / 59 system-config / 64 readonly", () => {
+  it("pins the class counts: 26 editable / 59 system-config / 77 readonly", () => {
     const counts: Record<string, number> = {};
     for (const key of ENV_EDITOR_KEYS) {
       const cls = classification[key];
@@ -89,7 +89,7 @@ describe("Phase 282 envEditor — .env.example classification parity", () => {
     expect(counts).toEqual({
       editable: 26,
       "system-config": 59,
-      readonly: 64,
+      readonly: 77,
     });
     expect(EDITABLE_ENV_KEYS.length).toBe(26);
     expect(ENV_ALWAYS_READONLY_KEYS.length).toBe(6);

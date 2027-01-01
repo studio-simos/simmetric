@@ -14,6 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { ApiError } from "@/lib/api";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import {
   EMPTY_WIDGET_FORM,
   formFromWidgetDetail,
@@ -95,6 +96,7 @@ function failureKey(error: unknown): string {
  */
 export function WidgetFormPage({ widgetId }: { widgetId?: string }): ReactNode {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const navigate = useNavigate();
   const me = useMe();
   const isEdit = widgetId !== undefined;
@@ -311,7 +313,7 @@ export function WidgetFormPage({ widgetId }: { widgetId?: string }): ReactNode {
   return (
     <FormPage
       items={[
-        { label: t("widgets.title"), to: "/widgets" },
+        breadcrumbLink(breadcrumbTargets.widgets, t, reach),
         {
           label: isEdit
             ? (widget?.name ?? t("widgets.form.editTitle"))

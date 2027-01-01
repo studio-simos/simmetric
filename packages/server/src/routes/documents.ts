@@ -105,8 +105,8 @@ import { MULTI_CONFIG_TSVECTOR } from "../services/ftsService";
  * non-blocking FTS insert failure left the document "completed" with ZERO
  * document_chunks rows → viewer "No extracted text" + FTS silently blind.
  * The collector now strips at parse time (parser.ts stripNulCharacters);
- * these server-side call sites are defense-in-depth for the precheck text
- * path (writeTempTextFile) and any chunk text crossing raw SQL.
+ * these server-side call sites are defense-in-depth for the pre-check text
+ * length probe and any chunk text crossing raw SQL.
  */
 function stripNul(text: string): string {
   return text.replaceAll("\u0000", "");
@@ -2104,16 +2104,6 @@ async function runPdfPrecheck(pdfDoc: Awaited<ReturnType<typeof pdfjsLib.getDocu
 }
 
 /**
- * Write extracted text to a temporary .txt file and return the path.
- * Used when vision OCR is skipped (text-only or D-04 degradation).
- */
-function writeTempTextFile(text: string): string {
-  const tmpPath = path.join(os.tmpdir(), `ocr-text-${Date.now()}.txt`);
-  fs.writeFileSync(tmpPath, text, "utf-8");
-  return tmpPath;
-}
-
-/**
  * Phase 184 (D-06): materialize a provider-read Buffer into an os.tmpdir()
  * file for consumers whose contract is an fs path (extractTextFromPdf /
  * ragOcrService — unchanged this phase). The caller owns the unlink.
@@ -2292,12 +2282,15 @@ export async function forwardToCollector(
 
       switch (routing.ocrMode) {
         case "text-only": {
-          // pdf-parse extracted enough text — skip vision OCR, ingest text-only
-          uploadFilePath = writeTempTextFile(pdfText);
-          uploadOriginalName = originalName.replace(/\.pdf$/i, ".txt");
-          uploadDocType = "txt";
-          collectorOcrMode = "skip"; // text already extracted, collector skips OCR
-          logger.info(`[documents] PDF "${originalName}" has ${pdfTextLength} chars (>${precheckThreshold}), skipping vision OCR — text-only ingestion`);
+          // Audit fix: the pre-check text is only a SAMPLING probe (first
+          // MAX_PRECHECK_PAGES pages, text items joined by spaces) used to
+          // decide routing — it must never be the ingestion payload: that
+          // dropped pages 51+ and destroyed the line structure chunking needs.
+          // Forward the ORIGINAL PDF with ocrMode "skip": the collector's
+          // pdf-parse skip arm extracts the full document text (up to
+          // MAX_PDF_PAGES = 2000) with its real layout.
+          collectorOcrMode = "skip";
+          logger.info(`[documents] PDF "${originalName}" has ${pdfTextLength} chars (>${precheckThreshold}), skipping vision OCR — forwarding the original PDF for full text extraction`);
           break;
         }
         case "vision": {
@@ -2334,27 +2327,21 @@ export async function forwardToCollector(
               originalName,
               error: message,
             });
-            // D-04: salvage any precheck text (pdfText) the server already
-            // extracted, so it is not silently lost. Surface the vision-OCR
+            // D-04: forward the ORIGINAL PDF with ocrMode "skip" — the
+            // collector's pdf-parse skip arm salvages the full document text
+            // (never the 50-page pre-check sample). Surface the vision-OCR
             // failure via ocrSkipped so the user sees a statusMessage instead
             // of a silently-completed 0-chunk document (CR-01 fix).
-            if (pdfTextLength > 0) {
-              uploadFilePath = writeTempTextFile(pdfText);
-              uploadOriginalName = originalName.replace(/\.pdf$/i, ".txt");
-              uploadDocType = "txt";
-            }
             ocrSkipped = `Vision OCR failed: ${message}`;
             collectorOcrMode = "skip";
           }
           break;
         }
         case "skip": {
-          // D-04 graceful degradation — text-only with ocrSkipped status
-          if (pdfTextLength > 0) {
-            uploadFilePath = writeTempTextFile(pdfText);
-            uploadOriginalName = originalName.replace(/\.pdf$/i, ".txt");
-            uploadDocType = "txt";
-          }
+          // D-04 graceful degradation — forward the original PDF with
+          // ocrMode "skip": the collector's pdf-parse skip arm extracts the
+          // full text of text-based PDFs (up to MAX_PDF_PAGES) and returns an
+          // empty text for scanned ones, never the pre-check sample.
           collectorOcrMode = "skip";
           logger.warn(`[documents] PDF "${originalName}" OCR skipped: ${ocrSkipped ?? "no vision model"} — text-only ingestion (D-04)`);
           break;

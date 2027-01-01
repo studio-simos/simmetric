@@ -115,9 +115,18 @@ export async function createSubUser(
       }
     }
 
-    // Duplicate guard mirrors authService.register (username/email unique).
+    // Duplicate guard mirrors authService.register (username/email unique,
+    // cross-collisions included — an email-shaped username must not shadow
+    // another account's email at login/reset).
     const existing = await tx.user.findFirst({
-      where: { OR: [{ username: input.username }, { email: input.email }] },
+      where: {
+        OR: [
+          { username: input.username },
+          { email: input.email },
+          { username: input.email },
+          { email: input.username },
+        ],
+      },
     });
     if (existing) {
       throw new AgencyError(409, { error: "Username or email already in use" });

@@ -30,6 +30,9 @@ import { createPinnedMcpProbeTarget, redactProbeError, type PinnedMcpProbeTarget
 // quick 261117-stu: a static entry's install credential is encrypted before it
 // reaches the row; the plaintext is never stored or returned.
 import { encrypt } from "../services/encryptionService";
+// Phase 293 (MCP-01 D-05 / MCP-03 D-19): row-aware client-configured boolean
+// for the install 201 projection (never exposes the secret).
+import { hasRowOAuthClientCredentials } from "../services/oauthProviderRegistry";
 
 const router = Router();
 
@@ -73,13 +76,17 @@ async function canReadWorkspace(
   userId: string,
   user: unknown,
   workspaceId: string,
+  organizationId: string,
 ): Promise<boolean> {
-  if (isAdmin(user)) return true;
+  // Audit follow-up: the admin tenant bypass skips the Prisma extension's org
+  // filter, so the workspace lookup itself pins the caller's org — even for
+  // admins. A foreign-org workspace resolves as missing (same 403 below).
   const workspace = await prisma.workspace.findFirst({
-    where: { id: workspaceId, deletedAt: null },
+    where: { id: workspaceId, organizationId, deletedAt: null },
     include: { project: true },
   });
   if (!workspace) return false;
+  if (isAdmin(user)) return true;
   if (workspace.project?.createdBy === userId) return true;
   const [workspaceAccess, projectAccess] = await Promise.all([
     prisma.workspaceAccess.findFirst({ where: { userId, workspaceId } }),
@@ -107,7 +114,10 @@ async function resolveCatalogWorkspace(
   }
   const workspaceId = queryResult.data.workspaceId;
   if (!workspaceId) return { ok: true, workspaceId: undefined };
-  if (!req.userId || !(await canReadWorkspace(req.userId, req.user, workspaceId))) {
+  if (
+    !req.userId ||
+    !(await canReadWorkspace(req.userId, req.user, workspaceId, req.organizationId ?? ""))
+  ) {
     res.status(403).json({ error: "Workspace access denied" });
     return { ok: false };
   }
@@ -133,7 +143,8 @@ router.get("/", authMiddleware, tenantContextMiddleware, async (req: Request, re
 
     if (workspaceId) {
       const connections = await prisma.mCPConnection.findMany({
-        where: { workspaceId, source: "marketplace" },
+        // Explicit org filter: the admin bypass skips the tenant extension.
+        where: { workspaceId, source: "marketplace", organizationId: req.organizationId! },
         select: { catalogEntryId: true },
       });
       installedSet = new Set(
@@ -199,7 +210,7 @@ router.get("/:entryId", authMiddleware, tenantContextMiddleware, async (req: Req
       // sharing this catalogEntryId must not make the catalog offer Uninstall,
       // which would 404 on the uninstall route.
       const connection = await prisma.mCPConnection.findFirst({
-        where: { catalogEntryId: entryId, workspaceId, source: "marketplace" },
+        where: { catalogEntryId: entryId, workspaceId, source: "marketplace", organizationId: req.organizationId! },
         select: { id: true },
       });
       isInstalled = connection !== null;
@@ -321,6 +332,25 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
       }
     }
 
+    // 2b. Audit follow-up: prove the target workspace belongs to the caller's
+    // org before installing. The admin tenant bypass skips the Prisma
+    // extension's org filter, and the workspaceId FK only proves existence —
+    // without this an admin could install into another org's workspace (same
+    // guard as connectors.ts T-198-04). Missing, soft-deleted and foreign-org
+    // targets share one fail-closed 400 answer.
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { id: true, organizationId: true, deletedAt: true },
+    });
+    if (
+      !workspace ||
+      workspace.deletedAt !== null ||
+      workspace.organizationId !== req.organizationId
+    ) {
+      res.status(400).json({ error: "Workspace not found in your organization" });
+      return;
+    }
+
     // 3. Find catalog entry -- 404 if not found
     // T-185-10 disposition: exempt global catalog model (rationale above).
     const catalogEntry = await prisma.mcpCatalogEntry.findUnique({
@@ -329,6 +359,20 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
     // quick 260918-qts: soft-deleted entries cannot be installed (D-2)
     if (!catalogEntry || catalogEntry.deletedAt) {
       res.status(404).json({ error: "Catalog entry not found" });
+      return;
+    }
+
+    // Phase 293 (MCP-03, D-14, T-293-07): honest availability gate. It runs
+    // BEFORE the static-credential and duplicate checks so a non-available
+    // entry always answers the honest 409 regardless of credential/duplicate
+    // input; the flat { error, code } body is parsed by the frontend ApiError.
+    if (catalogEntry.availabilityStatus !== "available") {
+      res.status(409).json({
+        error:
+          catalogEntry.availabilityNote ??
+          "This provider is not available for installation yet.",
+        code: "provider_unavailable",
+      });
       return;
     }
 
@@ -351,7 +395,7 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
     // eligibility predicate. Without this, a manual MCPConnection sharing a
     // catalogEntryId would 409 on install but 404 on uninstall.
     const existing = await prisma.mCPConnection.findFirst({
-      where: { catalogEntryId: entryId, workspaceId, source: "marketplace" },
+      where: { catalogEntryId: entryId, workspaceId, source: "marketplace", organizationId: req.organizationId! },
     });
     if (existing) {
       res.status(409).json({
@@ -473,12 +517,27 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
     // asserts BOTH the connection-list AND the install response). The
     // non-secret oauth badge fields (authType/oauthStatus/oauthProvider)
     // stay — the UI renders from them.
-    const { credentialsEncrypted: _ce, oauthError: _oe, ...connectionPublic } = connection;
+    const {
+      credentialsEncrypted: _ce,
+      oauthClientSecretEncrypted: _ose,
+      oauthError: _oe,
+      ...connectionPublic
+    } = connection;
     res.status(201).json({
       ...connectionPublic,
       headers: JSON.parse(connection.headers),
       // quick 261117-stu: the only credential-derived response field.
       hasCredential: Boolean(connection.credentialsEncrypted),
+      // Phase 293 (MCP-01 D-05 / MCP-03 D-19, T-293-09): booleans only — the
+      // encrypted per-connection client secret never leaves the server.
+      hasOAuthClientSecret: typeof _ose === "string" && _ose.length > 0,
+      clientConfigured: hasRowOAuthClientCredentials(
+        connection.oauthProvider ?? "",
+        {
+          oauthClientId: connection.oauthClientId,
+          oauthClientSecretEncrypted: _ose,
+        },
+      ),
     });
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
@@ -514,7 +573,7 @@ router.post("/:entryId/uninstall", async (req: Request, res: Response) => {
 
     // 3. Find MCPConnection by catalogEntryId + workspaceId (only marketplace-installed)
     const connection = await prisma.mCPConnection.findFirst({
-      where: { catalogEntryId: entryId, workspaceId, source: "marketplace" },
+      where: { catalogEntryId: entryId, workspaceId, source: "marketplace", organizationId: req.organizationId! },
     });
     if (!connection) {
       res.status(404).json({
@@ -532,7 +591,11 @@ router.post("/:entryId/uninstall", async (req: Request, res: Response) => {
     // the hard delete (fail-open-to-wipe) — the blob dies with the row.
     await revokeAndWipeCredentials(connection);
 
-    // 5. Hard delete DB record (D-05: no soft-delete, no tombstone -- D-07: reinstall = just install again)
+    // 5. Hard delete DB record (D-05: no soft-delete, no tombstone -- D-07: reinstall = just install again).
+    // Clear chat pins first: chat_mcp_pins.connectionId is a NoAction FK, so a
+    // pinned connection made the delete throw P2003 (500) AFTER the runtime was
+    // already torn down — leaving a dead but still-listed connection.
+    await prisma.chatMCPPin.deleteMany({ where: { connectionId: connection.id } });
     await prisma.mCPConnection.delete({ where: { id: connection.id } });
 
     // Audit log: record uninstall action (D-10)

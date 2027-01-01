@@ -67,7 +67,7 @@ import { getChatMaxConcurrentPerUser } from "../services/runtimeSettingsService"
 import { logger } from "../utils/logger";
 import { resolveSystemPrompt, resolveSkills, getTemplateForWorkspace } from "../services/templateService";
 import { isModelEnabledForUser } from "../services/userModelService";
-import type { ProviderConfig, AgentPlan, SourceCitation } from "@simmetric-chat/shared";
+import { DEFAULT_ORG_ID, type ProviderConfig, type AgentPlan, type SourceCitation } from "@simmetric-chat/shared";
 import { streamLLM, buildProviderTools, type OnTokenCallback, type OnThinkingCallback, type DoneReason } from "./llmStreaming";
 import { formatPlanInjection } from "./planParser";
 import { shouldFallbackForDoneReason } from "./modelFallback";
@@ -227,6 +227,10 @@ export interface AgentRunResult {
   } | null;
   providerType?: string;
   resolvedModel?: string;
+  /** The resolved provider row id (absent on the env-var fallback tier).
+   *  Post-processing reuses it + resolvedModel to stay on the turn's own
+   *  provider/model instead of re-resolving a global default. */
+  resolvedProviderId?: string;
   /** Why the ReAct loop exited — set by budget.setAbortReason(). Consumed
    *  by chat.ts (plan 62-05) to branch on breaker trip (D-04).
    *  Values: "none" | "wallclock" | "token_budget" | "context_overflow" |
@@ -357,9 +361,11 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
   });
 
   if (!agentConfig) {
-    // Auto-create default config
+    // Auto-create default config — explicit org stamp (the schema @default
+    // would land every auto-created row in the DEFAULT org, invisible to any
+    // other tenant's scoped reads).
     agentConfig = await prisma.workspaceAgentConfig.create({
-      data: { workspaceId },
+      data: { workspaceId, organizationId: params.organizationId ?? DEFAULT_ORG_ID },
     });
   }
 
@@ -576,11 +582,17 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
   // tool results would otherwise push it out of the byte window.
   const pinnedUserMsg: ChatMessageEntry = { role: "user", content: message };
 
-  // Build conversation context
+  // Build conversation context. The chat routes persist the current user row
+  // BEFORE loading history, so `history` usually already ends with this exact
+  // turn (normal send AND regeneration): appending pinnedUserMsg again sent
+  // the prompt twice to the provider.
+  const lastHistoryEntry = history[history.length - 1];
+  const historyIncludesMessage =
+    lastHistoryEntry?.role === "user" && lastHistoryEntry.content === message;
   let context: ChatMessageEntry[] = [
     { role: "system", content: systemPrompt },
     ...history.slice(-10), // Last 10 messages for context
-    pinnedUserMsg,
+    ...(historyIncludesMessage ? [] : [pinnedUserMsg]),
   ];
 
   // Phase 190 (SKIL-04, D-12): explicit skillCall injection — ONE spotlighted
@@ -904,6 +916,10 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
           // 206-era behavior byte-identical). Widget/connector callers pass
           // the real principal (never widget-service@system — P2).
           userId: quotaPrincipal,
+          // Explicit org stamp: every tenant-scoped cost/token read filters by
+          // organizationId, so the schema @default (nil org) hid chat spend
+          // from non-default orgs (quota walls never tripped, analytics 0).
+          organizationId: params.organizationId ?? DEFAULT_ORG_ID,
           workspaceId,
           model: providerConfig.model,
           modelDisplayName: providerConfig.displayName || null,
@@ -1090,6 +1106,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
       : null,
     providerType: providerConfig.type,
     resolvedModel: providerConfig.model,
+    resolvedProviderId: providerConfig.providerId,
     abortReason: budget.getAbortReason(),
     doneReason: finalDoneReason,
     pipeline: {
@@ -1166,7 +1183,7 @@ export async function runAgentStreaming(
 
   if (!agentConfig) {
     agentConfig = await prisma.workspaceAgentConfig.create({
-      data: { workspaceId },
+      data: { workspaceId, organizationId: params.organizationId ?? DEFAULT_ORG_ID },
     });
   }
 
@@ -1365,10 +1382,15 @@ export async function runAgentStreaming(
   // the 4th arg (BOT-06 caller-site wiring, per checker B3).
   const pinnedUserMsg: ChatMessageEntry = { role: "user", content: message };
 
+  // Streaming twin of the duplicate-turn guard: history already ending with
+  // this user message (persisted row / regeneration) must not get a second copy.
+  const lastHistoryEntry = history[history.length - 1];
+  const historyIncludesMessage =
+    lastHistoryEntry?.role === "user" && lastHistoryEntry.content === message;
   let context: ChatMessageEntry[] = [
     { role: "system", content: executeSystemPrompt },
     ...history.slice(-10),
-    pinnedUserMsg,
+    ...(historyIncludesMessage ? [] : [pinnedUserMsg]),
   ];
 
   // Phase 190 (SKIL-04, D-12): explicit skillCall injection — streaming twin
@@ -1739,6 +1761,10 @@ export async function runAgentStreaming(
           // Phase 207 (D-05): ledger attributes to the QUOTA principal (see
           // runAgent's seam for the full contract; identical here).
           userId: quotaPrincipal,
+          // Explicit org stamp: every tenant-scoped cost/token read filters by
+          // organizationId, so the schema @default (nil org) hid chat spend
+          // from non-default orgs (quota walls never tripped, analytics 0).
+          organizationId: params.organizationId ?? DEFAULT_ORG_ID,
           workspaceId,
           model: providerConfig.model,
           modelDisplayName: providerConfig.displayName || null,
@@ -1921,6 +1947,7 @@ export async function runAgentStreaming(
       : null,
     providerType: providerConfig.type,
     resolvedModel: providerConfig.model,
+    resolvedProviderId: providerConfig.providerId,
     abortReason: budget.getAbortReason(),
     doneReason: finalDoneReason,
     pipeline: {

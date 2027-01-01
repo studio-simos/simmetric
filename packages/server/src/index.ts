@@ -849,12 +849,16 @@ export function createApp(): Express {
   app.use("/api/uploads", uploadRoutes);
   app.use("/api/api-keys", apiKeyRoutes);
   app.use("/api/workspaces", chatRoutes);
-  app.use("/api/workspaces", chatListRoutes);
-  // Phase 281 (DLP-02, D-06): on-demand reveal of local-chat vaulted secrets.
-  app.use("/api/workspaces", chatSecretRoutes);
+  // Literal GET paths under /chats/ must mount BEFORE chatListRoutes: Express
+  // matches in registration order, so chatList's GET /:workspaceId/chats/:chatId
+  // would otherwise capture `search` and `export` as a chatId and answer 404
+  // chat_not_found (caught by chatSearch.integration.test.ts).
   // Phase 276 (SEARCH-02, D-05): workspace-scoped full-text chat search.
   app.use("/api/workspaces", chatSearchRoutes);
   app.use("/api/workspaces", chatExportRoutes);
+  app.use("/api/workspaces", chatListRoutes);
+  // Phase 281 (DLP-02, D-06): on-demand reveal of local-chat vaulted secrets.
+  app.use("/api/workspaces", chatSecretRoutes);
   app.use("/api/workspaces", chatImportRoutes);
   app.use("/api/workspaces", chatTokenRoutes);
   // Phase 263 (IMG-02/IMG-05, D-12): the image lifecycle mounts under the

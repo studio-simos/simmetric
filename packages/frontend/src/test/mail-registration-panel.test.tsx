@@ -350,6 +350,43 @@ describe("MailRegistrationPanel", () => {
     expect(putConfigs().map((config) => config.key)).not.toContain("ALLOW_REGISTRATION");
   });
 
+  it("senza ENV, ALLOW_REGISTRATION false mostra lo switch spento e salva true", async () => {
+    stubFetch({
+      entries: DEFAULT_ENTRIES.map((entry) =>
+        entry.key === "ALLOW_REGISTRATION" ? { ...entry, value: "false" } : entry,
+      ),
+      putReply: { updated: ["ALLOW_REGISTRATION"], rejected: [] },
+    });
+    renderPanel();
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Consenti la registrazione autonoma",
+    });
+    expect(toggle).not.toBeChecked();
+
+    fireEvent.click(toggle);
+    await save();
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(putConfigs()).toEqual([{ key: "ALLOW_REGISTRATION", value: "true" }]);
+  });
+
+  it("senza ENV, ALLOW_REGISTRATION true mostra lo switch acceso e salva false", async () => {
+    stubFetch({ putReply: { updated: ["ALLOW_REGISTRATION"], rejected: [] } });
+    renderPanel();
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Consenti la registrazione autonoma",
+    });
+    expect(toggle).toBeChecked();
+
+    fireEvent.click(toggle);
+    await save();
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(putConfigs()).toEqual([{ key: "ALLOW_REGISTRATION", value: "false" }]);
+  });
+
   it("spiega che cosa significano registrazione spenta e recupero spento", async () => {
     stubFetch({
       entries: DEFAULT_ENTRIES.map((entry) =>

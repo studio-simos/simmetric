@@ -221,14 +221,18 @@ describe("POST /api/wikilinks/maintenance/:archiveId/merge", () => {
     expect(parsed.content).toContain("Body B content");
     expect(parsed.content).toContain("Merged from Page B");
 
-    // A and B soft-deleted via prisma.archivePage.update with deletedAt
-    expect(prisma.archivePage.update).toHaveBeenCalledTimes(2);
-    const updateCalls = (prisma.archivePage.update as jest.Mock).mock.calls;
-    const deletedIds = updateCalls.map((c: any[]) => (c[0].where as { id: string }).id);
+    // A and B soft-deleted via prisma.archivePage.update with deletedAt.
+    // Audit fix: deleteWikiVectors also resets the vector-state columns on the
+    // same rows — filter to the soft-delete updates for the assertion.
+    const updateCalls = (prisma.archivePage.update as jest.Mock).mock.calls as Array<
+      [{ where: { id: string }; data: Record<string, unknown> }]
+    >;
+    const deleteCalls = updateCalls.filter((c) => "deletedAt" in c[0].data);
+    expect(deleteCalls).toHaveLength(2);
+    const deletedIds = deleteCalls.map((c) => c[0].where.id);
     expect(deletedIds).toContain(PAGE_A_ID);
     expect(deletedIds).toContain(PAGE_B_ID);
-    for (const c of updateCalls) {
-      expect(c[0].data).toHaveProperty("deletedAt");
+    for (const c of deleteCalls) {
       expect(c[0].data.deletedAt).toBeInstanceOf(Date);
     }
 

@@ -136,6 +136,7 @@ export async function getWidgetCost(widgetId: string, days: number): Promise<Wid
     where: { widgetId },
     select: {
       id: true,
+      createdAt: true,
       chats: { select: { id: true, name: true, createdAt: true } },
     },
   });
@@ -146,9 +147,16 @@ export async function getWidgetCost(widgetId: string, days: number): Promise<Wid
       if (!chatsById.has(c.id)) chatsById.set(c.id, { name: c.name, createdAt: c.createdAt });
     }
   }
+  // Audit fix: the Spese window applies to the summary counts too — sessions
+  // created before the window and chats nobody touched inside it are not
+  // "sessions/chats in the last N days". The full chain still feeds the
+  // ledger query so windowed rows of an older session are never lost.
+  const sessionsInWindow = sessions.filter(
+    (s) => new Date(s.createdAt).getTime() >= since.getTime(),
+  ).length;
   const chatIds = [...chatsById.keys()];
   if (chatIds.length === 0) {
-    return { days, sessions: sessions.length, chats: 0, totalsByCurrency: {}, byChat: [] };
+    return { days, sessions: sessionsInWindow, chats: 0, totalsByCurrency: {}, byChat: [] };
   }
 
   const rawRows = await prisma.workspaceTokenUsage.findMany({
@@ -174,8 +182,14 @@ export async function getWidgetCost(widgetId: string, days: number): Promise<Wid
     chatName: chatsById.get(r.chatId)?.name ?? null,
     chatBornAt: chatsById.get(r.chatId)?.createdAt ?? new Date(0),
   }));
-  logger.debug(`[widget-cost] widget ${widgetId}: sessions=${sessions.length} chats=${chatIds.length} rows=${rows.length} days=${days}`);
-  return summarizeWidgetCostRows(rows, sessions.length, chatIds.length, days);
+  // Chats in the window: created inside it OR with ledger activity inside it.
+  const windowedChatIds = new Set<string>();
+  for (const [id, c] of chatsById) {
+    if (new Date(c.createdAt).getTime() >= since.getTime()) windowedChatIds.add(id);
+  }
+  for (const r of narrowedRows) windowedChatIds.add(r.chatId);
+  logger.debug(`[widget-cost] widget ${widgetId}: sessions=${sessionsInWindow} chats=${windowedChatIds.size} rows=${rows.length} days=${days}`);
+  return summarizeWidgetCostRows(rows, sessionsInWindow, windowedChatIds.size, days);
 }
 /**
  * Phase 232 (COST-02): the CONNECTOR twin of getWidgetCost — the D-04
@@ -190,6 +204,7 @@ export async function getConnectorCost(connectorId: string, days: number): Promi
     select: {
       platformUserId: true,
       platformUserName: true,
+      createdAt: true,
       chat: { select: { id: true, name: true, createdAt: true } },
     },
   });
@@ -200,9 +215,14 @@ export async function getConnectorCost(connectorId: string, days: number): Promi
       chatsById.set(s.chat.id, { name: s.chat.name, createdAt: s.chat.createdAt });
     }
   }
+  // Audit fix: the same window rule as the widget twin — sessions/chats
+  // counts honour the Spese window, not just the ledger rows.
+  const sessionsInWindow = sessions.filter(
+    (s) => new Date(s.createdAt).getTime() >= since.getTime(),
+  ).length;
   const chatIds = [...chatsById.keys()];
   if (chatIds.length === 0) {
-    return { days, sessions: sessions.length, chats: 0, totalsByCurrency: {}, byChat: [] };
+    return { days, sessions: sessionsInWindow, chats: 0, totalsByCurrency: {}, byChat: [] };
   }
 
   const rawRows = await prisma.workspaceTokenUsage.findMany({
@@ -228,6 +248,11 @@ export async function getConnectorCost(connectorId: string, days: number): Promi
     chatName: chatsById.get(r.chatId)?.name ?? null,
     chatBornAt: chatsById.get(r.chatId)?.createdAt ?? new Date(0),
   }));
-  logger.debug(`[widget-cost] connector ${connectorId}: sessions=${sessions.length} chats=${chatIds.length} rows=${rows.length} days=${days}`);
-  return summarizeWidgetCostRows(rows, sessions.length, chatIds.length, days);
+  const windowedChatIds = new Set<string>();
+  for (const [id, c] of chatsById) {
+    if (new Date(c.createdAt).getTime() >= since.getTime()) windowedChatIds.add(id);
+  }
+  for (const r of narrowedRows) windowedChatIds.add(r.chatId);
+  logger.debug(`[widget-cost] connector ${connectorId}: sessions=${sessionsInWindow} chats=${windowedChatIds.size} rows=${rows.length} days=${days}`);
+  return summarizeWidgetCostRows(rows, sessionsInWindow, windowedChatIds.size, days);
 }

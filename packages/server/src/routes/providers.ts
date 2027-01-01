@@ -629,7 +629,12 @@ router.post("/:providerId/models/pull", requirePermission("provider:write"), ass
     res.flushHeaders();
 
     let clientDisconnected = false;
-    req.on("close", () => { clientDisconnected = true; });
+    // Audit fix (Node ≥ 16): `req` 'close' fires when the request stream ends
+    // (body consumed), not on client disconnect — use the response's 'close'
+    // and ignore the normal end (`writableEnded`).
+    res.on("close", () => {
+      if (!res.writableEnded) clientDisconnected = true;
+    });
 
     const sendSSE = (event: string, data: unknown) => {
       if (clientDisconnected) return;

@@ -40,6 +40,7 @@ jest.mock("../agent/mcpClient", () => ({
 }));
 
 import prisma from "../utils/prisma";
+import { runInTenant } from "../utils/tenantContext";
 import { logger } from "../utils/logger";
 import {
   resolveSkillsForChat,
@@ -227,5 +228,20 @@ describe("custom skills — registry invariants (SC-2) + lifecycle (SC-1)", () =
     expect(resolved.map((s) => s.name)).toContain("custom_legacy");
     // The personal arm falls back to userId:null rows only — asserted at the
     // query layer in skillService.test.ts.
+  });
+
+  it("admin bypass store pins the caller org on pins, MCP runtime tools and custom skills (audit follow-up)", async () => {
+    await runInTenant({ organizationId: "org-a", bypass: true }, () =>
+      resolveSkillsForChat(WS, CHAT, [], { userId: USER }),
+    );
+
+    expect(prisma.chatMCPPin.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { chatId: CHAT, connection: { organizationId: "org-a" } },
+      }),
+    );
+    expect(getMCPToolsForWorkspace).toHaveBeenCalledWith(WS, "org-a");
+    const skillArg = (prisma.agentSkill.findMany as jest.Mock).mock.calls[0][0];
+    expect(skillArg.where.organizationId).toBe("org-a");
   });
 });

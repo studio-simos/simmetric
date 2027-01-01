@@ -46,6 +46,9 @@ jest.mock("../utils/prisma", () => ({
     workspace: {
       update: jest.fn().mockResolvedValue({ id: "ws-1" }),
       findFirst: jest.fn(),
+      // Audit fix: PUT reads the previous name (org-pinned) to move the
+      // collector's vector collection when the name changes.
+      findUnique: jest.fn(),
       findMany: jest.fn(),
       create: jest.fn(),
       deleteMany: jest.fn(),
@@ -237,6 +240,51 @@ describe("PUT /api/workspaces/:workspaceId — update data contract (260809-cxp)
     expect(agentConfigArg.update.systemPrompt).toBe("You are a helpful assistant.");
 
     expect(mockLogEvent).toHaveBeenCalledWith("workspace", "ws-1", "update", "admin-user-id");
+  });
+
+  it("Test 1b (audit fix): a rename asks the collector to move the vector collection", async () => {
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({ name: "Old Name" });
+    (mockPrisma.workspace.update as jest.Mock).mockResolvedValueOnce({ id: "ws-1", name: "New Name" });
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue({ ok: true, status: 200 } as unknown as Awaited<ReturnType<typeof fetch>>);
+
+    try {
+      const app = buildApp();
+      const res = await request(app).put("/api/workspaces/ws-1").send({ name: "New Name" });
+
+      expect(res.status).toBe(200);
+      expect(mockPrisma.workspace.findUnique).toHaveBeenCalledWith({
+        where: { id: "ws-1", organizationId: "org-default" },
+        select: { name: true },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/api\/ingest\/workspace-rename$/);
+      expect(JSON.parse(String(init.body))).toEqual({
+        workspaceId: "ws-1",
+        oldName: "Old Name",
+        newName: "New Name",
+      });
+      expect((init.headers as Record<string, string>)["X-Collector-Secret"]).toBeDefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("Test 1c (audit fix): an unchanged name does not call the collector rename", async () => {
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({ name: "Same Name" });
+    (mockPrisma.workspace.update as jest.Mock).mockResolvedValueOnce({ id: "ws-1", name: "Same Name" });
+    const fetchSpy = jest.spyOn(globalThis, "fetch");
+
+    try {
+      const app = buildApp();
+      const res = await request(app).put("/api/workspaces/ws-1").send({ name: "Same Name" });
+      expect(res.status).toBe(200);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("Test 2: templateId set to a uuid → template: { connect: { id } }", async () => {

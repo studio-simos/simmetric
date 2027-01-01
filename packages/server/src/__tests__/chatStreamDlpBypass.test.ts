@@ -60,6 +60,9 @@ jest.mock("../services/systemConfigService", () => ({
   getSetting: jest.fn(async (key: string) => ({
     value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
   })),
+  // Phase 290 (DIAG-01): default-off — the legacy error payload stays
+  // byte-identical.
+  isShowServerErrorsEnabled: jest.fn(async () => false),
 }));
 // Mock the dlp plugin module: keep the REAL scan/bypass logic
 // (scanContent/progressiveDLPFlush come from dlpFilter and run unmocked via
@@ -317,6 +320,38 @@ describe("chat/stream — DLP role bypass (260829-n95)", () => {
     expect((logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.rag_context_match")).toBe(false);
   });
 
+  // Phase 290 (DIAG-01, D-03/D-05): with SHOW_SERVER_ERRORS off (default) the
+  // catch-all SSE payload must stay byte-identical to the legacy frame and no
+  // error detail may enter persisted content/metadata.
+  it("default-off error frame stays byte-identical and metadata carries no detail", async () => {
+    setConfig("true", "[]");
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken("partial answer");
+        throw new Error("Bearer s3cr3t-token postgresql://user:pass@db <html>body</html>");
+      },
+    );
+
+    const text = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, { message: "hello" });
+
+    expect(text).toContain('event: error\ndata: {"error":"Agent execution failed"}\n\n');
+    expect(text).not.toContain('"code":');
+    expect(text).not.toContain('"detail":');
+    expect(text).not.toContain("s3cr3t");
+
+    const createCalls = (prisma.chatMessage.create as jest.Mock).mock.calls as Array<
+      Array<{ data: { metadata?: string } }>
+    >;
+    for (const call of createCalls) {
+      const metadata = call[0]?.data?.metadata;
+      if (!metadata) continue;
+      const parsed = JSON.parse(metadata) as Record<string, unknown>;
+      expect(parsed).not.toHaveProperty("code");
+      expect(parsed).not.toHaveProperty("detail");
+      expect(metadata).not.toContain("s3cr3t");
+    }
+  });
+
   // Widget path: the internal widget route funnels into the SAME
   // handleChatStream core with the widget SERVICE ACCOUNT as the acting
   // user (apiKeyMiddleware). Bypass evaluates the SERVICE ACCOUNT's roles.
@@ -386,4 +421,72 @@ describe("chat/stream — DLP role bypass (260829-n95)", () => {
       expect(outputMatch[0][4]).toMatchObject({ source: "widget" });
     });
   });
+});
+
+// Phase 291 (DLP-02, D-07): the raw DLP_ENABLED spelling matrix — truthy
+// spellings mask on the wire and in the persisted canonical, false spellings
+// let the raw message reach the model with no DLP audit event.
+describe("chat/stream — DLP_ENABLED truth table spelling matrix (291-01)", () => {
+  const token = generateTestToken("admin-001");
+  const USER_PII = "Reach me at user.pii@example.com please";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    seedPrismaForStream();
+    jwtUser = {
+      id: "admin-001",
+      roles: [{ role: { name: "member", permissions: [] } }],
+    };
+  });
+
+  it.each([
+    ["1", true],
+    ["TRUE", true],
+    ["yes", true],
+    ["0", false],
+    ["no", false],
+    ["off", false],
+    ["", false],
+  ] as const)(
+    "DLP_ENABLED=%j → masking %s on the stream and in persisted content",
+    async (dlpEnabledRaw, masked) => {
+      setConfig(dlpEnabledRaw, "[]");
+      mockStream();
+
+      const text = await postSSE(
+        `/api/workspaces/${WORKSPACE_ID}/chat/stream`,
+        token,
+        { message: USER_PII },
+      );
+
+      const createCalls = (prisma.chatMessage.create as jest.Mock).mock.calls as Array<
+        Array<{ data: { role: string; content: string } }>
+      >;
+      const userCall = createCalls.find((c) => c[0]?.data?.role === "user")?.[0];
+      const assistantCall = createCalls.find((c) => c[0]?.data?.role === "assistant")?.[0];
+      expect(userCall).toBeDefined();
+      expect(assistantCall).toBeDefined();
+
+      if (masked) {
+        expect(text).not.toContain("ops@example.com");
+        expect(text).toContain("[REDACTED]");
+        expect(userCall!.data.content).not.toContain("user.pii@example.com");
+        expect(userCall!.data.content).toContain("[REDACTED]");
+        expect(assistantCall!.data.content).not.toContain("ops@example.com");
+        expect(
+          (logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.output_match"),
+        ).toBe(true);
+      } else {
+        expect(text).toContain("ops@example.com");
+        expect(userCall!.data.content).toContain("user.pii@example.com");
+        expect(assistantCall!.data.content).toContain("ops@example.com");
+        expect(
+          (logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.output_match"),
+        ).toBe(false);
+        expect(
+          (logEvent as jest.Mock).mock.calls.some((c) => c[2] === "dlp.input_match"),
+        ).toBe(false);
+      }
+    },
+  );
 });

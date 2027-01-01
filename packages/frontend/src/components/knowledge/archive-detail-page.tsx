@@ -9,13 +9,18 @@ import { ArrowLeft, Download, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
 import { ARCHIVE_CATEGORIES, type ArchiveCategory } from "@/lib/archive-types";
+import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
 import { useMe } from "@/queries/use-auth";
 import { useArchive, useArchivePages } from "@/queries/use-archives";
 import { ArchiveConfigPanel } from "./archive-config-panel";
@@ -35,6 +40,7 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
   const archiveQuery = useArchive(archiveId);
   const pagesQuery = useArchivePages(archiveId);
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const [filter, setFilter] = useState<Filter>("all");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [newPageOpen, setNewPageOpen] = useState(false);
@@ -55,13 +61,11 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
 
   if (archiveQuery.isLoading) {
     return (
-      <div className="flex min-h-dvh flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <SidebarTrigger />
+      <div className="flex min-h-full flex-col">
+        <PageHeader actions={<PageActions />}>
           <Skeleton className="h-5 w-40" />
-          <PageActions />
-        </header>
-        <div className="mx-auto w-full max-w-4xl space-y-4 px-4">
+        </PageHeader>
+        <div className="mx-auto w-full max-w-4xl space-y-4 px-4 pt-4">
           <Skeleton className="h-20 w-full" />
           <Skeleton className="h-48 w-full" />
         </div>
@@ -77,17 +81,15 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
 
   if (notFound || (!archiveQuery.isError && !archiveQuery.isLoading && !archive)) {
     return (
-      <div className="flex min-h-dvh flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <SidebarTrigger />
+      <div className="flex min-h-full flex-col">
+        <PageHeader actions={<PageActions />}>
           <Button asChild variant="ghost" size="sm">
             <Link to="/archives">
               <ArrowLeft className="mr-1 h-4 w-4" />
               {t("knowledge.wiki.backToList")}
             </Link>
           </Button>
-          <PageActions />
-        </header>
+        </PageHeader>
         <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.wiki.archiveNotFound")}</p>
         </div>
@@ -97,17 +99,15 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
 
   if (archiveQuery.isError || !archive) {
     return (
-      <div className="flex min-h-dvh flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-          <SidebarTrigger />
+      <div className="flex min-h-full flex-col">
+        <PageHeader actions={<PageActions />}>
           <Button asChild variant="ghost" size="sm">
             <Link to="/archives">
               <ArrowLeft className="mr-1 h-4 w-4" />
               {t("knowledge.wiki.backToList")}
             </Link>
           </Button>
-          <PageActions />
-        </header>
+        </PageHeader>
         <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.wiki.loadError")}</p>
           <Button type="button" onClick={() => void archiveQuery.refetch()}>
@@ -119,19 +119,18 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs
           items={[
-            { label: t("knowledge.wiki.archives"), to: "/archives" },
+            breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+            breadcrumbLink(breadcrumbTargets.archives, t, reach),
             { label: archive.name },
           ]}
         />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pt-4 pb-12">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             {archive.description ? (

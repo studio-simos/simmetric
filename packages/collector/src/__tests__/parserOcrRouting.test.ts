@@ -96,6 +96,20 @@ describe("OCR routing (ocrMode signal, post-tesseract)", () => {
     expect(result.metadata.ocrApplied).toBe(false);
   });
 
+  // Test 3b (audit fix): ocrMode "skip" with salvaged text — the server
+  // forwards text PDFs (or OCR-disabled dispatches) here for full pdf-parse
+  // extraction; a salvaged document must not carry a misleading skip reason.
+  it("skip mode: salvaged text is returned without a misleading ocrSkipped reason", async () => {
+    const longText = "Full document body across every page.";
+    mockPdfParse.mockResolvedValue({ text: longText, numpages: 120 });
+
+    const result = await parseFile(pdfPath, "sample.pdf", undefined, "skip");
+
+    expect(result.text).toBe(longText);
+    expect(result.metadata.ocrSkipped).toBeUndefined();
+    expect(result.metadata.pages).toBe(120);
+  });
+
   // Test 4: ocrMode "auto" + pdf-parse < 100 chars + no ocrModel → D-04 graceful degradation
   it("auto mode: returns ocrSkipped when pdf-parse < 100 chars and no ocrModel (D-04)", async () => {
     mockPdfParse.mockResolvedValue({ text: "short", numpages: 1 });

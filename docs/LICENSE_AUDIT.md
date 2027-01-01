@@ -1,8 +1,8 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-28T19:44:04+01:00
+**Generated:** 2026-12-28T19:51:56+01:00
 **Command:** `pnpm licenses list --json --prod`
-**Total packages:** 967
+**Total packages:** 965
 
 > Full enumeration of every production dependency in the pnpm workspace,
 > grouped by license ID. A defensible audit names each dependency, not
@@ -133,7 +133,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | Apache-2.0 | tesseract.js | 7.0.0 | https://github.com/naptha/tesseract.js | — |
 | Apache-2.0 | tesseract.js-core | 7.0.0 | https://github.com/naptha/tesseract.js-core | antimatter15 |
 | Apache-2.0 | text-decoder | 1.2.7 | https://github.com/holepunchto/text-decoder#readme | Holepunch |
-| Apache-2.0 | thrift | 0.23.0, 0.24.0 | http://thrift.apache.org/ | Apache Thrift Developers |
+| Apache-2.0 | thrift | 0.24.0 | http://thrift.apache.org/ | Apache Thrift Developers |
 | Apache-2.0 | typescript | 7.1.2 | https://www.typescriptlang.org/ | Microsoft Corp. |
 | Apache-2.0 | wasm-feature-detect | 1.10.1 | https://github.com/GoogleChromeLabs/wasm-feature-detect#readme | Surma |
 | Apache-2.0 | webdriver-bidi-protocol | 1.0.2 | https://github.com/GoogleChromeLabs/webdriver-bidi-protocol#readme | The Chromium Authors |
@@ -472,7 +472,6 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | argparse | 1.0.10 | https://github.com/nodeca/argparse#readme | — |
 | MIT | asn1.js | 5.4.1 | https://github.com/indutny/asn1.js | Fedor Indutny |
 | MIT | async | 3.2.6 | https://caolan.github.io/async/ | Caolan McMahon |
-| MIT | async-limiter | 1.0.1 | https://github.com/strml/async-limiter#readme | Samuel Reed |
 | MIT | asynckit | 0.4.0 | https://github.com/alexindigo/asynckit#readme | Alex Indigo |
 | MIT | aws-ssl-profiles | 1.1.2 | https://github.com/mysqljs/aws-ssl-profiles#readme | https://github.com/wellwelwel |
 | MIT | axios | 1.22.0 | https://axios-http.com | Matt Zabriskie |
@@ -665,7 +664,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | jose | 6.2.19 | https://github.com/panva/jose | Filip Skokan |
 | MIT | js-tiktoken | 1.0.21 | https://github.com/dqbd/tiktoken#readme | — |
 | MIT | js-tokens | 4.0.0 | https://github.com/lydell/js-tokens#readme | Simon Lydell |
-| MIT | js-yaml | 3.15.2, 4.3.2 | https://github.com/nodeca/js-yaml#readme | Vladimir Zapparov |
+| MIT | js-yaml | 3.15.3, 4.3.3 | https://github.com/nodeca/js-yaml#readme | Vladimir Zapparov |
 | MIT | jsdom | 29.1.1 | https://github.com/jsdom/jsdom#readme | — |
 | MIT | jsesc | 3.1.0 | https://mths.be/jsesc | Mathias Bynens |
 | MIT | json-schema-traverse | 1.0.0 | https://github.com/epoberezkin/json-schema-traverse#readme | Evgeny Poberezkin |
@@ -824,7 +823,6 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | punycode | 2.3.1 | https://mths.be/punycode | Mathias Bynens |
 | MIT | punycode.js | 2.3.1 | https://mths.be/punycode | Mathias Bynens |
 | MIT | pure-rand | 6.1.0 | https://github.com/dubzzz/pure-rand#readme | Nicolas DUBIEN |
-| MIT | q | 1.5.1 | https://github.com/kriskowal/q | Kris Kowal |
 | MIT | range-parser | 1.3.0 | https://github.com/jshttp/range-parser#readme | TJ Holowaychuk |
 | MIT | rate-limit-redis | 6.0.2 | https://github.com/express-rate-limit/rate-limit-redis | Wyatt Johnson |
 | MIT | raw-body | 3.0.2 | https://github.com/stream-utils/raw-body#readme | Jonathan Ong |
@@ -951,7 +949,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | use-sidecar | 1.1.3 | https://github.com/theKashey/use-sidecar | theKashey |
 | MIT | use-sync-external-store | 1.7.0 | https://github.com/react/react#readme | — |
 | MIT | util-deprecate | 1.0.2 | https://github.com/TooTallNate/util-deprecate | Nathan Rajlich |
-| MIT | uuid | 13.0.2, 14.0.3 | https://github.com/uuidjs/uuid#readme | — |
+| MIT | uuid | 14.0.3 | https://github.com/uuidjs/uuid#readme | — |
 | MIT | valibot | 1.4.2 | https://valibot.dev | Fabian Hiller |
 | MIT | varint | 6.0.0 | https://github.com/chrisdickinson/varint#readme | Chris Dickinson |
 | MIT | vary | 1.1.2 | https://github.com/jshttp/vary#readme | Douglas Christopher Wilson |
@@ -970,7 +968,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | winston-transport | 4.9.0 | https://github.com/winstonjs/winston-transport#readme | Charlie Robbins |
 | MIT | worker-f | 0.1.25 | https://gitlab.com/catamphetamine/worker-f#readme | catamphetamine |
 | MIT | wrap-ansi | 7.0.0, 9.0.2 | https://github.com/chalk/wrap-ansi#readme | Sindre Sorhus |
-| MIT | ws | 5.2.8, 8.23.1, 8.23.3 | https://github.com/websockets/ws | Einar Otto Stangvik |
+| MIT | ws | 8.23.4 | https://github.com/websockets/ws | Einar Otto Stangvik |
 | MIT | xmlbuilder | 10.1.1 | http://github.com/oozcitak/xmlbuilder-js | Ozgur Ozcitak |
 | MIT | xmlbuilder2 | 4.0.3 | https://github.com/oozcitak/xmlbuilder2 | Ozgur Ozcitak |
 | MIT | xmlchars | 2.2.0 | https://github.com/lddubeau/xmlchars#readme | Louis-Dominique Dubeau |

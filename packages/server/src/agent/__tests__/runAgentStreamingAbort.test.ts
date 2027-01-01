@@ -108,6 +108,8 @@ jest.mock("../../services/oauthTokenLifecycle", () => ({
 jest.mock("../../services/oauthProviderRegistry", () => ({
   resolveProvider: jest.fn(),
   hasClientConfigured: jest.fn(),
+  hasRowOAuthClientCredentials: jest.fn(() => false),
+  resolveMcpClientCredentials: jest.fn(),
   resolveScopes: jest.fn(),
 }));
 

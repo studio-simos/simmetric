@@ -134,14 +134,27 @@ import { createApp } from "../index";
 import { oauthStatusSchema } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
+import { encrypt } from "../services/encryptionService";
 
 const app = createApp();
+
+// Audit follow-up: POST create validates that workspaceId belongs to the
+// caller's org — default the lookup to an in-org live workspace.
+(prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440002",
+  organizationId: "org-default",
+  deletedAt: null,
+});
 
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
 }
 
 const CONN_ID = "550e8400-e29b-41d4-a716-446655440001";
+const OAUTH_CLIENT_SECRET_SENTINEL = "sentinel-oauth-secret-do-not-leak";
+const OAUTH_CLIENT_SECRET_BLOB = encrypt(
+  JSON.stringify({ clientSecret: OAUTH_CLIENT_SECRET_SENTINEL }),
+);
 
 /** All fields the route sanitizers may strip live on this fixture. */
 function baseRow(overrides: Record<string, unknown> = {}) {
@@ -165,7 +178,8 @@ function baseRow(overrides: Record<string, unknown> = {}) {
     tokenExpiresAt: null,
     oauthStatus: "authorized",
     oauthError: "provider error prose",
-    oauthClientId: null,
+    oauthClientId: "sentinel-client-id",
+    oauthClientSecretEncrypted: OAUTH_CLIENT_SECRET_BLOB,
     authHeaderName: null,
     authValuePrefix: null,
     ...overrides,
@@ -174,6 +188,7 @@ function baseRow(overrides: Record<string, unknown> = {}) {
 
 const FORBIDDEN_KEYS = new Set([
   "credentialsEncrypted",
+  "oauthClientSecretEncrypted",
   "oauthError",
   "accessToken",
   "refreshToken",
@@ -203,8 +218,11 @@ function collectForbiddenKeys(value: unknown, trail = "$"): string[] {
 
 function assertNoSecretKeys(body: unknown) {
   expect(collectForbiddenKeys(body)).toEqual([]);
-  // The ciphertext blob itself must never be echoed anywhere in the body.
-  expect(JSON.stringify(body)).not.toContain("ciphertext-SECRET");
+  // The ciphertext blobs and the plaintext sentinel must never be echoed.
+  const serialized = JSON.stringify(body);
+  expect(serialized).not.toContain("ciphertext-SECRET");
+  expect(serialized).not.toContain(OAUTH_CLIENT_SECRET_BLOB);
+  expect(serialized).not.toContain(OAUTH_CLIENT_SECRET_SENTINEL);
 }
 
 function readSource(relativePath: string): string {
@@ -253,6 +271,28 @@ describe("cross-cutting secret absence on OAuth surfaces (D-18, T-270-03)", () =
     assertNoSecretKeys(res.body);
   });
 
+  it("GET / and /statuses expose oauthClientId, clientConfigured and hasOAuthClientSecret (Phase 293 D-05)", async () => {
+    const list = await request(app)
+      .get("/api/mcp-connections")
+      .set(adminAuth());
+    expect(list.status).toBe(200);
+    expect(list.body[0].oauthClientId).toBe("sentinel-client-id");
+    expect(list.body[0].clientConfigured).toBe(true);
+    expect(list.body[0].hasOAuthClientSecret).toBe(true);
+    expect(collectForbiddenKeys(list.body)).toEqual([]);
+    assertNoSecretKeys(list.body);
+
+    const statuses = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+    expect(statuses.status).toBe(200);
+    expect(statuses.body[0].oauthClientId).toBe("sentinel-client-id");
+    expect(statuses.body[0].clientConfigured).toBe(true);
+    expect(statuses.body[0].hasOAuthClientSecret).toBe(true);
+    expect("oauthClientSecretEncrypted" in statuses.body[0]).toBe(false);
+    assertNoSecretKeys(statuses.body);
+  });
+
   it("GET /api/mcp-connections/oauth/providers exposes exact provider keys and no secret material", async () => {
     const res = await request(app)
       .get("/api/mcp-connections/oauth/providers")
@@ -261,7 +301,7 @@ describe("cross-cutting secret absence on OAuth surfaces (D-18, T-270-03)", () =
     expect(res.status).toBe(200);
     expect(Object.keys(res.body).sort()).toEqual(["desktop", "providers", "scopeOptions"]);
     for (const provider of res.body.providers as Record<string, unknown>[]) {
-      expect(Object.keys(provider).sort()).toEqual(["configured", "id"]);
+      expect(Object.keys(provider).sort()).toEqual(["configured", "id", "requiresSecret"]);
     }
     assertNoSecretKeys(res.body);
     const serialized = JSON.stringify(res.body);
@@ -285,6 +325,10 @@ describe("cross-cutting secret absence on OAuth surfaces (D-18, T-270-03)", () =
       });
 
     expect(res.status).toBe(201);
+    // Only the non-secret projection fields cross the boundary.
+    expect(res.body.oauthClientId).toBe("sentinel-client-id");
+    expect(res.body.clientConfigured).toBe(true);
+    expect(res.body.hasOAuthClientSecret).toBe(true);
     assertNoSecretKeys(res.body);
   });
 
@@ -300,6 +344,10 @@ describe("cross-cutting secret absence on OAuth surfaces (D-18, T-270-03)", () =
       .send({ url: "http://mcp-server.example.com/other" });
 
     expect(res.status).toBe(200);
+    // Only the non-secret projection fields cross the boundary.
+    expect(res.body.oauthClientId).toBe("sentinel-client-id");
+    expect(res.body.clientConfigured).toBe(true);
+    expect(res.body.hasOAuthClientSecret).toBe(true);
     assertNoSecretKeys(res.body);
   });
 });

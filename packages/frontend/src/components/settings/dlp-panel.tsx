@@ -20,6 +20,7 @@ import {
   DLP_UNMASK_RETENTION_MAX_DAYS,
   DLP_UNMASK_RETENTION_MIN_DAYS,
 } from "@simmetric-chat/shared/constants/dlp";
+import { resolveDlpEnabledValue } from "@simmetric-chat/shared/schemas/config.schema";
 import { ApiError } from "@/lib/api";
 import {
   retentionSubmission,
@@ -132,7 +133,7 @@ function DlpSettingsBody() {
   const byKey = settingsValueMap(entries);
   const enabledEntry = byKey.get(ENABLED_KEY) as SettingsEntry;
   const bypassEntry = byKey.get(BYPASS_KEY) as SettingsEntry;
-  const enabled = enabledEntry.value !== "false";
+  const enabled = resolveDlpEnabledValue(enabledEntry.value);
   const bypass = readBypass(bypassEntry.value);
   const roles = rolesQuery.data ?? [];
   // Controls stay disabled until the post-write read lands: a click in that

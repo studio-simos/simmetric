@@ -123,11 +123,11 @@ override what:
 
 1. **Position.** `buildSchemaPromptBlock` output lands on the chat orchestrator
    system prompt **AFTER** the `MANDATORY SEARCH RULE` block and **BEFORE** the
-   `systemPrompt` persona ternary (both loop variants, `orchestrator.ts:512/520-526`
-   and `orchestrator.ts:1298/1303-1310`). The synthesis surface carries it only on
+   `systemPrompt` persona ternary (both loop variants, `orchestrator.ts:517/532-539`
+   and `orchestrator.ts:1296/1308-1315`). The synthesis surface carries it only on
    Pass 4's system role (`synthesisStages.ts:817-820`). The always-on hard-rule
    block (`HARD_RULE_RAW_SOURCES`) is appended unconditionally in both orchestrator
-   loop variants (`orchestrator.ts:525`, `orchestrator.ts:1308`), labeled
+   loop variants (`orchestrator.ts:534`, `orchestrator.ts:1308`), labeled
    `HARD RULE (always applies, overrides any guideline below):`; the synthesis
    Pass 4 system role carries only the advisory block, never the hard-rule constant.
 
@@ -170,18 +170,18 @@ hard rules (code: validateWritablePath + always-on prompt mirror + cap)
 
 | Seam | Where | Variant | Notes |
 |------|-------|---------|-------|
-| Chat orchestrator (non-streaming) | `orchestrator.ts` `runAgent` (`orchestrator.ts:327`, injection `520-526`) | archive-bound (`params.archiveId` gated) | Hard rule ALWAYS + advisory block when present |
-| Chat orchestrator (streaming) | `orchestrator.ts` `runAgentStreaming` (`orchestrator.ts:1117`, injection `1303-1310`) | streaming twin, separately load-bearing | Same gating, same block order |
+| Chat orchestrator (non-streaming) | `orchestrator.ts` `runAgent` (`orchestrator.ts:338`, injection `532-539`) | archive-bound (`params.archiveId` gated) | Hard rule ALWAYS + advisory block when present |
+| Chat orchestrator (streaming) | `orchestrator.ts` `runAgentStreaming` (`orchestrator.ts:1121`, injection `1308-1315`) | streaming twin, separately load-bearing | Same gating, same block order |
 | Synthesis Pass 4 (decision) | `synthesisStages.ts:817-820` | advisory block rides the SYSTEM role via the existing `callSynthesisLLMStage` `systemPrompt` param | Pass 2 (`synthesisStages.ts:285`, `generatePageSummary`) and Pass 1 (`synthesisStages.ts:572`, entity extraction) stay `undefined` — byte-identical; Pass 4b's LLM judging lives in `synthesisContradictionService.ts` (`judgePairContradiction` → `callSynthesisLLM`, `synthesisContradictionService.ts:258`), dynamically required by `synthesisStages.ts`, and also stays `undefined` |
 
 Placement inside the system prompt (both orchestrator variants): **AFTER** the
 `MANDATORY SEARCH RULE` block, **BEFORE** the `systemPrompt` ternary — the
-conditional-injection precedent (`orchestrator.ts:512`, `orchestrator.ts:1298`).
+conditional-injection precedent (`orchestrator.ts:517`, `orchestrator.ts:1296`).
 `buildSystemPrompt` itself is untouched; blocks land upstream on
 `finalSystemPrompt`.
 
-**Anti-pattern: per-skill injection.** `wiki_write` (`builtinSkills.ts:940`) and
-`wiki_query` (`builtinSkills.ts:706`) are tools whose `execute()` paths make **no
+**Anti-pattern: per-skill injection.** `wiki_write` (`builtinSkills.ts:1298`) and
+`wiki_query` (`builtinSkills.ts:969`) are tools whose `execute()` paths make **no
 LLM call** (`wikiWriteService.ts` contains zero LLM invocations — the write path
 generates deterministic previews). Injecting guidelines per-skill would reach no
 model. The LLM-facing surface is the orchestrator system prompt; that is the only

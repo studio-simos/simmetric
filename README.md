@@ -3,7 +3,7 @@
 
 A real Enterprise-grade, Local-First, Privacy-First AI chat Workspace with RAG, RBAC, and Full Air-Gap capability — for teams that need Strict Data Residency, Offline Operations, and Fine-Grained Access Control.
 
-[![Version](https://img.shields.io/badge/version-0.40.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.41.0-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D26-green)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-12.30.1-orange)](https://pnpm.io)
@@ -16,15 +16,18 @@ Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access con
 - **Privacy-first & air-gap ready** — runs fully offline with Ollama (local LLM), LanceDB (local vector store), and HuggingFace Transformers v4 (local embeddings). Zero cloud dependencies. A DLP filter redacts PII (email, credit cards, API keys, private keys) before it ever leaves your network.
 - **Privacy ledger (online vs local, verifiable)** — every LLM call is logged with an explicit **online** (data left the machine; payload DLP-masked) or **local** (metadata only) verdict; every message shows its server-truth badge, the admin gets a filterable ledger with retention, and the widget receives boolean-only verdicts. See [docs/PRIVACY_LEDGER.md](docs/PRIVACY_LEDGER.md).
 - **RAG with citations + RBAC** — hybrid vector + PostgreSQL full-text search fused with Reciprocal Rank Fusion (RRF), with source citations and relevance scores in every response. 49 permissions across 16 menu sections (incl. a per-role section-visibility lattice), workspace-level access grants, and IDOR prevention keep knowledge siloed by design.
+- **Web search, self-hosted** — the `web_search` agent skill queries a self-hosted SearXNG instance (pinned in both compose files, internal-network only and never published) or a Tavily endpoint, behind the `ALLOW_WEB_SEARCH` hard gate (default OFF). The admin Web search panel ships a `SearXNG (internal)` preset plus a connectivity test with per-code remediation and sanitized failure logs. See [docs/SEARXNG.md](docs/SEARXNG.md).
 - **Image generation, air-gap included** — an asynchronous image domain with three engine adapters (OpenAI-compatible, Gemini, and local A1111). Prompts are DLP-masked before any remote send, cost is held and settled per image with online/local provenance in the privacy ledger, and bytes are stored through the tenant-aware storage layer. `NETWORK_EGRESS_BLOCKED` fails every remote engine closed before DNS or HTTP, while A1111 reuses the SSRF guard. The web chat ships a composer and a workspace `/images` gallery with quota and retention controls.
 - **Embeddable widget** — iframe/script embeddable chat widgets for external websites, with isolated anonymous sessions, per-widget origin allowlists, rate limiting, layered knowledge-base access, and lead capture. Powered by the same RAG pipeline and agent infrastructure as the internal chat. (Enterprise tier.)
 - **Rust WASM core** — one Rust crate (`packages/wasm-core`, wasm-bindgen) built with `pnpm wasm:build` ships the client-side DLP PII pre-filter, 12 structural normalizers, and the RRF fusion core as a same-origin `.wasm` — air-gap safe, with no JS fallback (an explicit `wasm.loadError` state replaces it). The server runs the same RRF core through the `packages/wasm-core-node` napi-rs addon; TS-vs-WASM and TS-vs-native parity suites pin both bindings in CI.
-- **Multi-LLM + MCP** — Ollama, OpenAI, Anthropic, and OpenRouter, plus 18 provider presets (Gemini, DeepSeek, Mistral, Kimi/Moonshot, NVIDIA NIM, Qwen, xAI, Z.AI/GLM, MiniMax, LM Studio/llmster, GitHub Copilot, and more) with per-chat model selection, a dedicated model-picker page, side-by-side model comparison (Ctrl/Cmd+Shift+M), and graceful fallback. Bidirectional MCP: expose RAG to IDEs, or connect external MCP servers as agent skills via the marketplace.
+- **Multi-LLM + MCP** — Ollama, OpenAI, Anthropic, and OpenRouter, plus 18 provider presets (Gemini, DeepSeek, Mistral, Kimi/Moonshot, NVIDIA NIM, Qwen, xAI, Z.AI/GLM, MiniMax, LM Studio/llmster, GitHub Copilot, and more) with per-chat model selection, a dedicated model-picker page, side-by-side model comparison (Ctrl/Cmd+Shift+M), and graceful fallback. Bidirectional MCP: expose RAG to IDEs, or connect external MCP servers as agent skills via the category-grouped marketplace, which reports availability states and supports per-connection OAuth client credentials (write-only, encrypted at rest).
 
 ## Features at a glance
 
 - **Hybrid RAG** — vector + PostgreSQL FTS (RRF), source citations, document upload (PDF/MD/CSV/DOCX/XLSX/PPTX, YouTube transcripts), up to 5 documents attached per chat message (persistent until removed), and PNG/JPEG/WEBP/TIFF images ingested as OCR-to-text rather than embedded directly
-- **ReAct agent** — reason-then-act orchestrator with built-in skills (`rag_search`, `workspace_memory`, `document_temp_process`) and pluggable MCP tools
+- **ReAct agent** — reason-then-act orchestrator with built-in skills (`rag_search`, `memory_search`, `web_search`, `workspace_memory`, `document_temp_process`, `wiki_query`, `wiki_write`) and pluggable MCP tools
+- **Web search** — the `web_search` skill backed by self-hosted SearXNG (or Tavily), off by default behind `ALLOW_WEB_SEARCH`; admin connectivity test with closed error-code taxonomy and sanitized diagnostics
+- **MCP marketplace** — category-grouped catalog with honest availability states (`available`, `partner_gated`, `self_hosted`, `unavailable`), per-connection OAuth client credentials, and typed connection diagnostics with reconnect
 - **Usage & cost quotas** — per-user/group token quotas with an hourly reset sweep, a hold-and-settle cost-quota engine (`QuotaBalance`/`QuotaHold`) settling €-in-cents at the usage seam, a named-plan tier catalog (`QUOTA_COST_TIERS`), and a kind-based token metering wall (reserve-before-call, exact true-up at settle); per-model cost accounting with per-currency cost endpoints
 - **Chat connectors** — inbound chat channels: Telegram (webhook/polling), Discord (Gateway), Slack (Events API + HMAC verify), WhatsApp Cloud API — the four platform adapters are in-tree in the community build behind the shared `PlatformAdapter` contract, configured through the admin API
 - **RBAC** — 49 permissions, 16 menu sections, workspace + project access grants, IDOR prevention
@@ -35,6 +38,7 @@ Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access con
 - **Custom skills** — `/slug-skill` invocable prompt skills with workspace scoping and a `max_skills` freemium limit (community 3, enterprise unlimited)
 - **Document DLP** — async per-workspace PII scan with numbered placeholders, AES-256-GCM encrypted originals, and permission-gated unmask (`dlp:unmask`)
 - **Security hardening** — image OCR is bounded before decode (≤40 MP, ≤256 MiB decoded raster, fail-closed) and configuration failures return a generic `503` without leaking internals; production dependencies are kept patched, with `pnpm deps:check:audit` reporting zero high/critical production advisories
+- **Admin diagnostics** — `SHOW_SERVER_ERRORS` (admin-only, default OFF) adds a sanitized `code`/`detail` from closed taxonomies to signed-in chat and message-edit error responses, never persisted and never shown to widget users
 - **OCR** — in-process tesseract.js OCR for image-based PDFs, scanned documents, and uploaded PNG/JPEG/WEBP/TIFF images (OCR-to-text only, never direct image embedding) by default (air-gapped), with an optional Ollama vision-model engine for higher quality
 - **Synthesis pipeline** — multi-document synthesis with contradiction detection, budget tracking, and selective approval
 - **Backups** — scheduled and on-demand, encrypted, with retention policies (Enterprise)
@@ -133,6 +137,7 @@ flowchart LR
   Agent --> COL[Collector<br/>parse · chunk · embed]
   COL --> VDB
   Agent --> MCP[MCP tools<br/>external servers]
+  Agent --> WEB[web_search<br/>SearXNG · Tavily]
   API -->|SSE token| FE
   API --> WH[Webhooks<br/>HMAC-SHA256]
   API --> PUSH[Web Push · VAPID]
@@ -166,6 +171,7 @@ Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Embeddings | HuggingFace Transformers v4 (local, default) · Ollama · OpenAI |
 | LLM | Ollama (local) · OpenAI · Anthropic · OpenRouter · Gemini + OpenAI-compatible presets |
 | Image generation | OpenAI-compatible images · Gemini · local A1111 — raw HTTP adapters, no image SDK |
+| Web search | Self-hosted SearXNG (pinned, internal compose service only) · Tavily — `ALLOW_WEB_SEARCH` hard gate |
 | Auth | JWT + bcrypt, HMAC-SHA256 API keys (`sk-` prefix), RBAC middleware |
 | Streaming | SSE via `@microsoft/fetch-event-source` |
 | Monorepo | pnpm workspaces (pnpm 12.30.1 pinned via `packageManager`) + Turborepo |
@@ -184,7 +190,7 @@ Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | [docs/USAGE.md](docs/USAGE.md) | Feature guide (chat, documents, widgets, MCP, settings) |
 | [docs/ADMIN.md](docs/ADMIN.md) | RBAC, roles, license management, admin tasks |
 | [docs/CONNECTORS.md](docs/CONNECTORS.md) | Connector tools (Drive/Graph/Gmail) + chat connectors setup guide |
-| [docs/MCP_MARKETPLACE.md](docs/MCP_MARKETPLACE.md) | MCP marketplace catalog, install flow, and pre-install probe |
+| [docs/MCP_MARKETPLACE.md](docs/MCP_MARKETPLACE.md) | MCP marketplace catalog (category-grouped, availability states), install flow, and pre-install probe |
 | [docs/CUSTOM_SKILLS.md](docs/CUSTOM_SKILLS.md) | Custom prompt skills — scoping, `/slug` invocation, and the `max_skills` limit |
 | [docs/WIDGET.md](docs/WIDGET.md) | Embeddable widget integration guide |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Architecture deep dive |
@@ -192,6 +198,7 @@ Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | [docs/API.md](docs/API.md) | API reference |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Full configuration |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Deployment guide |
+| [docs/SEARXNG.md](docs/SEARXNG.md) | Self-hosted SearXNG deployment, secret, admin test, error codes, backup and upgrade runbook |
 | [docs/MIGRATION_SAFETY.md](docs/MIGRATION_SAFETY.md) | Additive-only migration policy, audit gate, and restore safety |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Development setup |
 | [docs/TESTING.md](docs/TESTING.md) | Testing guide |
@@ -214,13 +221,15 @@ The server image compiles the native RRF addon in a digest-pinned `rust:1.99-alp
 
 Full guide (multi-container Compose, single-container all-in-one for air-gapped environments, Coolify stack, dev overrides): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
+Both compose files also ship an optional internal `searxng` service backing the self-hosted `web_search` skill: pinned image, config versioned in `docker/searxng/`, `expose` only (never a published port or public domain), and not a hard dependency of the server. Runbook: [docs/SEARXNG.md](docs/SEARXNG.md).
+
 Community one-click Coolify Service template — six services (`frontend`, `server`, `collector`, `widget`, `postgres`, `redis`) with pinned prebuilt GHCR images and no build context: [templates/compose/simmetric-chat.yaml](templates/compose/simmetric-chat.yaml); operator runbook in [docs/COOLIFY_TEMPLATE.md](docs/COOLIFY_TEMPLATE.md).
 
 Horizontal scaling (N server instances behind a load balancer with shared Postgres + Redis, SSE fan-out, pg-boss job queue): [docs/SCALING.md](docs/SCALING.md).
 
 ## Configuration
 
-The repo-root `.env` is the **single runtime config file** (the per-package `.env` override layer was removed): copy `.env.example` to `.env` and fill in the bootstrap secrets (`JWT_SECRET`, `COLLECTOR_SECRET` for the server and `WIDGET_API_KEY` for the widget service, plus a base64 32-byte `API_KEY_HMAC_SECRET`; optional `ENCRYPTION_KEY`, `REDIS_URL`, `LICENSE_KEY`). The root `.env.example` documents every schema key of every package, organized in per-package sections with `[server]`/`[collector]`/`[widget]` applicability markers. Packages load the root file via a zero-dependency loader in `@simmetric-chat/shared` (marker-walk discovery up to the repo root). Precedence: `process.env` > root `.env` > code default. The server refuses to boot without `JWT_SECRET` and `COLLECTOR_SECRET` (Zod `.min(1)`); the widget service refuses to boot without `WIDGET_API_KEY`; `ENCRYPTION_KEY` is required when `NODE_ENV=production`. `API_KEY_HMAC_SECRET` is optional in the schema but **fatal at boot whenever `WIDGET_API_KEY` is set**: `seedWidgetApiKey()` mints the widget service key by HMAC at startup, so a missing or wrongly sized secret aborts the process (generate it with `openssl rand -base64 32`). `DATABASE_URL` has a code default and `LICENSE_KEY` is optional (absent = Community build). Runtime configuration precedence: `ALWAYS_READONLY` infra keys are ENV-only; every other UI-editable setting resolves DB > ENV > default.
+The repo-root `.env` is the **single runtime config file** (the per-package `.env` override layer was removed): copy `.env.example` to `.env` and fill in the bootstrap secrets (`JWT_SECRET`, `COLLECTOR_SECRET` for the server and `WIDGET_API_KEY` for the widget service, plus a base64 32-byte `API_KEY_HMAC_SECRET`; optional `ENCRYPTION_KEY`, `REDIS_URL`, `LICENSE_KEY`). The root `.env.example` documents every schema key of every package, organized in per-package sections with `[server]`/`[collector]`/`[widget]` applicability markers. Packages load the root file via a zero-dependency loader in `@simmetric-chat/shared` (marker-walk discovery up to the repo root). Precedence: `process.env` > root `.env` > code default. The server refuses to boot without `JWT_SECRET` and `COLLECTOR_SECRET` (Zod `.min(1)`); the widget service refuses to boot without `WIDGET_API_KEY`; `ENCRYPTION_KEY` is required when `NODE_ENV=production`. `API_KEY_HMAC_SECRET` is optional in the schema but **fatal at boot whenever `WIDGET_API_KEY` is set**: `seedWidgetApiKey()` mints the widget service key by HMAC at startup, so a missing or wrongly sized secret aborts the process (generate it with `openssl rand -base64 32`). `DATABASE_URL` has a code default and `LICENSE_KEY` is optional (absent = Community build). `ALLOW_WEB_SEARCH` (default `false`) is the hard gate for the `web_search` skill; its backend is `SEARXNG_URL` (default `http://localhost:8888`, set to the internal `http://searxng:8080` by both compose files; a `SystemConfig` `searxng_url` row overrides it) plus `SEARXNG_SECRET` for the SearXNG container. Runtime configuration precedence: `ALWAYS_READONLY` infra keys are ENV-only; every other UI-editable setting resolves DB > ENV > default.
 
 Full details: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 

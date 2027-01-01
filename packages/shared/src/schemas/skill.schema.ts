@@ -215,6 +215,9 @@ export const updateSkillSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
     description: z.string().min(1).max(2000).optional(),
+    // The editor re-submits the create-shaped draft, which includes the
+    // prompt-mode literal; strict() otherwise rejected every save with 400.
+    skillMode: z.literal("prompt").optional(),
     config: promptSkillConfigSchema.optional(),
     inputSchema: skillInputSchemaSchema.optional(),
     scope: skillScopeSchema.optional(),

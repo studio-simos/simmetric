@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { PageHeader } from "@/components/layout/page-header";
 
 /**
  * The layout every create/edit form page shares: the same header as the list
@@ -24,14 +24,12 @@ export function FormPage(props: {
   footer?: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={props.items} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 pt-4 pb-12">
         {/* The breadcrumb already carries the page's <h1>; the title in the
             column is the fuller form name, so it must not compete with it. */}
         <div className="space-y-1">

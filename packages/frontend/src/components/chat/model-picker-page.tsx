@@ -9,9 +9,9 @@ import { toast } from "sonner";
 import { Check } from "lucide-react";
 
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { ModelLocalityBadge } from "@/components/chat/model-locality-badge";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMounted } from "@/hooks/use-mounted";
@@ -66,14 +66,12 @@ export function ModelPickerPage() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("model.picker.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pt-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("model.picker.subtitle")}</p>
 
         {modelsQuery.isLoading ? (

@@ -80,6 +80,18 @@ describe("getOllamaClient method-wrapper coverage (D-03)", () => {
     expect(payload).not.toContain("user@example.com");
   });
 
+  it("client.chat -cloud variant tag on a local daemon → kind=online (isCloud-first)", async () => {
+    const client = getOllamaClient("http://ollama:11434", {}, { pipeline: "chat" });
+    const p = client.chat({
+      model: "deepseek-v4.1-flash:1017-cloud",
+      messages: [{ role: "user", content: "hello there" }],
+      stream: false,
+    } as never);
+    void p.catch(() => {});
+    await new Promise((r) => setImmediate(r));
+    expect(rowKinds()).toEqual(["online"]);
+  });
+
   it("client.generate on a REMOTE ollama URL → kind=online", async () => {
     const client = getOllamaClient("https://ollama.example.com", {}, { pipeline: "other" });
     const p = client.generate({ model: "m", prompt: "x" } as never);

@@ -163,9 +163,9 @@ describe("normalizeMcpOauthProviders contract", () => {
 
     expect(result).toEqual({
       providers: [
-        { id: "google", configured: true },
-        { id: "microsoft", configured: true },
-        { id: "slack", configured: false },
+        { id: "google", configured: true, requiresSecret: true },
+        { id: "microsoft", configured: true, requiresSecret: true },
+        { id: "slack", configured: false, requiresSecret: true },
       ],
       scopeOptions: {
         google: ["openid", "email"],
@@ -175,7 +175,7 @@ describe("normalizeMcpOauthProviders contract", () => {
       desktop: { redirectUriConfigured: true },
     });
     for (const provider of result.providers) {
-      expect(Object.keys(provider).sort()).toEqual(["configured", "id"]);
+      expect(Object.keys(provider).sort()).toEqual(["configured", "id", "requiresSecret"]);
     }
     const serialized = JSON.stringify(result);
     for (const needle of [

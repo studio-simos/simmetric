@@ -6,9 +6,9 @@
 
 ## 1. Scope and method
 
-Audited range: `v0.40.0..HEAD`, the v0.41 milestone.
+Audited range: `v0.40.0..v0.41.0`, the v0.41 milestone. The audit is frozen at the `v0.41.0` tag; later development commits on `HEAD` (the v0.42 line) are outside its scope.
 
-The new-endpoint set was derived from `git diff v0.40.0..HEAD` over every Express `Router` registration (`<router>.<method>`, including `all`/`options`/`head` and `router.route(...).<method>`) in `packages/server/src/routes/*.ts`: 19 registrations were added and 0 removed. Each added registration was mapped to its mount in `packages/server/src/index.ts`, its effective middleware chain (route-level middleware plus preceding same-router `use` calls, with path-scoped uses applied only to matching route prefixes), its handler markers for handler-level guard classes and its license class. The resulting 19-entry set is frozen as the static manifest in `packages/server/src/__tests__/rbacRouteInventory.test.ts`; the gate does not depend on `git diff` at runtime.
+The new-endpoint set was derived from `git diff v0.40.0..v0.41.0` over every Express `Router` registration (`<router>.<method>`, including `all`/`options`/`head` and `router.route(...).<method>`) in `packages/server/src/routes/*.ts`: 19 registrations were added and 0 removed. Each added registration was mapped to its mount in `packages/server/src/index.ts`, its effective middleware chain (route-level middleware plus preceding same-router `use` calls, with path-scoped uses applied only to matching route prefixes), its handler markers for handler-level guard classes and its license class. The resulting 19-entry set is frozen as the static manifest in `packages/server/src/__tests__/rbacRouteInventory.test.ts`; the gate does not depend on `git diff` at runtime.
 
 This audit covers only the 19 new endpoints. Pre-v0.41 routes are not re-audited. Existing routes whose middleware chain or RBAC handler-level access check changed during the milestone are recorded in section 3 with their existing domain test evidence, without re-auditing them. Changes confined to non-RBAC authentication policy (such as the LDAP login core-MFA refusal arms in `routes/authLdapComposite.ts`) are out of scope for this RBAC audit. The guard-class taxonomy, the license-none rationale and the lockout/mode-gate note follow the section 2 matrix.
 
@@ -127,7 +127,7 @@ Observed evidence from the final tree (measured 2026-12-25):
   - `apiKeyService.test.ts` — 14/14 passed
   - `apiKeyMiddlewareCap.test.ts` — 6/6 passed
   - `rbac.test.ts` — 15/15 passed
-- Community suite count (the CI command over `packages/server/src/__tests__/*.test.ts` and `packages/frontend/src/**/*.test.{ts,tsx}`): **13455** test declarations, under the CI cap **13789**.
+- Community suite count (the CI command over `packages/server/src/__tests__/*.test.ts` and `packages/frontend/src/**/*.test.{ts,tsx}`): **13455** test declarations, under the CI cap **14241**.
 - No Prisma migration was added in Phase 283, and `docs/MIGRATION_AUDIT.md` is unchanged by this phase.
 
 `pnpm check:docs` is green after the final edit.

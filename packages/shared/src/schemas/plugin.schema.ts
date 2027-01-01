@@ -572,6 +572,18 @@ export const frontendModuleEntrySchema = z
     feature: z.enum(FEATURE_FLAGS).optional(),
     /** Ascending within a slot; ties break on `id`. */
     order: z.number().optional(),
+    /**
+     * Breadcrumb parent render hint for a plugin page (D-06). Optional so
+     * `seamVersion` stays 1: old consumers ignore it. The host links to it
+     * only when the parent entry survives the server-filtered manifest.
+     */
+    breadcrumbParent: z
+      .object({
+        routePath: z.string().min(1).startsWith("/"),
+        labelKey: z.string().min(1).optional(),
+        labels: z.record(z.string(), z.string()).optional(),
+      })
+      .optional(),
   })
   .superRefine((entry, ctx) => {
     // quick 261026-shg — TWO slots carry a route: `app.route` mounts a page,

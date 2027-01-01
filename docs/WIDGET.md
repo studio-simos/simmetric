@@ -51,7 +51,7 @@ packages/widget/
 │ │ └── useTriggers.ts # Trigger logic for widget events
 │ ├── config/
 │ │ └── env.ts # Zod-validated env vars
-│ └── __tests__/ # 34 test files
+│ └── __tests__/ # 35 test files
 ├── vite.widget.config.mts # Vite config for IIFE bundle (CSS inlined)
 └── postcss.config.js # PostCSS config
 ```
@@ -69,7 +69,7 @@ Add the container element and the loader script to your website HTML:
 <script src="https://your-simmetric-chat.com/widget/WIDGET_ID.js" data-target="sc-widget"></script>
 ```
 
-The loader reads the id from the container's `data-widget-id` and mounts the iframe into the element named by the script's `data-target` attribute — both are required; a `?widgetId=` query string on `/widget/loader.js` is not a supported form and will not boot the widget. The same snippet is produced by the in-app embed settings panel. The loader also applies the same desktop fixed-overlay rule (clamped 400×600 box, `z-index: 9999`) to `.simmetric-widget-embed` for bare containers such as the WordPress plugin's markup, keeps the mobile full-bleed rule below 480px, and places the container corner (left or right) according to the widget's configured position. The script is first-party (same deployment as the API), so the generated snippet carries no `integrity` hash — SRI is only meaningful if you re-host `WIDGET_ID.js` behind a CDN or proxy, in which case pin your own hash and keep `crossorigin="anonymous"`. For WordPress sites, the standalone plugin repository `../simmetric-wordpress` (GPL-2.0-or-later) packages the same embed as a Gutenberg block and a `[simmetric_chat]` shortcode.
+The loader reads the id from the container's `data-widget-id` and mounts the iframe into the element named by the script's `data-target` attribute — both are required; a `?widgetId=` query string on `/widget/loader.js` is not a supported form and will not boot the widget. `data-widget-id` must be the widget's own ID (the value generated in the widget's Embed settings): the legacy workspace-keyed fallback was removed, so a snippet that still carries a workspace ID answers `404` and must be replaced with the widget's current snippet re-copied from Settings → Embed. The same snippet is produced by the in-app embed settings panel. The loader also applies the same desktop fixed-overlay rule (clamped 400×600 box, `z-index: 9999`) to `.simmetric-widget-embed` for bare containers such as the WordPress plugin's markup, keeps the mobile full-bleed rule below 480px, and places the container corner (left or right) according to the widget's configured position. The script is first-party (same deployment as the API), so the generated snippet carries no `integrity` hash — SRI is only meaningful if you re-host `WIDGET_ID.js` behind a CDN or proxy, in which case pin your own hash and keep `crossorigin="anonymous"`. For WordPress sites, the standalone plugin repository `../simmetric-wordpress` (GPL-2.0-or-later) packages the same embed as a Gutenberg block and a `[simmetric_chat]` shortcode.
 
 ### Two-step embedding flow
 
@@ -346,7 +346,7 @@ This protocol was introduced as `simmetric:*` during the v1.0 rename. There is *
 
 ## Testing
 
-34 test files in `packages/widget/src/__tests__/` (key suites below):
+35 test files in `packages/widget/src/__tests__/` (key suites below):
 
 | Test | Coverage |
 |------|----------|

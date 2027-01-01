@@ -19,6 +19,12 @@ export interface FilterContext {
   message: string;
   /** Chat ID — for audit logging. */
   chatId: string;
+  /**
+   * Phase 291 (code-review WR-04): request correlation id for metadata-only
+   * degrade logs emitted inside filter plugins. Additive-optional — direct
+   * plugin callers without a request keep the key omitted/undefined.
+   */
+  requestId?: string;
   /** Workspace ID — for workspace-scoped operations. */
   workspaceId: string;
   /** User ID — for audit logging. */

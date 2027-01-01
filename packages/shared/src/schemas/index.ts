@@ -68,8 +68,8 @@ export type {
 export { bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema, documentAclSchema, documentAclModeSchema, documentAclRoleSchema } from "./document.schema";
 export type { DocumentAclMode, DocumentAclRole, DocumentAclInput } from "./document.schema";
 
-export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, languagePolicySchema, avatarCapSchema, adminPrivacySettingSchema, adminPrivacyModeSchema } from "./config.schema";
-export type { ConfigKey, SetConfigInput, LanguagePolicyInput, AvatarCapInput, AdminPrivacySettingInput, AdminPrivacyMode } from "./config.schema";
+export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, webSearchTestSchema, languagePolicySchema, avatarCapSchema, adminPrivacySettingSchema, adminPrivacyModeSchema, showServerErrorsSettingSchema, resolveShowServerErrors, resolveDlpEnabledValue } from "./config.schema";
+export type { ConfigKey, SetConfigInput, LanguagePolicyInput, AvatarCapInput, AdminPrivacySettingInput, AdminPrivacyMode, ShowServerErrorsSettingInput } from "./config.schema";
 
 // Phase 279 (SEC-01..04) — core TOTP MFA request + policy contracts.
 export {
@@ -261,7 +261,7 @@ export type {
 export { synthesisApproveRejectSchema, synthesisTriggerSchema, renameSynthesisRunSchema } from "./synthesis.schema";
 export type { SynthesisPreview, SynthesisConfidence } from "./synthesis.schema";
 
-export { IngestResponseSchema, IngestStatusCallbackSchema, ReembedRequestSchema, WikiPagesIngestSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, archivePageParseCallbackSchema, RagMetadataFilterSchema, MAX_RAG_DOCUMENT_IDS } from "./ingest.schema";
+export { IngestResponseSchema, IngestStatusCallbackSchema, ReembedRequestSchema, WikiPagesIngestSchema, workspaceCollectionRenameSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, archivePageParseCallbackSchema, RagMetadataFilterSchema, MAX_RAG_DOCUMENT_IDS } from "./ingest.schema";
 export type { HybridSearchFilters } from "./ingest.schema";
 
 export { createUploadDraftSchema, createUploadDraftUrlSchema, assignDraftSchema, cancelDraftLegSchema, renameUploadSchema, DEFAULT_UPLOAD_SIZE_MB, setUploadSizeLimit } from "./uploadDraft.schema";
@@ -278,6 +278,9 @@ export { createMemorySchema, updateMemorySchema, memoryIdParamSchema, memoryExpo
 // extraction LLM output and the Prisma write path).
 export { memoryOpsSchema, validateMemoryOperations } from "./memory.schema";
 export type { MemoryOp } from "./memory.schema";
+
+// Audit fix — memory semantic index sync (server → collector).
+export { memoryIndexSyncSchema } from "./memory.schema";
 
 // Phase 98 (POST-01 D-06) — auto tags + follow-up suggestion LLM JSON validation.
 // Phase 157 (CSW-12 D-08) — batched title + tags + follow-up LLM JSON validation.

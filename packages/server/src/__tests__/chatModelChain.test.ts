@@ -523,6 +523,22 @@ describe("buildFallbackConfig — provider-first resolution (CR-02)", () => {
     );
     expect(empty.baseUrl).toBe("http://ollama:11434");
   });
+
+  it("marks -cloud tag models as cloud (isLocal false) and plain local models as local", () => {
+    const cloud = buildFallbackConfig(
+      { ...baseEnv, LLM_PROVIDER: "ollama" } as unknown as Env,
+      "deepseek-v4.1-flash:1017-cloud",
+      0.7,
+    );
+    expect(cloud.isLocal).toBe(false);
+
+    const local = buildFallbackConfig(
+      { ...baseEnv, LLM_PROVIDER: "ollama" } as unknown as Env,
+      "qwen2.5:7b",
+      0.7,
+    );
+    expect(local.isLocal).toBe(true);
+  });
 });
 
 describe("orchestrator delegates to the shared model chain", () => {

@@ -94,6 +94,7 @@ export const settingsGroups: SettingsGroup[] = [
       item("manutenzione"),
       item("configurazione-env"),
       item("parametri-runtime"),
+      item("diagnostica"),
       item("backup"),
       item("dati-chat"),
       item("immagini"),

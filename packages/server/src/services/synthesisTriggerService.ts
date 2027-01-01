@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { logEvent } from "./eventLogService";
+import { resolveArchiveOrganizationId } from "./archiveOrg";
 
 const ACCUMULATION_WINDOW_MS = 10 * 60 * 1000; // 10 minutes (D-04)
 const COOLDOWN_DURATION_MS = 60 * 60 * 1000;   // 1 hour (D-03)
@@ -110,6 +111,9 @@ export async function onOcrJobCompleted(
     const newRun = await prisma.synthesisRun.create({
       data: {
         archiveId,
+        // Audit fix: inherit the archive's org explicitly (the column defaults
+        // to DEFAULT_ORG_ID, which hid the row from its own tenant).
+        organizationId: await resolveArchiveOrganizationId(archiveId),
         status: "PENDING",
         createdBy: userId,
         previewJson: {

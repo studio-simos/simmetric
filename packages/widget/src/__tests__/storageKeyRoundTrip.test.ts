@@ -259,11 +259,16 @@ describe("session create/rotation chat invalidation (261027-jsr)", () => {
     );
   });
 
-  it("rotateAndRetry never clears the in-flight chatId — the retry continues the same conversation", () => {
+  it("audit fix: rotateAndRetry clears the in-flight chatId and retries with a fresh chat", () => {
+    // The server answers 404 chat_not_found when the supplied chatId's
+    // widgetSessionId differs from the new session — retrying with the old
+    // session's chatId never reached the model. The retry must drop it.
     const rotateStart = hookSource.indexOf("const rotateAndRetry = async");
     expect(rotateStart).toBeGreaterThanOrEqual(0);
     const rotateEnd = hookSource.indexOf("abortRef.current = null;", rotateStart);
     expect(rotateEnd).toBeGreaterThan(rotateStart);
-    expect(hookSource.slice(rotateStart, rotateEnd)).not.toContain("setChatId(");
+    const slice = hookSource.slice(rotateStart, rotateEnd);
+    expect(slice).toContain("setChatId(null)");
+    expect(slice).toContain("runStream(true)");
   });
 });

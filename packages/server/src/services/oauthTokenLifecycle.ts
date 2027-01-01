@@ -82,7 +82,7 @@ export async function exchangeAuthorizationCode(
   if (def.usesPkce) {
     body.code_verifier = params.verifier;
   }
-  if (def.id === "microsoft") {
+  if (def.sendScopeOnToken === true) {
     body.scope = params.scopes.join(" ");
   }
   const res = await fetchToken(def, body);
@@ -140,7 +140,7 @@ export async function refreshAccessToken(
     client_secret: params.clientSecret,
     refresh_token: params.refreshToken,
   };
-  if (def.id === "microsoft") {
+  if (def.sendScopeOnToken === true) {
     body.scope = params.scopes.join(" ");
   }
   const res = await fetchToken(def, body);

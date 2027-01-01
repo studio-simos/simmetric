@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { slugify } from "../utils/slugify";
+import { deleteWikiVectors, indexWikiPage } from "./wikiEmbeddingService";
 import { logEvent } from "./eventLogService";
 import matter from "gray-matter";
 import { simpleGit } from "simple-git";
@@ -587,6 +588,17 @@ export async function updatePage(
   // Propagate wikilink renames after the main page update
   let renamePropagated = 0;
   if (slugChanged) {
+    // Audit fix: refresh the page's vectors so their pageSlug metadata tracks
+    // the new slug (content hash is unchanged, so force the re-dispatch).
+    try {
+      await indexWikiPage(archiveId, updated.id, newSlug, updated.title, updated.bodyText, undefined, true);
+    } catch (err: unknown) {
+      logger.warn("[archive] Vector reindex after rename failed (best-effort)", {
+        archiveId,
+        pageId: updated.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     try {
       const { propagateRename } = await import("./archiveBacklinkService");
       renamePropagated = await propagateRename(archiveId, slug, newSlug, userId);
@@ -648,6 +660,13 @@ export async function deleteGeneratedPages(
   // commit must not land between them.
   await withPageLock(archiveId, category, async () => {
     await prisma.archivePage.deleteMany({ where: { archiveId, category } });
+
+    // Audit fix: purge the hard-deleted pages' vectors (the wiki-graph re-run
+    // deletes prior generated pages — their vectors otherwise linger in the
+    // wiki_pages collection and keep answering searches).
+    for (const p of prior) {
+      await deleteWikiVectors(p.id);
+    }
 
     // File + git cleanup — best-effort. A failure here MUST NOT throw; the DB
     // delete is the load-bearing step. Mirrors deletePage:566-580 but bulk.
@@ -733,6 +752,10 @@ export async function deletePage(archiveId: string, slug: string) {
       where: { id: existing.id },
       data: { deletedAt: new Date() },
     });
+
+    // Audit fix: purge the page's vectors — a soft-deleted page must not keep
+    // answering wiki searches (best-effort, never blocks the delete).
+    await deleteWikiVectors(existing.id);
 
     // Remove the .md file from disk
     const archive = await prisma.archive.findFirst({

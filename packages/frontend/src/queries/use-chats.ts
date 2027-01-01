@@ -188,6 +188,28 @@ export function useChatMessages(workspaceId: string | null, chatId: string | nul
   });
 }
 
+/**
+ * Single-chat summary for deep-link resolution. Audit fix: the sidebar list is
+ * paginated (100 per page), so a link to an older chat resolves directly via
+ * GET /workspaces/:workspaceId/chats/:chatId instead of being declared missing.
+ */
+export function useChat(workspaceId: string | null, chatId: string | null) {
+  return useQuery<ChatSummary, ApiError | Error>({
+    queryKey: queryKeys.chats.detail(workspaceId ?? "", chatId ?? ""),
+    queryFn: async () => {
+      const normalizers = await wasmOrLoadError();
+      const raw = await apiGet<unknown>(`/workspaces/${workspaceId ?? ""}/chats/${chatId ?? ""}`);
+      const list = normalizers.normalizeChatList(Array.isArray(raw) ? raw : [raw]) as ChatSummary[];
+      const chat = list[0];
+      if (!chat) throw new Error("Invalid chat payload");
+      return chat;
+    },
+    enabled: Boolean(workspaceId && chatId) && hasToken(),
+    retry: false,
+    staleTime: 10_000,
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /*  Chat mutations                                                     */
 /* ------------------------------------------------------------------ */

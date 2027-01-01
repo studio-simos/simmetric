@@ -6,7 +6,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
-import { getSetting } from "./systemConfigService";
+import { isDlpEnabled } from "./dlpEnabledService";
 import { countByType, getDlpBypassRoles, type DlpMatchCount } from "../filters/plugins/dlp";
 import { scanContentAsync } from "./dlpFilter";
 import { logEvent } from "./eventLogService";
@@ -561,8 +561,8 @@ interface DlpGateResult {
 
 /**
  * Deterministic DLP step shared by preview and confirm. Mirrors the chat
- * inlet gate: active only when DLP_ENABLED is "true" and the caller holds no
- * bypass role. Scans every message of each non-empty parsed chat, replaces
+ * inlet gate: active only when DLP_ENABLED resolves enabled through the
+ * single shared isDlpEnabled() resolver and the caller holds no bypass role. Scans every message of each non-empty parsed chat, replaces
  * matched content with `redactedText`, and aggregates `{ type, count }`
  * counts sorted by type. Never carries matched text or content out.
  */
@@ -572,10 +572,12 @@ async function applyDlpImportGate(
 ): Promise<DlpGateResult> {
   const perChatCounts: DlpMatchCount[][] = parsedChats.map(() => []);
 
-  // Fail closed (mirrors the chat inlet): a config read error must abort the
-  // preview/confirm request instead of silently disabling DLP scanning.
-  const setting = await getSetting("DLP_ENABLED");
-  if (setting?.value !== "true") {
+  // Fail-safe (mirrors the chat inlet, D-05/D-07): the resolver treats a
+  // config read failure as enabled — scanning and redaction stay active and
+  // the failure is logged metadata-only (code=dlp.enabled_read) — so an
+  // unreadable setting never rejects the preview/confirm request and never
+  // silently disables masking.
+  if (!(await isDlpEnabled())) {
     return { active: false, perChatCounts, totalMatches: 0 };
   }
 
@@ -730,7 +732,7 @@ export async function importChats(
   userId: string,
   data: unknown,
   format: string,
-  options?: { userRoles?: string[] },
+  options?: { userRoles?: string[]; organizationId?: string },
 ): Promise<{ imported: number; skipped: number }> {
   let parsedChats: ParsedChat[];
   const dataArray = resolveImportItems(data, format);
@@ -814,11 +816,17 @@ export async function importChats(
             chatId,
             role: msg.role,
             content: msg.content,
+            // Explicit org stamp: tenant-scoped reads filter ChatMessage by
+            // organizationId — the schema @default hid imported chats in
+            // every non-default org.
+            ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
             createdAt: messageCreatedAt,
-            // D-03: same metadata.model key the export reads.
+            // Audit fix: persist `modelUsed` (the key assistant rows written by
+            // chat.ts carry and the UI renders); the export still reads
+            // `modelUsed ?? model` for legacy imported rows.
             metadata:
               typeof msg.model === "string" && msg.model.length > 0
-                ? JSON.stringify({ model: msg.model })
+                ? JSON.stringify({ modelUsed: msg.model })
                 : null,
           },
         });
@@ -834,6 +842,7 @@ export async function importChats(
               folderId,
               // Phase 274 (D-03): deterministic owner stamp — the importing user.
               createdBy: userId,
+              ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
               createdAt: chatCreatedAt,
               updatedAt: chatUpdatedAt,
             },

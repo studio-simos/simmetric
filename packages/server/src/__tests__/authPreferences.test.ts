@@ -64,7 +64,16 @@ describe("Phase 208 auth policy helpers (AUTH-02/D-13/D-14)", () => {
   });
 
   describe("isSelfRegistrationEnabled (CLOUD-05/D-13)", () => {
-    it("default tier keeps the existing open default", async () => {
+    it("default tier resolves false (Phase 288 D-02: shared default flipped to false)", async () => {
+      expect(await isSelfRegistrationEnabled()).toBe(false);
+    });
+
+    it("DB 'true' opens registration without reboot", async () => {
+      delete process.env.ALLOW_REGISTRATION;
+      mockedPrisma.systemConfig.findFirst.mockResolvedValueOnce({
+        key: "ALLOW_REGISTRATION",
+        value: "true",
+      });
       expect(await isSelfRegistrationEnabled()).toBe(true);
     });
 

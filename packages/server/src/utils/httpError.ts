@@ -76,6 +76,7 @@ export function sendError(
   code: string,
   message: string,
   details?: unknown,
+  extraFields?: Record<string, unknown>,
 ): void {
   const requestId = res.req?.requestId ?? null;
   res.status(status).json({
@@ -85,6 +86,7 @@ export function sendError(
       ...(details !== undefined && { details }),
       ...(requestId !== null && { requestId }),
     },
+    ...(extraFields ?? {}),
   });
 }
 

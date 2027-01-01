@@ -114,8 +114,34 @@ export function isLocalDestination(url: string): boolean {
 }
 
 /**
- * The LEDGER's online decision (PRIVLOG-01): cloud-relayed (`:cloud`) marks
- * ONLINE even when the transport daemon is local, else URL classification.
+ * True iff the model name is an Ollama cloud-relayed model.
+ *
+ * Ollama cloud models carry a `cloud` tag suffix: the bare `:cloud` tag
+ * (`glm-5.3:cloud`, `deepseek-v4:pro:cloud`) or a `<variant>-cloud` tag
+ * (`gpt-oss:120b-cloud`, `deepseek-v4.1-flash:1017-cloud`). The local daemon
+ * relays these payloads to ollama.com, so every cloud-vs-local classification
+ * (model discovery `isLocal`, privacy ledger, DLP egress, env fallback) must
+ * use THIS predicate — a bare `endsWith(":cloud")` test misclassified the
+ * `-cloud` tags as local/air-gapped.
+ *
+ * Only the final `:`-separated segment (the Ollama tag) is inspected, so a
+ * local model whose name merely contains "cloud" (`my-cloud:latest`) stays
+ * local. A tagless name ending in `-cloud` matches too (fail-safe toward
+ * ONLINE for privacy classification).
+ */
+export function isCloudModelName(model: string | null | undefined): boolean {
+  if (typeof model !== "string") return false;
+  const name = model.trim().toLowerCase();
+  if (!name) return false;
+  const colon = name.lastIndexOf(":");
+  const tag = colon >= 0 ? name.slice(colon + 1) : name;
+  return tag === "cloud" || tag.endsWith("-cloud");
+}
+
+/**
+ * The LEDGER's online decision (PRIVLOG-01): cloud-relayed (`:cloud` /
+ * `-cloud` tag) marks ONLINE even when the transport daemon is local, else
+ * URL classification.
  */
 function isOnlineDestination(url: string, isCloudModel = false): boolean {
   if (isCloudModel) return true;

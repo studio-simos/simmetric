@@ -194,6 +194,12 @@ export default defineConfig(async ({ command, mode, isPreview }): Promise<UserCo
       __SOURCE_CODE_URL__: JSON.stringify(
         process.env["VITE_SOURCE_CODE_URL"] || "https://github.com/studio-simos/simmetric",
       ),
+      // Operational SearXNG page (docs/SEARXNG.md) — forks can point their
+      // build at their own copy with VITE_SEARXNG_DOCS_URL.
+      __SEARXNG_DOCS_URL__: JSON.stringify(
+        process.env["VITE_SEARXNG_DOCS_URL"] ||
+          "https://github.com/studio-simos/simmetric/blob/main/docs/SEARXNG.md",
+      ),
     },
     css: { transformer: "lightningcss" },
     resolve: {

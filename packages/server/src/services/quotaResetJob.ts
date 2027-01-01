@@ -101,28 +101,30 @@ export async function runQuotaResetSweep(now = new Date()): Promise<{ reset: num
         skipped++;
         continue;
       }
-      // Only users with an ACTIVE token quota get swept (D-11): override set,
-      // or a preset configured. resolveTokenQuota implements the D-08 chain;
-      // unlimited/unset → nothing to reset.
+      let handled = false;
+      // Only users with an ACTIVE token quota get the token arm swept (D-11):
+      // override set, or a preset configured. resolveTokenQuota implements the
+      // D-08 chain; unlimited/unset → nothing to reset for tokens. Do NOT
+      // `continue` here: the cost arm below rides the same anchor and must
+      // still run for cost-only users (default QUOTA_TOKEN_DEFAULT is "0").
       const resolution = await resolveTokenQuota(user.id);
-      if (resolution.limit == null) {
-        skipped++;
-        continue;
-      }
-      const result = await resetTokenQuota(user.id, "tokens", "cron", { notBefore: due });
-      if (result.inserted) {
-        reset++;
-        // quick QT-4 (20261006-token-wall): the TOKEN WALL's balance row
-        // reconciles on reset like the cost wall does (buildTokensBalance —
-        // dropped for unlimited, limit/refreshed otherwise).
-        await buildTokensBalance(user.id).catch(() => undefined);
-        logger.info("[quota-reset] Recurring token reset", {
-          userId: user.id,
-          due: due.toISOString(),
-          windowStart: (await windowStart(user.id, "tokens")).toISOString(),
-        });
-      } else {
-        skipped++; // another tick/instance already handled this user
+      if (resolution.limit != null) {
+        const result = await resetTokenQuota(user.id, "tokens", "cron", { notBefore: due });
+        if (result.inserted) {
+          reset++;
+          // quick QT-4 (20261006-token-wall): the TOKEN WALL's balance row
+          // reconciles on reset like the cost wall does (buildTokensBalance —
+          // dropped for unlimited, limit/refreshed otherwise).
+          await buildTokensBalance(user.id).catch(() => undefined);
+          logger.info("[quota-reset] Recurring token reset", {
+            userId: user.id,
+            due: due.toISOString(),
+            windowStart: (await windowStart(user.id, "tokens")).toISOString(),
+          });
+        } else {
+          skipped++; // another tick/instance already handled this user
+        }
+        handled = true;
       }
       // Phase 216 (D-10/COST-05): the COST kind rides the SAME 30-day
       // cadence (one shared resetAnchorDate clock) — an hour-late user with
@@ -142,7 +144,9 @@ export async function runQuotaResetSweep(now = new Date()): Promise<{ reset: num
         } else {
           skipped++; // another tick/instance already handled this user
         }
+        handled = true;
       }
+      if (!handled) skipped++;
     } catch (err: unknown) {
       // Per-row try/catch: one failing user does not abort the sweep
       // (connectorHealthCheckJob per-row doctrine). Message only.

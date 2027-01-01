@@ -23,10 +23,12 @@ import { routeTree } from "@/routeTree.gen";
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
+const toastWarning = vi.fn();
 vi.mock("sonner", () => ({
   toast: {
     success: (message: string) => toastSuccess(message),
     error: (message: string) => toastError(message),
+    warning: (message: string) => toastWarning(message),
   },
 }));
 
@@ -51,6 +53,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   toastSuccess.mockReset();
   toastError.mockReset();
+  toastWarning.mockReset();
   listOptionsSpy.mockReset();
   setToken("jwt");
 });
@@ -100,6 +103,8 @@ interface ConnectionFixture {
   liveStatus: string;
   toolCount: number;
   lastError: string | null;
+  lastErrorCode?: string | null;
+  lastErrorAt?: string | null;
   headers: Record<string, string>;
   authType: string;
   oauthProvider: string | null;
@@ -108,6 +113,9 @@ interface ConnectionFixture {
   tokenExpiresAt: string | null;
   oauthScopes: string[];
   updatedAt: string | null;
+  oauthClientId?: string | null;
+  clientConfigured?: boolean;
+  hasOAuthClientSecret?: boolean;
   credentialsEncrypted?: string;
   oauthError?: string;
 }
@@ -421,16 +429,72 @@ describe("McpConnectionsPage", () => {
     expect(String(toastSuccess.mock.calls[0]?.[0])).toMatch(/4/);
   });
 
-  it("riporta l'errore della prova", async () => {
+  it("riporta l'errore della prova con l'hint localizzato e mai il messaggio grezzo", async () => {
     setup((url) =>
       url === "/api/mcp-connections/c1/test"
-        ? Promise.resolve(ok({ success: false, error: "Connection timed out" }))
+        ? Promise.resolve(
+            ok({
+              success: false,
+              error: "RAW-SERVER-MESSAGE",
+              code: "timeout",
+              hintKey: "ignored",
+            }),
+          )
         : undefined,
     );
     const documenti = await card("Documenti");
     fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
 
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Connection timed out"));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+      ),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-SERVER-MESSAGE");
+  });
+
+  it("in caso di prova fallita senza codice mostra il fallback localizzato", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: false, error: "RAW-SERVER-MESSAGE" }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Connessione non riuscita"),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-SERVER-MESSAGE");
+  });
+
+  it("una prova riuscita con 0 strumenti mostra l'avviso empty_tools", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: true, toolCount: 0, code: "empty_tools" }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() =>
+      expect(toastWarning).toHaveBeenCalledWith(
+        "Il server si è connesso ma non espone alcuno strumento.",
+      ),
+    );
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("una prova riuscita con code empty_tools e toolCount null mostra l'avviso", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: true, toolCount: null, code: "empty_tools" }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() => expect(toastWarning).toHaveBeenCalledTimes(1));
   });
 
   it("elimina una connessione dopo conferma", async () => {
@@ -1071,6 +1135,452 @@ describe("McpConnectionsPage", () => {
     const pending = await card("Perm Pending");
     expect(within(pending).queryByRole("button", { name: "Riprova" })).toBeNull();
     expect(within(pending).queryByRole("button", { name: "Revoca" })).toBeNull();
+  });
+
+  it("mostra il blocco diagnostica con hint, riga tecnica e timestamp", async () => {
+    const at = "2026-12-15T12:00:00.000Z";
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "connect_refused",
+        lastErrorAt: at,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getByText(
+        "Connessione rifiutata. Verifica che il server sia attivo e che la porta sia raggiungibile.",
+      ),
+    ).toBeInTheDocument();
+    const technical = within(row).getByText(/Ultimo errore: Connection refused/);
+    expect(technical.className).toContain("text-muted-foreground");
+    const time = row.querySelector("time");
+    expect(time).not.toBeNull();
+    expect(time?.getAttribute("dateTime")).toBe(at);
+  });
+
+  it("senza ultimo errore non mostra il blocco diagnostica", async () => {
+    setup();
+    const documenti = await card("Documenti");
+    expect(within(documenti).queryByText(/Ultimo errore/)).toBeNull();
+    expect(documenti.querySelector("time")).toBeNull();
+  });
+
+  it("mostra Reconnect solo per le righe consentite", async () => {
+    connections = [
+      defaultConnections()[0]!,
+      defaultConnections()[1]!,
+      oauthRow({ id: "c-none", name: "OAuth None", oauthStatus: "none" }),
+      oauthRow({ id: "c-pending", name: "OAuth Pending", oauthStatus: "pending" }),
+      oauthRow({ id: "c-authorized", name: "OAuth Authorized", oauthStatus: "authorized" }),
+      oauthRow({ id: "c-expiring", name: "OAuth Expiring", oauthStatus: "expiring" }),
+      oauthRow({ id: "c-error", name: "OAuth Error", oauthStatus: "error" }),
+    ];
+    setup();
+
+    expect(
+      within(await card("Documenti")).getByRole("button", { name: "Riconnetti Documenti" }),
+    ).toBeInTheDocument();
+    expect(within(await card("Wiki")).queryByRole("button", { name: /^Riconnetti/ })).toBeNull();
+    expect(within(await card("OAuth None")).queryByRole("button", { name: /^Riconnetti/ })).toBeNull();
+    expect(
+      within(await card("OAuth Pending")).queryByRole("button", { name: /^Riconnetti/ }),
+    ).toBeNull();
+    expect(
+      within(await card("OAuth Authorized")).getByRole("button", {
+        name: "Riconnetti OAuth Authorized",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(await card("OAuth Expiring")).getByRole("button", {
+        name: "Riconnetti OAuth Expiring",
+      }),
+    ).toBeInTheDocument();
+    expect(within(await card("OAuth Error")).queryByRole("button", { name: /^Riconnetti/ })).toBeNull();
+  });
+
+  it("disabilita Reconnect mentre la mutazione è in corso", async () => {
+    let resolveReconnect!: (value: Response) => void;
+    setup((url) =>
+      url === "/api/mcp-connections/c1/reconnect"
+        ? new Promise<Response>((resolve) => {
+            resolveReconnect = resolve;
+          })
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    const button = within(documenti).getByRole("button", { name: "Riconnetti Documenti" });
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((call) => String(call[0]) === "/api/mcp-connections/c1/reconnect"),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(button).toBeDisabled());
+
+    resolveReconnect(ok({ success: true, toolCount: 3 }));
+    await waitFor(() => expect(button).toBeEnabled());
+  });
+
+  it("con codice ma senza messaggio mostra solo l'hint", async () => {
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: null,
+        lastErrorCode: "dns",
+        lastErrorAt: null,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getAllByText(
+        "Non è stato possibile risolvere il nome host. Controlla l'indirizzo del server.",
+      ),
+    ).toHaveLength(1);
+    expect(within(row).queryByText(/Ultimo errore/)).toBeNull();
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("senza codice mostra solo la riga tecnica distruttiva e nessun timestamp", async () => {
+    setup();
+    const row = await card("Wiki");
+    const technical = within(row).getByText("Ultimo errore: Connection refused");
+    expect(technical.className).toContain("text-destructive");
+    expect(technical.className).toContain("break-words");
+    expect(technical.className).not.toContain("text-muted-foreground");
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("con lastErrorAt invalido omette l'elemento time", async () => {
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "timeout",
+        lastErrorAt: "not-a-date",
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getByText(
+        "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(row).getByText(/Ultimo errore: Connection refused/)).toBeInTheDocument();
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("con lastErrorCode sconosciuto normalizzato a null mostra solo la riga tecnica", async () => {
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "made_up_code",
+        lastErrorAt: null,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    const technical = within(row).getByText("Ultimo errore: Connection refused");
+    expect(technical.className).toContain("text-destructive");
+    expect(within(row).queryByText(/made_up_code/)).toBeNull();
+    expect(within(row).queryByText(/errorHint/)).toBeNull();
+    expect(row.querySelector("time")).toBeNull();
+  });
+
+  it("rende un solo blocco diagnostica per riga con hint e riga tecnica", async () => {
+    const at = "2026-12-15T12:00:00.000Z";
+    connections = [
+      {
+        ...defaultConnections()[0]!,
+        lastError: "Connection refused",
+        lastErrorCode: "connect_refused",
+        lastErrorAt: at,
+      },
+    ];
+    setup();
+
+    const row = await card("Documenti");
+    expect(
+      within(row).getAllByText(
+        "Connessione rifiutata. Verifica che il server sia attivo e che la porta sia raggiungibile.",
+      ),
+    ).toHaveLength(1);
+    expect(within(row).getAllByText(/Ultimo errore: Connection refused/)).toHaveLength(1);
+    expect(row.querySelectorAll("time")).toHaveLength(1);
+  });
+
+  it("cliccare Reconnect chiama l'endpoint, mostra reconnected e rilegge gli status", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c1/reconnect" && init.method === "POST") {
+        return Promise.resolve(ok({ success: true, toolCount: 2 }));
+      }
+      return undefined;
+    });
+    const row = await card("Documenti");
+    fireEvent.click(within(row).getByRole("button", { name: "Riconnetti Documenti" }));
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Connessione ristabilita."));
+    await waitFor(() => {
+      const statusCalls = fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === "/api/mcp-connections/statuses",
+      );
+      expect(statusCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("un Reconnect fallito con code mostra l'hint localizzato, mai il messaggio grezzo", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c1/reconnect" && init.method === "POST") {
+        return Promise.resolve(
+          ok({ success: false, code: "connect_refused", error: "RAW-RECONNECT-ERROR" }),
+        );
+      }
+      return undefined;
+    });
+    const row = await card("Documenti");
+    fireEvent.click(within(row).getByRole("button", { name: "Riconnetti Documenti" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Connessione rifiutata. Verifica che il server sia attivo e che la porta sia raggiungibile.",
+      ),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-RECONNECT-ERROR");
+  });
+
+  it("un Reconnect fallito senza code usa reconnectFailed", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c1/reconnect" && init.method === "POST") {
+        return Promise.resolve(ok({ success: false, error: "RAW-RECONNECT-ERROR" }));
+      }
+      return undefined;
+    });
+    const row = await card("Documenti");
+    fireEvent.click(within(row).getByRole("button", { name: "Riconnetti Documenti" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Impossibile riconnettere la connessione."),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-RECONNECT-ERROR");
+  });
+
+  it("un Reconnect con errore HTTP e code chiuso mostra l'hint, altrimenti reconnectFailed", async () => {
+    connections = [
+      { ...defaultConnections()[0]!, id: "c-http-code", name: "Http Code" },
+      { ...defaultConnections()[0]!, id: "c-http-409", name: "Http 409" },
+    ];
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c-http-code/reconnect" && init.method === "POST") {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          statusText: "Error",
+          json: async () => ({ error: { code: "timeout", message: "RAW-HTTP-ERROR" } }),
+        } as Response);
+      }
+      if (url === "/api/mcp-connections/c-http-409/reconnect" && init.method === "POST") {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          statusText: "Conflict",
+          json: async () => ({ error: "Connection is disabled" }),
+        } as Response);
+      }
+      return undefined;
+    });
+
+    fireEvent.click(
+      within(await card("Http Code")).getByRole("button", { name: "Riconnetti Http Code" }),
+    );
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+      ),
+    );
+    expect(toastError).not.toHaveBeenCalledWith("RAW-HTTP-ERROR");
+
+    fireEvent.click(
+      within(await card("Http 409")).getByRole("button", { name: "Riconnetti Http 409" }),
+    );
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Impossibile riconnettere la connessione."),
+    );
+  });
+
+  it("mantiene le classi di wrapping e il nome accessibile univoco per riga", async () => {
+    connections = [
+      { ...defaultConnections()[0]!, id: "c-alfa", name: "Alfa" },
+      {
+        ...defaultConnections()[0]!,
+        id: "c-beta",
+        name: "Beta",
+        lastError: "A very long sanitized connection error message that must wrap",
+        lastErrorCode: "timeout",
+        lastErrorAt: "2026-12-15T12:00:00.000Z",
+      },
+    ];
+    setup();
+
+    const alfa = await card("Alfa");
+    const beta = await card("Beta");
+    const alfaButton = within(alfa).getByRole("button", { name: "Riconnetti Alfa" });
+    const betaButton = within(beta).getByRole("button", { name: "Riconnetti Beta" });
+    expect(alfaButton).not.toBe(betaButton);
+    expect(alfaButton.parentElement?.className).toContain("flex-wrap");
+    expect(betaButton.parentElement?.className).toContain("flex-wrap");
+    expect(beta.querySelector("p.mt-1.break-all")?.className).toContain("break-all");
+
+    const hint = within(beta).getByText(
+      "Connessione scaduta per timeout. Controlla la rete o lo stato del server.",
+    );
+    expect(hint.className).toContain("break-words");
+    const technical = within(beta).getByText(/Ultimo errore:/);
+    expect(technical.className).toContain("break-words");
+  });
+
+  // ─── Phase 293 (MCP-01/MCP-02, D-03/D-05/D-08/D-09) ───────────────────
+
+  it("abilita Connect con clientConfigured anche senza env e sopprime il non configurato", async () => {
+    connections = [
+      oauthRow({
+        id: "c-client",
+        name: "OAuth Client",
+        oauthClientId: "client-abc",
+        clientConfigured: true,
+        hasOAuthClientSecret: true,
+      }),
+    ];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [{ id: "google", configured: false, requiresSecret: true }],
+              scopeOptions: {},
+            }),
+          )
+        : undefined,
+    );
+
+    const row = await card("OAuth Client");
+    const connect = within(row).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(connect).toBeEnabled());
+    expect(within(row).queryByText(/non è configurato/)).toBeNull();
+  });
+
+  it("con clientConfigured falso e provider non configurato mantiene Connect disabilitato con lo hint", async () => {
+    connections = [
+      oauthRow({
+        id: "c-both-false",
+        name: "OAuth Both False",
+        clientConfigured: false,
+      }),
+    ];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [{ id: "google", configured: false }],
+              scopeOptions: {},
+            }),
+          )
+        : undefined,
+    );
+
+    const row = await card("OAuth Both False");
+    const connect = within(row).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(within(row).getByText(/non è configurato/)).toBeInTheDocument());
+    expect(connect).toBeDisabled();
+  });
+
+  it("localizza i nuovi provider e degrada un id sconosciuto all'id", async () => {
+    connections = [
+      oauthRow({ id: "c-drop", name: "Dropbox Row", oauthProvider: "dropbox" }),
+      oauthRow({ id: "c-slackmcp", name: "Slack MCP Row", oauthProvider: "slack_mcp" }),
+      oauthRow({ id: "c-unknown", name: "Unknown Row", oauthProvider: "mystery_provider" }),
+    ];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [
+                { id: "dropbox", configured: false },
+                { id: "slack_mcp", configured: false },
+                { id: "mystery_provider", configured: false },
+              ],
+              scopeOptions: {},
+            }),
+          )
+        : undefined,
+    );
+
+    const dropbox = await card("Dropbox Row");
+    expect(
+      await within(dropbox).findByText(
+        "Il provider Dropbox non è configurato su questa istanza.",
+      ),
+    ).toBeInTheDocument();
+    const slackMcp = await card("Slack MCP Row");
+    expect(
+      await within(slackMcp).findByText(
+        "Il provider Slack MCP non è configurato su questa istanza.",
+      ),
+    ).toBeInTheDocument();
+    const unknown = await card("Unknown Row");
+    expect(
+      await within(unknown).findByText(
+        "Il provider mystery_provider non è configurato su questa istanza.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/settings\.mcp\.oauth\.provider/)).toBeNull();
+  });
+
+  it("su desktop la composizione resta invariata con clientReady", async () => {
+    connections = [
+      oauthRow({
+        id: "c-d-client",
+        name: "Desktop Client",
+        clientConfigured: true,
+      }),
+      oauthRow({
+        id: "c-d-slack",
+        name: "Desktop Slack Client",
+        oauthProvider: "slack",
+        clientConfigured: true,
+      }),
+    ];
+    installTauri(async (command) => (command === "oauth_loopback_ready" ? true : undefined));
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: [
+                { id: "google", configured: false },
+                { id: "slack", configured: false },
+              ],
+              scopeOptions: {},
+              desktop: { redirectUriConfigured: true },
+            }),
+          )
+        : undefined,
+    );
+
+    const client = await card("Desktop Client");
+    const connect = within(client).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(connect).toBeEnabled());
+
+    const slack = await card("Desktop Slack Client");
+    expect(within(slack).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(within(slack).getByText(/Slack OAuth non è supportato/i)).toBeInTheDocument();
   });
 });
 

@@ -8,6 +8,7 @@
 
 declare const __APP_VERSION__: string;
 declare const __SOURCE_CODE_URL__: string;
+declare const __SEARXNG_DOCS_URL__: string;
 
 interface Window {
   __APP_VERSION__?: string;

@@ -36,6 +36,7 @@
 
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+import { describeBoundaryError } from "../utils/boundaryError";
 import {
   ensureCacheInvalidationSubscriber,
   onCacheInvalidation,
@@ -259,6 +260,6 @@ export function testPattern(pattern: string, patternFlags: string, sampleText: s
 /** Log-and-skip compiled-cache wrinkle: only called by scanContentAsync path. */
 export function logDbFallback(err: unknown): void {
   logger.warn("[dlpPatternService] DB unavailable — falling back to built-in DLP patterns", {
-    error: err instanceof Error ? err.message : String(err),
+    boundary: describeBoundaryError("dlp.patterns_fallback", err),
   });
 }

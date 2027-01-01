@@ -428,4 +428,188 @@ describe("useChatAttachment (multi-document)", () => {
     });
     await waitFor(() => expect(result.current.documents[0]?.id).toBe("d1"));
   });
+
+  it("re-uploads the retained file on retry after an upload failure and reaches ready", async () => {
+    let attempts = 0;
+    uploadDocument.mockImplementation(async ({ file: uploaded }: { file: File }) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("upload boom");
+      return { id: `d-${uploaded.name}`, name: uploaded.name, status: "pending", progress: 0 };
+    });
+    fetchDocumentStatus.mockResolvedValue({ name: "x", status: "completed", progress: 100 });
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
+    const original = file("Manuale.pdf");
+    act(() => result.current.attachFiles([original]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("error"));
+
+    act(() => result.current.retry(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("ready"));
+    expect(result.current.documents).toHaveLength(1);
+    expect(uploadDocument).toHaveBeenCalledTimes(2);
+    const retryCall = uploadDocument.mock.calls[1]?.[0] as { file: File } | undefined;
+    expect(retryCall?.file).toBe(original);
+  });
+
+  it("turns a never-completing poll into a localized error at maxPollAttempts and stops polling", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockResolvedValue({
+      name: "Manuale.pdf",
+      status: "processing",
+      progress: 10,
+    });
+
+    const { result } = renderHook(() =>
+      useChatAttachment("w1", "c1", { pollIntervalMs: 1, maxPollAttempts: 2 }),
+    );
+    act(() => result.current.attachFiles([file()]));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("error"));
+    expect(result.current.documents[0]?.error).toBe(i18n.t("chat.attachment.processingTimeout"));
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(2);
+
+    const callsBefore = fetchDocumentStatus.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it("re-polls immediately when retrying a processing entry", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockResolvedValue({
+      name: "Manuale.pdf",
+      status: "processing",
+      progress: 10,
+    });
+
+    const { result } = renderHook(() =>
+      useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }),
+    );
+    act(() => result.current.attachFiles([file()]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("processing"));
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(1));
+
+    act(() => result.current.retry(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it("re-polls a poll-timeout entry on retry instead of re-uploading (WR-03)", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockResolvedValue({
+      name: "Manuale.pdf",
+      status: "processing",
+      progress: 10,
+    });
+
+    const { result } = renderHook(() =>
+      useChatAttachment("w1", "c1", { pollIntervalMs: 1, maxPollAttempts: 2 }),
+    );
+    act(() => result.current.attachFiles([file()]));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("error"));
+    expect(result.current.documents[0]?.error).toBe(i18n.t("chat.attachment.processingTimeout"));
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(2);
+
+    fetchDocumentStatus.mockResolvedValue({
+      name: "Manuale.pdf",
+      status: "completed",
+      progress: 100,
+    });
+    act(() => result.current.retry(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("ready"));
+    expect(uploadDocument).toHaveBeenCalledTimes(1);
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it("re-uploads a server-failed ingestion on retry when the original File is retained (WR-03)", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockResolvedValue({ name: "Manuale.pdf", status: "failed", progress: 0 });
+
+    const { result } = renderHook(() =>
+      useChatAttachment("w1", "c1", { pollIntervalMs: 1 }),
+    );
+    act(() => result.current.attachFiles([file()]));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("error"));
+    expect(result.current.documents[0]?.error).toBe(i18n.t("chat.attachment.failed"));
+
+    uploadDocument.mockResolvedValue({
+      id: "d2",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockResolvedValue({
+      name: "Manuale.pdf",
+      status: "completed",
+      progress: 100,
+    });
+    act(() => result.current.retry(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("ready"));
+    expect(uploadDocument).toHaveBeenCalledTimes(2);
+    expect(result.current.documents[0]?.id).toBe("d2");
+  });
+
+  it("maps server cancelled to cancelled and never re-polls it on retry", async () => {
+    writeAttachments("w1", "c1", [{ id: "d1", name: "A.pdf" }]);
+    fetchDocumentStatus.mockResolvedValue({ name: "A.pdf", status: "cancelled", progress: 0 });
+
+    const { result } = renderHook(() =>
+      useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }),
+    );
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("cancelled"));
+    const callsBefore = fetchDocumentStatus.mock.calls.length;
+
+    act(() => result.current.retry(result.current.documents[0]?.key as string));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(result.current.documents[0]?.status).toBe("cancelled");
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it("bounds transient poll failures by the same attempt cap", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockRejectedValue(new Error("network down"));
+
+    const { result } = renderHook(() =>
+      useChatAttachment("w1", "c1", { pollIntervalMs: 1, maxPollAttempts: 2 }),
+    );
+    act(() => result.current.attachFiles([file()]));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("error"));
+    expect(result.current.documents[0]?.error).toBe(i18n.t("chat.attachment.processingTimeout"));
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(2);
+
+    const callsBefore = fetchDocumentStatus.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(callsBefore);
+  });
 });

@@ -110,6 +110,10 @@ router.post(
             replacement: parsed.data.replacement,
             isEnabled: parsed.data.isEnabled,
             isBuiltIn: false,
+            // Explicit org stamp: listPatterns/update/delete compare against
+            // the caller's org — the schema @default hid the pattern in every
+            // non-default org (and exposed it to the default org's scanner).
+            organizationId: req.organizationId!,
           },
         });
         invalidatePatternCache();

@@ -8,6 +8,7 @@ import { fetchEventSource } from "@microsoft/fetch-event-source";
 
 import { apiPost, API_BASE, ApiError } from "@/lib/api";
 import { clearToken, getToken } from "@/lib/auth-token";
+import { isChatErrorCode } from "@/lib/chat-types";
 import { beginStreamActivity } from "@/lib/stream-activity";
 import {
   buildStreamBody,
@@ -69,6 +70,8 @@ export function useChatStream({
   const initialChatIdRef = useRef(chatId);
   /** The id the server assigned, so stop and later sends target the same chat. */
   const effectiveChatIdRef = useRef<string | null>(chatId);
+  /** Audit fix: the server-assigned id already handed to onChatCreated. */
+  const adoptedChatIdRef = useRef<string | null>(chatId);
   /** The active-stream end handle; PWA-03 holds a worker reload until it ends. */
   const endActivityRef = useRef<(() => void) | null>(null);
 
@@ -79,6 +82,7 @@ export function useChatStream({
   useEffect(() => {
     initialChatIdRef.current = chatId;
     effectiveChatIdRef.current = chatId;
+    adoptedChatIdRef.current = chatId;
     stateRef.current = createStreamState(chatId);
     setState(stateRef.current);
   }, [chatId]);
@@ -181,14 +185,36 @@ export function useChatStream({
             if (response.ok) return;
             if (response.status === 401) clearToken();
             const parsed: unknown = await response.json().catch(() => ({}));
-            const raw = (parsed as { error?: unknown }).error;
+            const body = (parsed ?? {}) as Record<string, unknown>;
+            const raw = body["error"];
             const message =
               raw !== null && typeof raw === "object"
                 ? ((raw as { message?: string }).message ?? response.statusText)
                 : typeof raw === "string"
                   ? raw
                   : response.statusText;
-            throw new ApiError(response.status, message || "Streaming failed");
+            // Phase 290 (D-06): additive code/detail. Prefer the top-level
+            // string pair; when only the canonical nested envelope is present,
+            // accept its code only when it matches the closed taxonomy.
+            const topCode = typeof body["code"] === "string" ? body["code"] : undefined;
+            const topDetail = typeof body["detail"] === "string" ? body["detail"] : undefined;
+            let code = topCode;
+            if (
+              code === undefined &&
+              raw !== null &&
+              typeof raw === "object" &&
+              isChatErrorCode((raw as { code?: unknown }).code)
+            ) {
+              code = (raw as { code: string }).code;
+            }
+            throw new ApiError(
+              response.status,
+              message || "Streaming failed",
+              undefined,
+              code,
+              undefined,
+              topDetail,
+            );
           },
           onmessage(message) {
             const event: StreamEvent = { event: message.event, data: message.data };
@@ -209,16 +235,27 @@ export function useChatStream({
               initialChatIdRef.current === null &&
               reduced.done &&
               typeof reduced.done.chatId === "string" &&
+              adoptedChatIdRef.current === null &&
               onChatCreatedRef.current
             ) {
+              adoptedChatIdRef.current = reduced.done.chatId;
               onChatCreatedRef.current(reduced.done.chatId, stateRef.current);
             }
           },
           onerror(error) {
-            stateRef.current = {
-              ...stateRef.current,
-              error: error instanceof Error ? error.message : "Streaming failed",
-            };
+            const previous = stateRef.current;
+            const message = error instanceof Error ? error.message : "Streaming failed";
+            if (error instanceof ApiError) {
+              stateRef.current = {
+                ...previous,
+                error: message,
+                errorCode: isChatErrorCode(error.code) ? error.code : null,
+                errorDetail: error.detail ?? null,
+              };
+            } else {
+              // Keep the existing errorCode/errorDetail untouched.
+              stateRef.current = { ...previous, error: message };
+            }
             commit();
             // Throwing stops `fetchEventSource` from retrying the request.
             throw error;
@@ -238,6 +275,19 @@ export function useChatStream({
         clearTimers();
         stateRef.current = { ...stateRef.current, statusMessage: null };
         setState(stateRef.current);
+        // Audit fix: a first turn that ended without `done` (error or stop)
+        // still created the chat server-side — adopt its id now so the next
+        // send continues that chat instead of creating a duplicate.
+        if (
+          initialChatIdRef.current === null &&
+          adoptedChatIdRef.current === null &&
+          typeof stateRef.current.chatId === "string" &&
+          stateRef.current.chatId.length > 0 &&
+          onChatCreatedRef.current
+        ) {
+          adoptedChatIdRef.current = stateRef.current.chatId;
+          onChatCreatedRef.current(stateRef.current.chatId, stateRef.current);
+        }
         if (controllerRef.current === controller) controllerRef.current = null;
         streamingRef.current = false;
         setIsStreaming(false);

@@ -4,8 +4,8 @@
 Interfaccia web **SSR** di Simmetric Chat — React 19, TanStack Start/Router/Query,
 Vite 8 (rolldown), Tailwind CSS 4 e componenti in stile shadcn/ui (Radix). È il
 pannello interno e di amministrazione: chat con streaming SSE, RAG con citazioni,
-knowledge base, DLP, privacy ledger, analytics, widget, MCP, PWA installabile e
-impostazioni.
+ricerca web, knowledge base, DLP, privacy ledger, analytics, widget, MCP, PWA
+installabile e impostazioni.
 
 Fa parte del monorepo [Simmetric Chat](../../README.md). Il pacchetto è **privato**
 (`"private": true`): non viene pubblicato su npm e si esegue solo dal workspace.
@@ -16,7 +16,7 @@ Fa parte del monorepo [Simmetric Chat](../../README.md). Il pacchetto è **priva
 |---|---|
 | UI | React `19.3.1`, React Compiler (plugin Babel) |
 | Routing / SSR | TanStack Start `1.168.61`, TanStack Router `1.170.46`, TanStack Query `5` |
-| Build | Vite `8.3.8` con rolldown, Nitro (`node-server`) per il bundle di produzione |
+| Build | Vite `8.4.4` con rolldown, Nitro (`node-server`) per il bundle di produzione |
 | Stili | Tailwind CSS `4` + `@tailwindcss/vite`, lightningcss, primitive Radix |
 | Stato | Zustand (`persist`) per gli store client, React Context per lo stato UI |
 | i18n | i18next + react-i18next |
@@ -31,8 +31,8 @@ quindi una modifica a `packages/shared` non richiede un rebuild per il frontend.
 - **pnpm** `12.30.1` (campo `packageManager` della root; `corepack enable` se manca).
 - Il backend `packages/server` raggiungibile su `http://localhost:3000`.
 - Per l'anteprima della sezione Embed, il widget service su `http://localhost:3211`.
-- Rust + `wasm-pack 0.15.1` **solo** se devi ricostruire il core WASM
-  (`pnpm wasm:build`).
+- Rust + `wasm-pack 0.15.1` per ricostruire il core WASM (`pnpm wasm:build`) —
+  necessario anche su un clone pulito prima dei test del package (vedi Test).
 
 ## Sviluppo
 
@@ -116,15 +116,18 @@ Override disponibili:
 
 ## Core WASM (DLP e normalizzatori)
 
-Il core Rust è compilato una volta e usato da browser e server. Nel frontend:
+Il core Rust è compilato in WASM per il browser e, per la parte RRF condivisa,
+anche in un addon nativo (`packages/wasm-core-node`) consumato dal server. Nel
+frontend:
 
 - `src/lib/wasm-loader.ts` importa il glue wasm-bindgen tramite l'alias
   `@wasm-core` e scarica `simmetric_wasm_core_bg.wasm` **same-origin** da
-  `/wasm/…` (base-aware via `import.meta.env.BASE_URL`). Prova
-  `WebAssembly.compileStreaming` e ripiega sulla compilazione manuale se il
-  server non risponde con `application/wasm`. Non lancia mai: ogni errore
-  (rete, status non-OK, MIME errato, compilazione) restituisce il tipo
-  `{ ok: false, error: "wasm-load-failed" }`.
+  `/wasm/…` (base-aware via `import.meta.env.BASE_URL`). Se il server risponde
+  con `application/wasm` prova `WebAssembly.compileStreaming` (con ripiego
+  sulla compilazione manuale dei byte); altrimenti compila direttamente i byte
+  dopo aver verificato il magic wasm, e rifiuta una risposta HTML o non-OK.
+  Non lancia mai: ogni errore (rete, status non-OK, MIME errato, compilazione)
+  restituisce il tipo `{ ok: false, error: "wasm-load-failed" }`.
 - `src/lib/wasm-normalizers.ts` espone `getWasmNormalizers()`, un'unica promessa
   condivisa e tipizzata sugli **11 normalizzatori strutturali + `chatTimestamp`**
   (`normalizeChatList`, `normalizeChatMessage`, `normalizeChatMessages`,
@@ -171,16 +174,22 @@ Il build di produzione scrive in **`.output/`**: `.output/server/index.mjs` più
 l'albero statico in `.output/public/` (incluso quanto copiato da `public/`).
 Nitro usa il preset `node-server` e non gira in `vite dev`.
 
-Build destinata al reverse proxy sotto `/next`:
+Build destinata a un deployment sotto un prefisso (per esempio `/next`):
 
 ```bash
 VITE_BASE_PATH=/next pnpm --filter @simmetric-chat/frontend build
 ```
 
-La `docker/nginx.conf` inclusa serve l'app dalla radice `/`; una build sotto
-`/next` richiede di adattare nginx (asset da `/next`, proxy di `/api`,
-`/avatars`, `/branding` e `/webstudio` al server).
-<!-- VERIFY: la configurazione nginx per il base path `/next` non è nel repository; va fornita dall'installazione. -->
+`VITE_BASE_PATH` (default `/`) imposta `base` di Vite e il basepath del router
+(`routerBasepath` in `src/lib/base-path.ts`); le URL emesse passano da
+`withBase()`. In Docker `docker/Dockerfile.frontend` accetta l'argomento di
+build `VITE_BASE_PATH` e, a runtime, lo esporta come `APP_BASE_PATH`:
+`docker/nginx-boot.sh` normalizza lo slash finale e rende la location
+`${APP_BASE_PATH}sw.js` con il relativo `Service-Worker-Allowed`. Le altre
+location nginx restano ancorate alla radice (`/assets/`, `/api/`, `/avatars/`,
+`/branding/`, `/webstudio`) e le chiamate API restano su `/api` (`API_BASE` in
+`src/lib/api.ts`).
+<!-- VERIFY: la mappatura del prefisso pubblico e le location per un deployment sub-path dietro un reverse proxy esterno non sono descritte nel repository; vanno fornite dall'installazione. -->
 Per l'offerta di sorgente AGPL §13, un'installazione
 modificata deve impostare `VITE_SOURCE_CODE_URL` al proprio Corresponding
 Source.
@@ -191,6 +200,11 @@ Il frontend è l'unico package sulla suite **vitest**.
 `vitest.config.ts` usa `environment: "jsdom"`, `globals: true`,
 `src/test/setup.ts` (matcher jest-dom e shim jsdom per Radix) e include
 `src/**/*.{test,spec}.{ts,tsx}`; i test sono co-locati nel sorgente.
+
+I test importano il glue `@wasm-core` e le suite di parità leggono
+`packages/wasm-core/pkg/`: su un clone pulito esegui una volta `pnpm wasm:build`
+(il `pnpm test` da root lo fa già tramite l'edge
+`@simmetric-chat/wasm-core#build` di `packages/frontend/turbo.json`).
 
 ```bash
 pnpm --filter @simmetric-chat/frontend test

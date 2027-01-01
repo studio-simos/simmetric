@@ -69,6 +69,28 @@ jest.mock("../../services/eventLogService", () => ({
 }));
 const mockLogEvent = require("../../services/eventLogService").logEvent as jest.Mock;
 
+// Phase 292 (SEARCH-05, D-12) — logger spy for the sanitized failure log.
+jest.mock("../../utils/logger", () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+const mockLogger = require("../../utils/logger").logger as {
+  info: jest.Mock;
+  warn: jest.Mock;
+  error: jest.Mock;
+};
+
+// Phase 292 (CR-01): keep the real createPinnedLookup while the SSRF guard
+// becomes a jest.fn the tests can drive without DNS.
+jest.mock("../../utils/ssrfGuard", () => {
+  const actual = jest.requireActual("../../utils/ssrfGuard");
+  return {
+    ...actual,
+    assertSafeProbeUrl: jest.fn(actual.assertSafeProbeUrl),
+  };
+});
+const mockAssertSafeProbeUrl = require("../../utils/ssrfGuard")
+  .assertSafeProbeUrl as jest.Mock;
+
 import { searchWeb } from "../../services/webSearchService";
 import type { SkillResult } from "../../agent/skills";
 
@@ -100,9 +122,14 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     mockGetSetting.mockReset();
     mockGetAllowWebSearch.mockReset();
     mockLogEvent.mockReset();
+    mockLogger.info.mockReset();
+    mockLogger.warn.mockReset();
+    mockLogger.error.mockReset();
     mockTavilySearch.mockReset();
     mockTavilyFactory.mockReset();
     mockTavilyFactory.mockReturnValue(mockTavilyClient);
+    mockAssertSafeProbeUrl.mockReset();
+    mockAssertSafeProbeUrl.mockResolvedValue(new URL("http://127.0.0.1:8888/"));
 
     // Re-establish defaults after reset
     mockGetEnv.mockReturnValue({
@@ -140,7 +167,7 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
 
     expect(mockAxiosGet).toHaveBeenCalledTimes(1);
     expect(mockAxiosGet).toHaveBeenCalledWith(
-      "http://localhost:8888",
+      "http://localhost:8888/search",
       expect.objectContaining({
         params: expect.objectContaining({ q: "test query", format: "json", pageno: 1 }),
       }),
@@ -252,7 +279,7 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     await searchWeb(query, params);
 
     expect(mockAxiosGet).toHaveBeenCalledWith(
-      "http://searxng.override:9999",
+      "http://searxng.override:9999/search",
       expect.anything(),
     );
 
@@ -268,7 +295,7 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     await searchWeb(query, params);
 
     expect(mockAxiosGet).toHaveBeenCalledWith(
-      "http://localhost:8888",
+      "http://localhost:8888/search",
       expect.anything(),
     );
   });
@@ -537,7 +564,7 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     expect(result.sources![0]!.documentName).toBe("Offline Result");
     expect(mockAxiosGet).toHaveBeenCalledTimes(1);
     expect(mockAxiosGet).toHaveBeenCalledWith(
-      "http://localhost:8888",
+      "http://localhost:8888/search",
       expect.objectContaining({
         params: expect.objectContaining({ q: "test query", format: "json" }),
         timeout: 10_000,
@@ -567,9 +594,195 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     expect(result.success).toBe(true);
     expect(mockAxiosGet).toHaveBeenCalledTimes(1);
     expect(mockAxiosGet).toHaveBeenCalledWith(
-      "http://searxng.internal:7777",
+      "http://searxng.internal:7777/search",
       expect.objectContaining({ params: expect.objectContaining({ format: "json" }) }),
     );
     expect(mockTavilyFactory).not.toHaveBeenCalled();
+  });
+
+  // ── Phase 292 (SEARCH-05, D-08/D-11/D-12) — shared failure log ──────────
+
+  it("failure log: 403 emits warn metadata with host+path and no query/key, while the audit keeps the query and the sanitized phrase", async () => {
+    const err403 = Object.assign(new Error("Request failed with status code 403"), {
+      response: { status: 403, data: { detail: "Bearer secret-token-123" } },
+    });
+    mockAxiosGet.mockRejectedValue(err403);
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    const [message, metadata] = mockLogger.warn.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(message).toBe("[web_search] search failed");
+    expect(metadata.host).toBe("localhost:8888");
+    expect(metadata.path).toBe("/search");
+    expect(metadata.code).toBe("json_disabled");
+    expect(metadata.status).toBe(403);
+    expect(metadata.source).toBe("runtime");
+    expect(typeof metadata.durationMs).toBe("number");
+    expect(metadata).not.toHaveProperty("query");
+    const serialized = JSON.stringify(metadata);
+    expect(serialized).not.toContain("test query");
+    expect(serialized).not.toContain("secret-token-123");
+    expect(mockLogger.error).not.toHaveBeenCalled();
+
+    // Audit web.search.run stays unchanged: query present, error sanitized.
+    expect(mockLogEvent).toHaveBeenCalledTimes(1);
+    const auditMeta = mockLogEvent.mock.calls[0][4] as Record<string, unknown>;
+    expect(auditMeta.query).toBe("test query");
+    expect(auditMeta.error).toBe(
+      "SearXNG JSON format not enabled — check settings.yml search.formats",
+    );
+  });
+
+  it("no success log: a successful SearXNG search emits no warn/error/info log", async () => {
+    mockAxiosGet.mockResolvedValue({
+      data: {
+        results: [makeSearXNGResult("http://example.com/1", "Result 1", "Snippet", 0.9)],
+      },
+    });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(true);
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+    expect(mockLogger.error).not.toHaveBeenCalled();
+    expect(mockLogger.info).not.toHaveBeenCalled();
+  });
+
+  it("invalid base URL: returns the sanitized invalid_url phrase and never logs the raw URL or query", async () => {
+    mockGetSetting.mockImplementation(async (key: string) => {
+      if (key === "web_search_provider") return { key, value: "searxng", readOnly: false };
+      if (key === "searxng_url")
+        return { key, value: "ftp://secret-host.invalid/base?token=RAW-SENTINEL", readOnly: false };
+      return { key, value: "", readOnly: false };
+    });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: invalid SearXNG URL");
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    const [, metadata] = mockLogger.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(metadata.code).toBe("invalid_url");
+    expect(metadata.host).toBeNull();
+    expect(metadata.path).toBeNull();
+    const serialized = JSON.stringify(metadata);
+    expect(serialized).not.toContain("secret-host.invalid");
+    expect(serialized).not.toContain("RAW-SENTINEL");
+    expect(serialized).not.toContain("test query");
+  });
+
+  it("unexpected_response logs at error level with the JSON body preview preserved", async () => {
+    mockAxiosGet.mockResolvedValue({ data: { unexpected: "SENTINEL" } });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: invalid response from SearXNG");
+    expect(mockLogger.error).toHaveBeenCalledTimes(1);
+    const [message, metadata] = mockLogger.error.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(message).toBe("[web_search] search failed");
+    expect(metadata.code).toBe("unexpected_response");
+    expect(metadata.status).toBe(200);
+    expect(String(metadata.bodyPreview)).toContain("{");
+    expect(String(metadata.bodyPreview)).toContain("unexpected");
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  // ── Phase 292 (CR-01, D-07) — runtime guarded fetch path ─────────────────
+
+  it("runtime fetch uses the shared SSRF guard with loopback/private allowed and the pinned-lookup agent", async () => {
+    mockAxiosGet.mockResolvedValue({ data: { results: [] } });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(true);
+    expect(mockAssertSafeProbeUrl).toHaveBeenCalledTimes(1);
+    expect(mockAssertSafeProbeUrl).toHaveBeenCalledWith(
+      "http://localhost:8888/search",
+      { allowLoopback: true, allowPrivate: true },
+    );
+    const [, config] = mockAxiosGet.mock.calls[0] as [string, Record<string, unknown>];
+    const agent = config.httpAgent as { options?: { lookup?: unknown } } | undefined;
+    expect(agent).toBeDefined();
+    expect(typeof agent?.options?.lookup).toBe("function");
+    expect(config.maxRedirects).toBe(0);
+  });
+
+  it("runtime fetch does not follow redirects: a 302 maps to the generic http_error phrase", async () => {
+    mockAxiosGet.mockRejectedValue(
+      Object.assign(new Error("Request failed with status code 302"), {
+        response: { status: 302, data: "" },
+      }),
+    );
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: SearXNG returned an error");
+    const [, config] = mockAxiosGet.mock.calls[0] as [string, Record<string, unknown>];
+    expect(config.maxRedirects).toBe(0);
+  });
+
+  it("runtime SSRF guard: a cloud-metadata searxng_url produces invalid_url and makes no axios call", async () => {
+    const actualGuard = jest.requireActual("../../utils/ssrfGuard") as {
+      assertSafeProbeUrl: (
+        url: string,
+        opts: { allowLoopback: boolean; allowPrivate?: boolean },
+      ) => Promise<URL>;
+    };
+    mockAssertSafeProbeUrl.mockImplementationOnce(actualGuard.assertSafeProbeUrl);
+    mockGetSetting.mockImplementation(async (key: string) => {
+      if (key === "web_search_provider") return { key, value: "searxng", readOnly: false };
+      if (key === "searxng_url")
+        return { key, value: "http://169.254.169.254/latest/meta-data/", readOnly: false };
+      return { key, value: "", readOnly: false };
+    });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: invalid SearXNG URL");
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    const [, metadata] = mockLogger.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(metadata.code).toBe("invalid_url");
+    expect(metadata.host).toBe("169.254.169.254");
+    expect(metadata.path).toBe("/latest/meta-data/search");
+    expect(metadata.source).toBe("runtime");
+  });
+
+  it("runtime SSRF guard: an unresolvable host produces dns and makes no axios call", async () => {
+    mockAssertSafeProbeUrl.mockRejectedValueOnce(new Error("Could not resolve hostname"));
+    mockGetSetting.mockImplementation(async (key: string) => {
+      if (key === "web_search_provider") return { key, value: "searxng", readOnly: false };
+      if (key === "searxng_url")
+        return { key, value: "http://does-not-exist.invalid", readOnly: false };
+      return { key, value: "", readOnly: false };
+    });
+
+    const { query, params } = baseParams();
+    const result = await searchWeb(query, params);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Web search failed: could not resolve SearXNG host");
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    const [, metadata] = mockLogger.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(metadata.code).toBe("dns");
   });
 });

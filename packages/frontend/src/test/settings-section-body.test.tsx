@@ -164,6 +164,18 @@ describe("SettingsSectionBody", () => {
     expect(await screen.findByLabelText("Timeout complessivo (ms)")).toBeInTheDocument();
   });
 
+  it("collega la sezione diagnostica al pannello reale", async () => {
+    mockApi(["admin:settings"]);
+
+    renderBody("diagnostica");
+
+    expect(
+      await screen.findByRole("switch", {
+        name: "Mostra i dettagli degli errori del server in chat",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("dichiara che una sezione sconosciuta non è collegata invece di mostrare dati finti", () => {
     renderBody("sezione-inesistente");
     expect(screen.getByRole("status")).toHaveTextContent(

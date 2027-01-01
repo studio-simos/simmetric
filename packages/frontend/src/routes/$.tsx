@@ -22,17 +22,51 @@
  * shared 404 UI (UI-SPEC §3).
  */
 
+import type { FrontendModuleEntry } from "@simmetric-chat/shared";
+
 import { createFileRoute, useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
 import PluginFrontendEntry from "@/components/plugin/plugin-frontend-entry";
 import { PageActions } from "@/components/layout/page-actions";
-import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { NotFound } from "@/components/not-found";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { usePluginManifest } from "@/hooks/use-plugin-manifest";
 import { findRouteEntry, markPluginEntryFailed } from "@/lib/plugin-manifest";
 import { resolvePluginLabel } from "@/lib/plugin-icons";
+
+/**
+ * Resolve a plugin page's breadcrumb parent crumb (D-06, D-07).
+ *
+ * The parent is linkable only when its entry survives the server-filtered
+ * manifest (`findRouteEntry`); a filtered-out parent renders as plain text.
+ * Label precedence: the found parent entry's label, then `labelKey` when the
+ * core catalogue has it, then `labels[locale]`, then `labels.en`. When nothing
+ * resolves the crumb is omitted — never a raw `routePath` or an empty crumb.
+ */
+function parentCrumb(
+  parent: NonNullable<FrontendModuleEntry["breadcrumbParent"]>,
+  parentEntry: FrontendModuleEntry | undefined,
+  i18n: {
+    language: string;
+    exists: (key: string, options: { lng: string }) => boolean;
+    t: (key: string, options: { lng: string }) => string;
+  },
+): BreadcrumbItem | null {
+  let label: string | undefined;
+  if (parentEntry !== undefined) {
+    label = resolvePluginLabel(parentEntry, i18n.language);
+  } else if (parent.labelKey !== undefined && i18n.exists(parent.labelKey, { lng: i18n.language })) {
+    label = i18n.t(parent.labelKey, { lng: i18n.language });
+  } else {
+    label = parent.labels?.[i18n.language] || parent.labels?.["en"] || undefined;
+  }
+  if (label === undefined) return null;
+  return parentEntry === undefined
+    ? { label }
+    : { label, to: parent.routePath as NonNullable<BreadcrumbItem["to"]> };
+}
 
 export const Route = createFileRoute("/$")({
   component: CatchAll,
@@ -49,14 +83,21 @@ function CatchAll() {
   const entry = findRouteEntry(routes, pathname);
   if (entry === undefined) return <NotFound fullPage={false} />;
 
+  const trail: BreadcrumbItem[] = [];
+  const parent = entry.breadcrumbParent;
+  if (parent !== undefined) {
+    const entryForParent = findRouteEntry(routes, parent.routePath);
+    const crumb = parentCrumb(parent, entryForParent, i18n);
+    if (crumb !== null) trail.push(crumb);
+  }
+  trail.push({ label: resolvePluginLabel(entry, i18n.language) });
+
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
-        <PageBreadcrumbs items={[{ label: resolvePluginLabel(entry, i18n.language) }]} />
-        <PageActions />
-      </header>
-      <div className="mx-auto w-full max-w-6xl px-4 pb-12">
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
+        <PageBreadcrumbs items={trail} />
+      </PageHeader>
+      <div className="mx-auto w-full max-w-6xl px-4 pt-4 pb-12">
         <PluginFrontendEntry entry={entry} onFail={markPluginEntryFailed} />
       </div>
     </div>

@@ -3750,7 +3750,9 @@ describe("POST /api/uploads/:id/retry", () => {
     expect(dispatchUploadDraft).toHaveBeenCalledWith(
       expect.objectContaining({ id: "draft-1" }),
       { rag: false, kb: true, archiveId: ARCHIVE_ID },
-      { costHoldId: "", tokenHoldId: "", estimateCents: 0 }, // FT-1: the NOOP attach (unquota-ed fixtures)
+      // Audit fix: a KB-only retry reserves no ingest hold (undefined, not the
+      // old NOOP pair) — the RAG leg is the only consumer.
+      undefined,
     );
   });
 

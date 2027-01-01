@@ -415,7 +415,7 @@ export function LoginForm({ onSuccess }: { onSuccess: () => void }) {
   );
 
   return (
-    <div className="relative flex min-h-dvh w-full items-center justify-center bg-background px-4">
+    <div className="relative flex min-h-full w-full items-center justify-center bg-background px-4">
       {/* Signing in is where a reader who cannot read the interface decides to
           stay: the language and theme controls are here too, in the same corner
           as on every authenticated page. */}

@@ -99,6 +99,7 @@ router.put("/:workspaceId/agent-config", requireWorkspaceWriteAccess(), async (r
       where: { workspaceId },
       create: {
         workspaceId,
+        organizationId: req.organizationId!,
         systemPrompt,
         enabledSkills: enabledSkills ? JSON.stringify(enabledSkills) : undefined,
         model,

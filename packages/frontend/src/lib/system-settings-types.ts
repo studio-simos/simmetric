@@ -18,6 +18,10 @@ export interface SettingsEntry {
    * A non-empty variable exists in the environment for this key. Presence
    * only — the environment value is never sent to the client. The DB value
    * still wins when a non-empty row exists.
+   *
+   * ALLOW_REGISTRATION is the exception (Phase 288, D-01/D-03): ENV presence
+   * wins, including the empty string; `value` is the resolved "true"/"false"
+   * and `envShadowedByDb` is never emitted for that key.
    */
   envOverridden: boolean;
   /**

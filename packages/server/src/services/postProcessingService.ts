@@ -7,7 +7,7 @@ import prisma from "../utils/prisma";
 import { getSetting } from "./systemConfigService";
 import { callNonStreamingLLM, resolveProviderConfig } from "./providerService";
 import { logger } from "../utils/logger";
-import { autoTagsSchema, batchedPostProcessingSchema } from "@simmetric-chat/shared";
+import { autoTagsSchema, batchedPostProcessingSchema, type ProviderConfig } from "@simmetric-chat/shared";
 import { parseMetadata } from "../utils/parseMetadata";
 
 const TITLE_TIMEOUT_MS = 10_000;
@@ -28,10 +28,44 @@ function sanitizeTitle(raw: string): string {
     .substring(0, TITLE_MAX_CHARS);
 }
 
+/**
+ * The chat turn's own serving target, threaded by the chat route so that
+ * title/tags post-processing stays on the same provider and model the
+ * conversation used.
+ */
+export interface PostProcessingModelTarget {
+  providerId?: string;
+  model?: string;
+  principalUserId?: string;
+}
+
+async function resolvePostProcessingProvider(
+  chatId: string,
+  target: PostProcessingModelTarget | undefined,
+  label: string,
+): Promise<ProviderConfig | null> {
+  // D-04: Resolve cheap model — an explicitly configured `auto_title_model`
+  // wins; when unset (the default ""), reuse the provider and model that
+  // served this chat turn. A bare resolveProviderConfig() picked the global
+  // default provider/model, so a local conversation had its first exchange
+  // sent to the default cloud model for the title/tags call.
+  const autoTitleModel = (await getSetting("auto_title_model")).value;
+  const providerConfig = await resolveProviderConfig(
+    autoTitleModel ? undefined : target?.providerId,
+    autoTitleModel || target?.model || undefined,
+    target?.principalUserId,
+  );
+  if (!providerConfig) {
+    logger.warn(`[post-proc] No provider config resolved for ${label}`, { chatId });
+  }
+  return providerConfig;
+}
+
 export async function generateAutoTitle(
   chatId: string,
   firstUserMessage: string,
   firstAssistantMessage: string,
+  target?: PostProcessingModelTarget,
 ): Promise<void> {
   try {
     // D-05: SystemConfig gate — check BEFORE count query (cost control).
@@ -57,16 +91,9 @@ export async function generateAutoTitle(
     });
     if (assistantCount !== 1) return;
 
-    // D-04: Resolve cheap model (auto_title_model SystemConfig or workspace default).
-    const autoTitleModel = (await getSetting("auto_title_model")).value;
-    const providerConfig = await resolveProviderConfig(
-      undefined,
-      autoTitleModel || undefined,
-    );
-    if (!providerConfig) {
-      logger.warn("[post-proc] No provider config resolved for auto title", { chatId });
-      return;
-    }
+    // D-04: Resolve cheap model (explicit auto_title_model, else the turn's model).
+    const providerConfig = await resolvePostProcessingProvider(chatId, target, "auto title");
+    if (!providerConfig) return;
 
     // D-04: LLM call with 10s timeout, user + assistant as input.
     const messages: LLMMessage[] = [
@@ -118,6 +145,7 @@ export async function generateTagsAndFollowUps(
   messageId: string,
   firstUserMessage: string,
   firstAssistantMessage: string,
+  target?: PostProcessingModelTarget,
 ): Promise<void> {
   try {
     // D-06: SystemConfig gate — opt-in (default false).
@@ -135,15 +163,8 @@ export async function generateTagsAndFollowUps(
     if (assistantCount !== 1) return;
 
     // D-04/D-06: Reuse auto_title_model (same config key is simpler).
-    const autoTitleModel = (await getSetting("auto_title_model")).value;
-    const providerConfig = await resolveProviderConfig(
-      undefined,
-      autoTitleModel || undefined,
-    );
-    if (!providerConfig) {
-      logger.warn("[post-proc] No provider config resolved for tag gen", { chatId });
-      return;
-    }
+    const providerConfig = await resolvePostProcessingProvider(chatId, target, "tag gen");
+    if (!providerConfig) return;
 
     const messages: LLMMessage[] = [
       { role: "system", content: TAGS_SYSTEM_PROMPT },
@@ -221,6 +242,7 @@ export async function generateBatchedTitleTagsAndFollowUps(
   messageId: string,
   firstUserMessage: string,
   firstAssistantMessage: string,
+  target?: PostProcessingModelTarget,
 ): Promise<void> {
   try {
     // D-06: SystemConfig gate — the new batch flag (default unset = false).
@@ -249,15 +271,8 @@ export async function generateBatchedTitleTagsAndFollowUps(
 
     // D-09/D-11: Reuse auto_title_model + resolveProviderConfig (same as the
     // existing two functions). Single call is cheaper than two.
-    const autoTitleModel = (await getSetting("auto_title_model")).value;
-    const providerConfig = await resolveProviderConfig(
-      undefined,
-      autoTitleModel || undefined,
-    );
-    if (!providerConfig) {
-      logger.warn("[post-proc] No provider config resolved for batched gen", { chatId });
-      return;
-    }
+    const providerConfig = await resolvePostProcessingProvider(chatId, target, "batched gen");
+    if (!providerConfig) return;
 
     const messages: LLMMessage[] = [
       { role: "system", content: BATCHED_SYSTEM_PROMPT },

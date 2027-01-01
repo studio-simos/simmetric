@@ -404,9 +404,11 @@ async function updateUserHandler(req: Request, res: Response) {
     if (username || email) {
       const existing = await prisma.user.findFirst({
         where: {
+          // Audit fix: cross-collisions too — a username equal to another
+          // account's email (or vice versa) would make login/reset ambiguous.
           OR: [
-            ...(username ? [{ username }] : []),
-            ...(email ? [{ email }] : []),
+            ...(username ? [{ username }, { email: username }] : []),
+            ...(email ? [{ email }, { username: email }] : []),
           ],
           id: { not: targetId },
         },
@@ -514,6 +516,26 @@ router.delete("/:id", authMiddleware, tenantContextMiddleware, requireAdmin, asy
   }
 
   try {
+    // Audit fix: the hard delete is GLOBAL (User is a global identity), while
+    // this route is an org-admin action — refuse when the target is still a
+    // live member of another organization, whose account, roles and artifacts
+    // would otherwise be wiped by an admin of THIS org. Multi-org users are
+    // removed by deleting their membership in this organization instead.
+    const otherOrgMemberships = await prisma.organizationMember.count({
+      where: {
+        userId: targetId,
+        deletedAt: null,
+        organizationId: { not: req.organizationId! },
+      },
+    });
+    if (otherOrgMemberships > 0) {
+      res.status(409).json({
+        error:
+          "User belongs to other organizations — remove this organization membership instead of deleting the account",
+      });
+      return;
+    }
+
     // Phase 263 (IMG-01/IMG-06, security review): generated-image rows are the
     // user's PII and their bytes live under the org storage trees. Purge them
     // FIRST: a provider failure then leaves the user intact (the request 500s

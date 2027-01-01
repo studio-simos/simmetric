@@ -67,6 +67,8 @@ export interface ComposerProps {
   attachment: ComposerAttachment;
   onAttachFiles: (files: File[]) => void;
   onRemoveAttachment: (key: string) => void;
+  /** D-06: retry an errored attachment from its chip. */
+  onRetryAttachment?: (key: string) => void;
   /** The only `/slug` targets: enabled custom ∪ accessible skills (D-08). */
   invocableSkills?: readonly CustomSkillRow[];
   /** Phase 270 (D-11/D-13): OAuth providers whose connector skills are hidden. */
@@ -105,6 +107,7 @@ export function Composer({
   attachment,
   onAttachFiles,
   onRemoveAttachment,
+  onRetryAttachment,
   invocableSkills = EMPTY_SKILLS,
   hiddenConnectorProviders = EMPTY_PROVIDER_LIST,
   modelSlot,
@@ -232,6 +235,11 @@ export function Composer({
     (doc) => doc.status === "ready" || doc.status === "cancelled",
   );
   const canSend = value.trim().length > 0 && !isStreaming && documentsReady && !sendBlocked;
+  // D-06: name the document state blocking the send instead of only disabling.
+  const blockingDocuments = attachment.documents.filter(
+    (doc) => doc.status === "uploading" || doc.status === "processing" || doc.status === "error",
+  );
+  const firstBlockingDocument = blockingDocuments[0];
 
   const clearDraftAfterSend = () => {
     valueRef.current = "";
@@ -441,7 +449,7 @@ export function Composer({
     <div className="mx-auto w-full max-w-3xl px-4 pb-3">
       <div className="relative rounded-3xl border bg-surface p-2 shadow-sm transition-colors focus-within:border-ring/60">
         {chipsPresent ? (
-          <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 px-2 pt-1 pb-2">
             {attachment.documents.map((doc) => (
               <AttachmentChip
                 key={doc.key}
@@ -449,6 +457,7 @@ export function Composer({
                 status={doc.status}
                 progress={doc.progress}
                 error={doc.error}
+                {...(onRetryAttachment ? { onRetry: () => onRetryAttachment(doc.key) } : {})}
                 onRemove={() => onRemoveAttachment(doc.key)}
               />
             ))}
@@ -465,6 +474,13 @@ export function Composer({
               onFocusFallback={focusTextarea}
             />
           </div>
+        ) : null}
+        {firstBlockingDocument ? (
+          <p role="status" className="px-2 pb-1 text-xs break-words text-muted-foreground">
+            {firstBlockingDocument.status === "error"
+              ? t("chat.attachment.blockedError", { name: firstBlockingDocument.name })
+              : t("chat.attachment.blockedProcessing", { name: firstBlockingDocument.name })}
+          </p>
         ) : null}
         {dictationErrorVisible ? (
           <p role="alert" className="px-2 pb-1 text-xs break-words text-destructive">

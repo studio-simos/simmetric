@@ -4,6 +4,31 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 export type ChatRole = "user" | "assistant" | "system";
+
+/**
+ * Phase 290 (DIAG-01, D-04): the closed chat error taxonomy mirrored from the
+ * server classifier. Only these codes may ever drive a translation key — an
+ * unknown code falls back to the generic `chat.error` copy.
+ */
+const CHAT_ERROR_CODES = [
+  "provider_unreachable",
+  "provider_auth_failed",
+  "model_not_found",
+  "quota",
+  "timeout",
+  "tool_loop",
+  "dlp_blocked",
+  "attachment_not_ready",
+  "skill_not_found",
+  "invalid_request",
+  "internal_error",
+] as const;
+
+export type ChatErrorCode = (typeof CHAT_ERROR_CODES)[number];
+
+export function isChatErrorCode(value: unknown): value is ChatErrorCode {
+  return typeof value === "string" && (CHAT_ERROR_CODES as readonly string[]).includes(value);
+}
 export type MessageStatus = "done" | "streaming" | "stopped" | "error";
 export type Feedback = "up" | "down" | null;
 export type Theme = "dark" | "light" | "hacker" | "system";
@@ -92,6 +117,12 @@ export interface ChatMessage {
   createdAt: string;
   /** Client-only while streaming; absent on server messages. */
   status?: MessageStatus;
+  /**
+   * Phase 290 (D-05/D-06): live-only classified error detail, client-only from
+   * the stream or pre-SSE response. Never added to MessageMetadata, persisted
+   * content, exports, search or request bodies; reload/refetch drops it.
+   */
+  errorDetail?: { code: string; detail: string | null };
 }
 
 /**

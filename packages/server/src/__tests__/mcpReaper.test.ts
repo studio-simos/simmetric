@@ -16,6 +16,8 @@
  * transitive ESM loads for any suite that boots index.ts.
  */
 import "./helpers/setupEnv";
+import fs from "fs";
+import path from "path";
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
@@ -124,6 +126,83 @@ describe("MCP reaper job (D-05/D-07, T-63-leak)", () => {
     await runReaperCycle();
 
     expect(mockedDisconnect).toHaveBeenCalledWith("conn-empty");
+  });
+
+  it("reaper empty tools — persists classified empty_tools failure before disconnect", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    mockedSnapshot.mockReturnValue([
+      {
+        id: "conn-empty",
+        state: {
+          connected: true,
+          connectionName: "Empty",
+          effectiveTransport: "streamable-http",
+          client: {
+            listTools: jest.fn().mockResolvedValue({ tools: [] }),
+          },
+        },
+      },
+    ]);
+
+    await runReaperCycle();
+
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "conn-empty" },
+        data: expect.objectContaining({
+          lastErrorCode: "empty_tools",
+          lastError: "No tools discovered",
+          lastErrorAt: expect.any(Date),
+        }),
+      }),
+    );
+    expect(mockedDisconnect).toHaveBeenCalledWith("conn-empty");
+  });
+
+  it("reaper probe failure — persists classified lastError and metadata-only logs", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    const sentinel =
+      "Error POSTing to endpoint (HTTP 401): Authorization: Bearer s3cr3t-body ?q=secret <html>upstream-body</html>";
+    mockedSnapshot.mockReturnValue([
+      {
+        id: "conn-bad",
+        state: {
+          connected: true,
+          connectionName: "Bad",
+          effectiveTransport: "streamable-http",
+          client: {
+            listTools: jest.fn().mockRejectedValue(new Error(sentinel)),
+          },
+        },
+      },
+    ]);
+
+    await runReaperCycle();
+
+    expect(mockedDisconnect).toHaveBeenCalledWith("conn-bad");
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "conn-bad" },
+        data: expect.objectContaining({
+          lastErrorCode: "http_401",
+          lastError: "HTTP 401 — authentication required",
+        }),
+      }),
+    );
+    const logged = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(logged).not.toContain("Authorization");
+    expect(logged).not.toContain("Bearer");
+    expect(logged).not.toContain("s3cr3t-body");
+    expect(logged).not.toContain("?q=secret");
+    expect(logged).not.toContain("upstream-body");
   });
 
   it("reaper healthy — listTools returns tools → disconnectMCPServer NOT called", async () => {
@@ -299,7 +378,17 @@ describe("MCP reaper job (D-05/D-07, T-63-leak)", () => {
       expect(mockedFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { enabled: true },
-          select: { id: true, name: true, authType: true, oauthStatus: true, credentialsEncrypted: true },
+          select: {
+            id: true,
+            name: true,
+            url: true,
+            transportType: true,
+            authType: true,
+            oauthStatus: true,
+            oauthProvider: true,
+            credentialsEncrypted: true,
+            tokenExpiresAt: true,
+          },
         })
       );
       // Only non-skipped rows count as candidates.
@@ -311,6 +400,89 @@ describe("MCP reaper job (D-05/D-07, T-63-leak)", () => {
       expect(mockedConnect).not.toHaveBeenCalledWith("oauth-revoked");
       expect(mockedConnect).not.toHaveBeenCalledWith("oauth-error");
       expect(mockedConnect).not.toHaveBeenCalledWith("oauth-noblob");
+    });
+
+    it("skips a non-refreshable OAuth provider row (slack) with a metadata-only log", async () => {
+      mockedFindMany.mockResolvedValue([
+        {
+          id: "oauth-slack",
+          name: "Slack",
+          url: "https://mcp.example.com/mcp?token=secret-query",
+          transportType: "streamable-http",
+          authType: "oauth",
+          oauthStatus: "authorized",
+          oauthProvider: "slack",
+          credentialsEncrypted: "iv:tag:ct",
+          tokenExpiresAt: null,
+        },
+      ]);
+      mockedSnapshot.mockReturnValue([]);
+
+      const summary = await runReconnectCycle();
+      await new Promise((r) => setImmediate(r));
+
+      expect(summary.candidates).toBe(0);
+      expect(mockedConnect).not.toHaveBeenCalled();
+      const logged = JSON.stringify([
+        ...mockedLogger.info.mock.calls,
+        ...mockedLogger.warn.mock.calls,
+        ...mockedLogger.error.mock.calls,
+      ]);
+      expect(logged).toContain("oauth-slack");
+      expect(logged).toContain("non_refreshable");
+      expect(logged).toContain("https://mcp.example.com/mcp");
+      expect(logged).not.toContain("token=secret-query");
+      expect(logged).not.toContain("?token");
+    });
+
+    it("reconnect failure persists lastError and logs metadata-only (no raw err.message)", async () => {
+      const mockedUpdateMany = (prisma as unknown as {
+        mCPConnection: { updateMany: jest.Mock };
+      }).mCPConnection.updateMany;
+      const sentinel =
+        "Error POSTing to endpoint (HTTP 401): Authorization: Bearer s3cr3t-body ?q=secret <html>upstream-body</html>";
+      mockedFindMany.mockResolvedValue([
+        {
+          id: "conn-fail",
+          name: "Fail",
+          url: "https://mcp.example.com/mcp?token=secret-query",
+          transportType: "streamable-http",
+          authType: "none",
+          oauthStatus: "none",
+          oauthProvider: null,
+          credentialsEncrypted: null,
+          tokenExpiresAt: null,
+        },
+      ]);
+      mockedSnapshot.mockReturnValue([]);
+      mockedConnect.mockRejectedValue(new Error(sentinel));
+
+      const summary = await runReconnectCycle();
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+
+      expect(summary.candidates).toBe(1);
+      expect(mockedUpdateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "conn-fail" },
+          data: expect.objectContaining({
+            lastErrorCode: "http_401",
+            lastError: "HTTP 401 — authentication required",
+          }),
+        }),
+      );
+      const logged = JSON.stringify([
+        ...mockedLogger.info.mock.calls,
+        ...mockedLogger.warn.mock.calls,
+        ...mockedLogger.error.mock.calls,
+      ]);
+      expect(logged).not.toContain("Authorization");
+      expect(logged).not.toContain("Bearer");
+      expect(logged).not.toContain("s3cr3t-body");
+      expect(logged).not.toContain("?q=secret");
+      expect(logged).not.toContain("upstream-body");
+      expect(logged).not.toContain("token=secret-query");
+      expect(logged).toContain("https://mcp.example.com/mcp");
     });
   });
 
@@ -403,6 +575,19 @@ describe("MCP reaper job (D-05/D-07, T-63-leak)", () => {
       // Handler must NOT re-throw — it logs and resolves (pg-boss sees success).
       await expect(handler([{ id: "j1", data: {}, name: "reaper_mcp" }])).resolves.toBeUndefined();
       expect(mockedLogger.error).toHaveBeenCalled();
+    });
+  });
+
+  describe("no-timer scheduler invariant (Phase 290, D-12)", () => {
+    it("mcpReaperJob.ts has no setInterval and still schedules the reaper_mcp cron", () => {
+      const source = fs.readFileSync(
+        path.resolve(__dirname, "../services/mcpReaperJob.ts"),
+        "utf8",
+      );
+      expect(source).not.toMatch(/\bsetInterval\s*\(/);
+      expect(source).toContain('const QUEUE_NAME = "reaper_mcp"');
+      expect(source).toContain('const CRON_EXPRESSION = "*/5 * * * *"');
+      expect(source).toContain("initMCPReaperScheduler");
     });
   });
 });

@@ -11,10 +11,12 @@
 const mockAxiosGet = jest.fn();
 const mockAxiosPost = jest.fn();
 const mockAxiosPut = jest.fn();
+const mockAxiosDelete = jest.fn();
 jest.mock("axios", () => ({
   get: (...args: any[]) => mockAxiosGet(...args),
   post: (...args: any[]) => mockAxiosPost(...args),
   put: (...args: any[]) => mockAxiosPut(...args),
+  delete: (...args: any[]) => mockAxiosDelete(...args),
 }));
 
 // Mock env so the collector doesn't process.exit(1) on missing COLLECTOR_SECRET
@@ -1134,5 +1136,134 @@ describe("getVectorStore milvus switch arm (Phase 223)", () => {
     const a = await getVectorStore();
     const b = await getVectorStore();
     expect(a).toBe(b);
+  });
+});
+
+// ─── Audit fix: workspace rename moves the vector collection ────────────────
+
+describe("collection rename (workspace rename)", () => {
+  beforeEach(() => {
+    jest.resetModules();
+  });
+
+  it("LanceDBProvider.renameTable renames the table and treats a missing source as a noop", async () => {
+    const mockRename = jest.fn().mockResolvedValue(undefined);
+    jest.doMock("@lancedb/lancedb", () => ({
+      connect: jest.fn().mockResolvedValue({
+        renameTable: mockRename,
+        openTable: jest.fn(),
+        createTable: jest.fn(),
+      }),
+    }));
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() => ({
+        COLLECTOR_PORT: 3210,
+        COLLECTOR_URL: "http://localhost:3210",
+        SERVER_URL: "http://localhost:3000",
+        VECTOR_DB_PROVIDER: "lancedb",
+        VECTOR_DB_URL: "",
+        VECTOR_DB_API_KEY: "",
+        EMBEDDING_PROVIDER: "local",
+        EMBEDDING_MODEL: "Xenova/all-MiniLM-L6-v2",
+        OLLAMA_BASE_URL: "http://localhost:11434",
+        STORAGE_PATH: "./storage",
+        COLLECTOR_SECRET: "test-secret-for-unit-tests",
+      })),
+      clearEnvCache: jest.fn(),
+    }));
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockRejectedValue(new Error("test: no server available")),
+      post: jest.fn(),
+      put: jest.fn(),
+      delete: jest.fn(),
+    }));
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    const store = await getVectorStore();
+    await store.renameTable("ws_old_aaaaaaaa", "ws_new_aaaaaaaa");
+    expect(mockRename).toHaveBeenCalledWith("ws_old_aaaaaaaa", "ws_new_aaaaaaaa");
+
+    mockRename.mockRejectedValueOnce(new Error("Table 'ws_gone_aaaaaaaa' was not found"));
+    await expect(
+      store.renameTable("ws_gone_aaaaaaaa", "ws_next_aaaaaaaa"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("QdrantProvider.renameTable copies every point to the new collection then deletes the old one", async () => {
+    const axiosGet = jest.fn().mockImplementation((url: string) => {
+      if (url.includes("vector-db-config")) return Promise.reject(new Error("test: no server available"));
+      if (url.includes("/collections/ws_old_aaaaaaaa")) {
+        return Promise.resolve({
+          data: { result: { config: { params: { vectors: { size: 3 } } } } },
+        });
+      }
+      const notFound = Object.assign(new Error("not found"), { response: { status: 404 } });
+      return Promise.reject(notFound);
+    });
+    const axiosPost = jest.fn().mockImplementation((url: string) => {
+      if (url.endsWith("/points/scroll")) {
+        return Promise.resolve({
+          data: {
+            result: {
+              points: [
+                { id: 1, vector: [0.1, 0.2, 0.3], payload: { chunkId: "c1", workspaceId: "ws-old" } },
+              ],
+              next_page_offset: null,
+            },
+          },
+        });
+      }
+      return Promise.resolve({ data: { result: {} } });
+    });
+    const axiosPut = jest.fn().mockResolvedValue({});
+    const axiosDelete = jest.fn().mockResolvedValue({});
+    jest.doMock("axios", () => ({
+      get: axiosGet,
+      post: axiosPost,
+      put: axiosPut,
+      delete: axiosDelete,
+    }));
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() => ({
+        COLLECTOR_PORT: 3210,
+        COLLECTOR_URL: "http://localhost:3210",
+        SERVER_URL: "http://localhost:3000",
+        VECTOR_DB_PROVIDER: "qdrant",
+        VECTOR_DB_URL: "http://localhost:6333",
+        VECTOR_DB_API_KEY: "",
+        EMBEDDING_PROVIDER: "local",
+        EMBEDDING_MODEL: "Xenova/all-MiniLM-L6-v2",
+        OLLAMA_BASE_URL: "http://localhost:11434",
+        STORAGE_PATH: "./storage",
+        COLLECTOR_SECRET: "test-secret-for-unit-tests",
+      })),
+      clearEnvCache: jest.fn(),
+    }));
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    const store = await getVectorStore();
+    await store.renameTable("ws_old_aaaaaaaa", "ws_new_aaaaaaaa");
+
+    // Target collection created with the source vector size.
+    expect(axiosPut).toHaveBeenCalledWith(
+      "http://localhost:6333/collections/ws_new_aaaaaaaa",
+      { vectors: { size: 3, distance: "Cosine" } },
+      expect.anything(),
+    );
+    // Every point copied with its payload.
+    expect(axiosPut).toHaveBeenCalledWith(
+      "http://localhost:6333/collections/ws_new_aaaaaaaa/points",
+      {
+        points: [
+          { id: 1, vector: [0.1, 0.2, 0.3], payload: { chunkId: "c1", workspaceId: "ws-old" } },
+        ],
+      },
+      expect.anything(),
+    );
+    // Source collection dropped.
+    expect(axiosDelete).toHaveBeenCalledWith(
+      "http://localhost:6333/collections/ws_old_aaaaaaaa",
+      expect.anything(),
+    );
   });
 });

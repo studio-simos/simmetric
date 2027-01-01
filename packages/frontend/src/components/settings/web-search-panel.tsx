@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -18,14 +18,24 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ApiError, apiPost } from "@/lib/api";
 import { settingsValueMap } from "@/lib/system-settings-normalize";
-import { resolveSearchProvider, type SearchProvider } from "@/lib/web-search";
+import {
+  INTERNAL_SEARXNG_BASE_URL,
+  INTERNAL_SEARXNG_TEMPLATE,
+  normalizeWebSearchTestResult,
+  resolveSearchProvider,
+  webSearchTestMessageKey,
+  type SearchProvider,
+  type WebSearchTestOutcome,
+} from "@/lib/web-search";
 import { useMe } from "@/queries/use-auth";
 import { useSystemSettings, useUpdateSystemSettings } from "@/queries/use-system-settings";
 
 const PROVIDER_KEY = "web_search_provider";
 const URL_KEY = "searxng_url";
 const ADMIN_PERMISSION = "admin:settings";
+const SEARXNG_DOCS_URL: string = __SEARXNG_DOCS_URL__;
 
 const PROVIDER_LABEL: Record<SearchProvider, string> = {
   searxng: "SearXNG",
@@ -49,18 +59,46 @@ export function WebSearchPanel() {
   const providerReadOnly = providerEntry?.readOnly ?? false;
   const urlReadOnly = urlEntry?.readOnly ?? false;
   const resolved = resolveSearchProvider(storedProvider);
-  const resolvedStored = resolved.kind === "known" ? resolved.provider : "searxng";
+  // Keep the raw stored value for the dirty check: collapsing an unknown value
+  // to "searxng" would hide a correction from that value back to SearXNG.
+  const storedProviderValue = resolved.kind === "known" ? resolved.provider : resolved.value;
 
   // The form holds a draft only once the reader has touched it: until then it
   // mirrors the server, so a refetch re-seeds it and typing is never wiped.
   const [draft, setDraft] = useState<{ provider: string; url: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testOutcome, setTestOutcome] = useState<WebSearchTestOutcome | null>(null);
+  // Generation of the in-flight test request: any draft change or successful
+  // save invalidates it so a stale response cannot repopulate the outcome.
+  const testRequestId = useRef(0);
+  const clearTestOutcome = () => {
+    testRequestId.current += 1;
+    setTestOutcome(null);
+    setTesting(false);
+  };
 
   const provider =
     draft?.provider ?? (resolved.kind === "known" ? resolved.provider : resolved.value);
   const url = draft?.url ?? storedUrl;
-  const setProvider = (next: string) => setDraft({ provider: next, url });
-  const setUrl = (next: string) => setDraft({ provider, url: next });
+  const setProvider = (next: string) => {
+    clearTestOutcome();
+    setDraft({ provider: next, url });
+  };
+  const setUrl = (next: string) => {
+    clearTestOutcome();
+    setDraft({ provider, url: next });
+  };
+
+  // The preset writes the draft only (D-10): the operator still confirms with Save.
+  const applyPreset = () => {
+    clearTestOutcome();
+    setDraft({ provider: "searxng", url: INTERNAL_SEARXNG_BASE_URL });
+    setProblem(null);
+  };
+
+  const showInternalTemplate =
+    url.trim().replace(/\/+$/, "") === INTERNAL_SEARXNG_BASE_URL;
 
   if (me.isLoading || (isAdmin && settingsQuery.isLoading)) {
     return (
@@ -101,9 +139,10 @@ export function WebSearchPanel() {
   const searchProvider: SearchProvider = unknown.kind === "known" ? unknown.provider : "searxng";
 
   const dirty: { key: string; value: string }[] = [];
-  // Compare like with like: an empty stored value already means SearXNG, so it
-  // must not read as "the reader changed something" the moment the panel opens.
-  if (!providerReadOnly && searchProvider !== resolvedStored) {
+  // Compare against the raw stored value (an empty value already resolves to
+  // SearXNG), so an unknown stored provider is shown as unchanged until the
+  // reader corrects it — and the correction is then written.
+  if (!providerReadOnly && provider !== storedProviderValue) {
     dirty.push({ key: PROVIDER_KEY, value: searchProvider });
   }
   // An emptied field is a value too: it means "use the environment's URL".
@@ -141,11 +180,68 @@ export function WebSearchPanel() {
         return;
       }
       // Back to following the server: the next read is the truth again.
+      clearTestOutcome();
       setDraft(null);
       toast.success(t("settings.webSearch.saved"));
     } catch {
       setProblem(t("settings.webSearch.saveError"));
     }
+  };
+
+  const runTest = async () => {
+    const requestId = ++testRequestId.current;
+    setTestOutcome(null);
+    setTesting(true);
+    const startedAt = Date.now();
+    try {
+      const raw = await apiPost<unknown>(
+        "/system/settings/web-search-test",
+        url.trim() === "" ? {} : { url: url.trim() },
+      );
+      // Ignore a response invalidated by a draft change / successful save.
+      if (requestId !== testRequestId.current) return;
+      const result = normalizeWebSearchTestResult(raw);
+      const ms = Math.max(0, Date.now() - startedAt);
+      setTestOutcome(
+        result === null
+          ? { kind: "failure", key: "settings.webSearch.testFailed" }
+          : { kind: "result", result, ms },
+      );
+    } catch (error) {
+      if (requestId !== testRequestId.current) return;
+      setTestOutcome({
+        kind: "failure",
+        key:
+          error instanceof ApiError && (error.status === 401 || error.status === 403)
+            ? "settings.adminOnly"
+            : "settings.webSearch.testFailed",
+      });
+    } finally {
+      if (requestId === testRequestId.current) {
+        setTesting(false);
+      }
+    }
+  };
+
+  const renderTestOutcome = () => {
+    if (testOutcome === null) return null;
+    if (testOutcome.kind === "failure") {
+      return (
+        <p role="status" className="break-words text-sm text-destructive">
+          {t(testOutcome.key)}
+        </p>
+      );
+    }
+    const { key, params } = webSearchTestMessageKey(testOutcome.result, testOutcome.ms);
+    const ok = testOutcome.result.ok && testOutcome.result.code === "ok";
+    return (
+      <p
+        role="status"
+        className={ok ? "break-words text-sm" : "break-words text-sm text-destructive"}
+      >
+        {params === undefined ? t(key) : t(key, params)}
+      </p>
+    );
   };
 
   return (
@@ -181,23 +277,71 @@ export function WebSearchPanel() {
       </div>
 
       {searchProvider === "searxng" ? (
-        <div className="space-y-1.5">
-          <Label htmlFor="searxng-url">{t("settings.webSearch.url")}</Label>
-          <Input
-            id="searxng-url"
-            aria-label={t("settings.webSearch.url")}
-            value={url}
-            disabled={urlReadOnly}
-            onChange={(event) => {
-              setUrl(event.target.value);
-              setProblem(null);
-            }}
-          />
-          <p className="text-xs text-muted-foreground">{t("settings.webSearch.urlHint")}</p>
-          {urlReadOnly ? (
-            <p className="text-xs text-muted-foreground">{t("settings.webSearch.readOnly")}</p>
-          ) : null}
-        </div>
+        <>
+          <div className="space-y-1.5">
+            <Label htmlFor="searxng-url">{t("settings.webSearch.url")}</Label>
+            <Input
+              id="searxng-url"
+              aria-label={t("settings.webSearch.url")}
+              value={url}
+              disabled={urlReadOnly}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                setProblem(null);
+              }}
+            />
+            <p className="text-xs text-muted-foreground">{t("settings.webSearch.urlHint")}</p>
+            {urlReadOnly ? (
+              <p className="text-xs text-muted-foreground">{t("settings.webSearch.readOnly")}</p>
+            ) : null}
+          </div>
+          <div className="space-y-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={providerReadOnly || urlReadOnly}
+              aria-describedby="searxng-preset-hint"
+              onClick={applyPreset}
+            >
+              {t("settings.webSearch.preset")}
+            </Button>
+            <p id="searxng-preset-hint" className="break-words text-xs text-muted-foreground">
+              {t("settings.webSearch.presetHint")}
+            </p>
+            {showInternalTemplate ? (
+              <p className="min-w-0 break-words text-xs text-muted-foreground">
+                {t("settings.webSearch.templateLabel")}{" "}
+                <code className="break-all font-mono">{INTERNAL_SEARXNG_TEMPLATE}</code>
+              </p>
+            ) : null}
+          </div>
+          {providerIsUnknown ? null : (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={testing}
+                  aria-describedby="searxng-test-hint"
+                  onClick={() => void runTest()}
+                >
+                  {testing
+                    ? t("settings.webSearch.testing")
+                    : t("settings.webSearch.test")}
+                </Button>
+                <p
+                  id="searxng-test-hint"
+                  className="min-w-0 break-words text-xs text-muted-foreground"
+                >
+                  {t("settings.webSearch.testHint")}
+                </p>
+              </div>
+              {renderTestOutcome()}
+            </div>
+          )}
+        </>
       ) : (
         <p className="text-xs text-muted-foreground">{t("settings.webSearch.tavilyHint")}</p>
       )}
@@ -210,7 +354,15 @@ export function WebSearchPanel() {
         </p>
       ) : null}
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <a
+          href={SEARXNG_DOCS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-xs text-primary hover:underline"
+        >
+          {t("settings.webSearch.docs")}
+        </a>
         <Button type="button" size="sm" onClick={() => void save()} disabled={update.isPending}>
           {t("settings.webSearch.save")}
         </Button>

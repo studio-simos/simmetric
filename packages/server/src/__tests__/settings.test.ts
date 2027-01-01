@@ -17,8 +17,22 @@ jest.mock("../config/env", () => ({
     SERVER_PORT: 3000,
     SESSION_EXPIRY: 86400000,
     ALLOW_REGISTRATION: true,
+    SEARXNG_URL: "http://searxng:8080",
   })),
 }));
+
+// Phase 292 (SEARCH-03): the web-search-test route issues one axios GET.
+jest.mock("axios", () => ({ get: jest.fn() }));
+
+// Phase 292 (SEARCH-03, T-292-06): keep the real createPinnedLookup while the
+// SSRF guard becomes a jest.fn the tests can reject/resolve.
+jest.mock("../utils/ssrfGuard", () => {
+  const actual = jest.requireActual("../utils/ssrfGuard");
+  return {
+    ...actual,
+    assertSafeProbeUrl: jest.fn(actual.assertSafeProbeUrl),
+  };
+});
 
 jest.mock("../services/licenseService", () => ({
   initLicense: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
@@ -61,6 +75,7 @@ jest.mock("../services/redisService", () => {
 });
 
 import request from "supertest";
+import axios from "axios";
 import { createApp } from "../index";
 import { generateTestToken, adminUser, regularUser } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
@@ -68,6 +83,10 @@ import { updateSettings } from "../services/systemConfigService";
 import { logEvent } from "../services/eventLogService";
 import * as redisService from "../services/redisService";
 import { encrypt } from "../services/encryptionService";
+import { assertSafeProbeUrl } from "../utils/ssrfGuard";
+
+const mockAxiosGet = axios.get as jest.Mock;
+const mockAssertSafeProbeUrl = assertSafeProbeUrl as jest.Mock;
 
 const redisTest = (
   redisService as unknown as {
@@ -1993,5 +2012,411 @@ describe("Phase 280 DLP model route (DLP-01, D-01/D-04/D-05/D-14)", () => {
     expect(result.updated).toHaveLength(0);
     expect(prisma.systemConfig.create).not.toHaveBeenCalled();
     expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Phase 290 (DIAG-01, D-01/D-02): dedicated server-errors write route ───
+//
+// PUT /api/system/settings/server-errors is the SOLE write path for the
+// global-only SHOW_SERVER_ERRORS key. The body is strict { enabled: boolean },
+// the 200 echoes { enabled }, organizationId (body key or query) is an explicit
+// 400, and the generic bulk route + updateSettings service call both reject
+// the key.
+
+describe("Phase 290 server-errors route (DIAG-01, D-01/D-02)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    redisTest.set(mockRedis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    // No existing global row → the write helper takes the create arm.
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: "row-server-errors", ...data }),
+    );
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  afterAll(() => {
+    redisTest.reset();
+  });
+
+  it("admin PUT { enabled: true } stores the global row as \"true\" and echoes { enabled: true }", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ enabled: true });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "SHOW_SERVER_ERRORS", value: "true", organizationId: null },
+    });
+  });
+
+  it("admin PUT { enabled: false } stores the global row as \"false\" and echoes { enabled: false }", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: false });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ enabled: false });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "SHOW_SERVER_ERRORS", value: "false", organizationId: null },
+    });
+  });
+
+  it("malformed body { enabled: \"yes\" } gets 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: "yes" });
+
+    expect(res.status).toBe(400);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying an unknown key gets 400 and writes nothing (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true, extra: "nope" });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying organizationId gets 400 and writes nothing (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true, organizationId: ORG_A });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a query ?organizationId= gets 400 (the key is global-only)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put(`/api/system/settings/server-errors?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("non-admin gets 403 and nothing is written", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(403);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("no token gets 401", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .send({ enabled: true });
+
+    expect(res.status).toBe(401);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("the generic bulk PUT rejects SHOW_SERVER_ERRORS with 400 and the dedicated-route message", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "SHOW_SERVER_ERRORS", value: "true" }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/PUT \/api\/system\/settings\/server-errors/);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("updateSettings (service caller bypassing the route schema) rejects the key, writes nothing", async () => {
+    const result = await updateSettings([
+      { key: "SHOW_SERVER_ERRORS", value: "true" },
+    ]);
+
+    expect(result.rejected).toContain("SHOW_SERVER_ERRORS");
+    expect(result.updated).toHaveLength(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("invalidates the config:SHOW_SERVER_ERRORS cache entry after a write", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/server-errors")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(mockRedis.del).toHaveBeenCalledWith("config:SHOW_SERVER_ERRORS");
+  });
+
+  it("non-admin GET omits SHOW_SERVER_ERRORS from the non-admin subset", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([
+      { key: "SHOW_SERVER_ERRORS", value: "true" },
+      { key: "BRANDING_APP_NAME", value: "Acme Chat" },
+    ]);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    const keys = res.body.map((s: { key: string }) => s.key);
+    expect(keys).not.toContain("SHOW_SERVER_ERRORS");
+  });
+});
+
+// ─── Phase 292 (SEARCH-03, D-06/D-07/D-08): POST /web-search-test ───────────
+// Admin-only diagnostic: shared zod schema (400 only on shape failure), SSRF
+// guard with loopback/private allowed + pinned lookup on the original host,
+// 10s timeout, closed 200 { ok, code, status?, detail? } result, no echo and
+// no config/cache/audit write.
+describe("POST /api/system/settings/web-search-test", () => {
+  const adminToken = generateTestToken(adminUser.id);
+  const regularToken = generateTestToken(regularUser.id);
+
+  beforeAll(() => {
+    (prisma.systemConfig.update as jest.Mock).mockClear();
+    (prisma.systemConfig.upsert as jest.Mock).mockClear();
+    (prisma.systemConfig.create as jest.Mock).mockClear();
+    (logEvent as jest.Mock).mockClear();
+  });
+
+  afterAll(() => {
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.upsert).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  beforeEach(() => {
+    mockAxiosGet.mockReset();
+    mockAssertSafeProbeUrl.mockReset();
+    mockAssertSafeProbeUrl.mockImplementation(
+      async () => new URL("http://127.0.0.1:8080/search"),
+    );
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+  });
+
+  it("no token gets 401 and makes no outbound call", async () => {
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .send({});
+    expect(res.status).toBe(401);
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("non-admin gets 403 and makes no axios call", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${regularToken}`)
+      .send({ url: "http://127.0.0.1:8080" });
+    expect(res.status).toBe(403);
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("invalid body { url: 123 } gets 400 and makes no axios call", async () => {
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: 123 });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid request body");
+    expect(res.body.details).toBeDefined();
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("credential-bearing draft gets 200 invalid_url, no axios call, password never echoed", async () => {
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://user:super-secret-password@127.0.0.1:8080" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, code: "invalid_url" });
+    expect(typeof res.body.detail).toBe("string");
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    expect(mockAssertSafeProbeUrl).not.toHaveBeenCalled();
+    expect(JSON.stringify(res.body)).not.toContain("super-secret-password");
+  });
+
+  it("guard cloud-metadata rejection gets 200 invalid_url and no axios call", async () => {
+    mockAssertSafeProbeUrl.mockRejectedValueOnce(
+      new Error("Cloud-metadata endpoints are blocked"),
+    );
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://169.254.169.254" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, code: "invalid_url" });
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("guard DNS resolution failure gets 200 dns and no axios call", async () => {
+    mockAssertSafeProbeUrl.mockRejectedValueOnce(new Error("Could not resolve hostname"));
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://does-not-exist.invalid" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, code: "dns" });
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("draft URL is normalized to /search, probed with server params, 10s timeout and a pinned-lookup agent", async () => {
+    mockAxiosGet.mockResolvedValueOnce({ status: 200, data: { results: [] } });
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://127.0.0.1:8080" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, code: "ok", status: 200 });
+    expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    const [url, config] = mockAxiosGet.mock.calls[0] as [string, Record<string, unknown>];
+    expect(url).toBe("http://127.0.0.1:8080/search");
+    expect(config.params).toMatchObject({ q: "simmetric-test", format: "json", pageno: 1 });
+    expect(config.timeout).toBe(10000);
+    expect(config.validateStatus).toBeInstanceOf(Function);
+    const agent = config.httpAgent as { options?: { lookup?: unknown } };
+    expect(agent).toBeDefined();
+    expect(typeof agent.options?.lookup).toBe("function");
+  });
+
+  it("does not follow redirects: maxRedirects is 0 and a 302 maps to http_error with the status", async () => {
+    mockAxiosGet.mockResolvedValueOnce({ status: 302, data: "" });
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://127.0.0.1:8080" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, code: "http_error", status: 302 });
+    const [, config] = mockAxiosGet.mock.calls[0] as [string, Record<string, unknown>];
+    expect(config.maxRedirects).toBe(0);
+  });
+
+  it("config resolution failure answers the canonical 500 JSON envelope and makes no outbound call", async () => {
+    (prisma.systemConfig.findFirst as jest.Mock).mockRejectedValueOnce(
+      new Error("config db unavailable"),
+    );
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({ error: { code: "internal_error" } });
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("empty body resolves the env URL http://searxng:8080 and probes /search", async () => {
+    mockAxiosGet.mockResolvedValueOnce({ status: 200, data: { results: [] } });
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(mockAxiosGet.mock.calls[0]![0]).toBe("http://searxng:8080/search");
+  });
+
+  const statusCases: Array<[number, string]> = [
+    [401, "unauthorized"],
+    [403, "json_disabled"],
+    [404, "not_found"],
+    [429, "rate_limited"],
+    [500, "http_error"],
+  ];
+  it.each(statusCases)(
+    "upstream HTTP %i maps to %s with the numeric status",
+    async (status, code) => {
+      mockAxiosGet.mockResolvedValueOnce({ status, data: { detail: "upstream body" } });
+      const res = await request(app)
+        .post("/api/system/settings/web-search-test")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ url: "http://127.0.0.1:8080" });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: false, code, status });
+      expect(typeof res.body.detail).toBe("string");
+      expect(JSON.stringify(res.body)).not.toContain("upstream body");
+    },
+  );
+
+  it("200 without a results array maps to unexpected_response", async () => {
+    mockAxiosGet.mockResolvedValueOnce({ status: 200, data: { unexpected: "shape" } });
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://127.0.0.1:8080" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, code: "unexpected_response", status: 200 });
+  });
+
+  const errorCases: Array<[string, string]> = [
+    ["ECONNABORTED", "timeout"],
+    ["ECONNREFUSED", "connection_refused"],
+    ["DEPTH_ZERO_SELF_SIGNED_CERT", "tls"],
+    ["ENOTFOUND", "dns"],
+  ];
+  it.each(errorCases)(
+    "network error code %s maps to %s without a status",
+    async (errCode, code) => {
+      mockAxiosGet.mockRejectedValueOnce(Object.assign(new Error("boom"), { code: errCode }));
+      const res = await request(app)
+        .post("/api/system/settings/web-search-test")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ url: "http://127.0.0.1:8080" });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: false, code });
+      expect(res.body.status).toBeUndefined();
+    },
+  );
+
+  it("500 body with a sentinel secret is never echoed and no audit/config write occurs", async () => {
+    mockAxiosGet.mockResolvedValueOnce({
+      status: 500,
+      data: { error: "SENTINEL-UPSTREAM-SECRET" },
+    });
+    const res = await request(app)
+      .post("/api/system/settings/web-search-test")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ url: "http://127.0.0.1:8080" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, code: "http_error", status: 500 });
+    expect(JSON.stringify(res.body)).not.toContain("SENTINEL-UPSTREAM-SECRET");
+    expect(logEvent).not.toHaveBeenCalled();
   });
 });

@@ -13,7 +13,7 @@ Simmetric Chat è un workspace AI chat local-first, privacy-first e air-gap-capa
 - **`CONTRIBUTING.md`** — convenzioni complete, checklist pre-PR, RBAC/license.
 - **`docs/`** — ARCHITECTURE, DEVELOPMENT, TESTING, GETTING_STARTED, DEPLOYMENT, MIGRATION_SAFETY, ENTERPRISE_PLUGIN, LICENSE_KEY_ROTATION.
 - **`.planning/`** — stato del workflow GSD (`STATE.md` è l'autorevole per la fase corrente; `PROJECT.md`, `ROADMAP.md`, `MILESTONES.md`, requisiti per milestone (`milestones/vX.Y-REQUIREMENTS.md`, incluse quelle passate), piani e summary in `phases/`, mappe in `codebase/`).
-- **`packages/server/.env.test`** — l'unico `.env` per-package ancora esistente (tracked, per i test); la config runtime è solo la root `.env`.
+- **`packages/server/.env.test`** — l'unico `.env` per-package tracked (per i test; un `packages/server/.env` locale gitignored può esistere on disk); la config runtime è solo la root `.env`.
 
 ## Precondizioni dei comandi (i quattro errori che si fanno)
 

@@ -15,7 +15,7 @@ The chat-message retention reaper is a pg-boss cron job (NOT Bree) that runs onc
 
 ## Configuration
 
-The reaper reads `chat_message_retention_days` from `SystemConfig` **every tick** . The dedicated write route (`routes/chatRetention.ts`) does a direct upsert and does **not** invalidate the Redis config cache, but the cache TTL is 300s (`systemConfigService.ts:116`), so the next 03:00 read is always fresh — admin changes take effect on the next 03:00 run without a server restart.
+The reaper reads `chat_message_retention_days` from `SystemConfig` **every tick** . The dedicated write route (`routes/chatRetention.ts`) does a direct upsert and does **not** invalidate the Redis config cache, but the cache TTL is 300s (`systemConfigService.ts:122`), so the next 03:00 read is always fresh — admin changes take effect on the next 03:00 run without a server restart.
 
 ### Enable retention
 

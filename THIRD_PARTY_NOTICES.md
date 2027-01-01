@@ -310,7 +310,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | Apache-2.0 | tesseract.js | 7.0.0 | https://github.com/naptha/tesseract.js |
 | Apache-2.0 | tesseract.js-core | 7.0.0 | https://github.com/naptha/tesseract.js-core |
 | Apache-2.0 | text-decoder | 1.2.7 | https://github.com/holepunchto/text-decoder#readme |
-| Apache-2.0 | thrift | 0.23.0, 0.24.0 | http://thrift.apache.org/ |
+| Apache-2.0 | thrift | 0.24.0 | http://thrift.apache.org/ |
 | Apache-2.0 | typescript | 7.1.2 | https://www.typescriptlang.org/ |
 | Apache-2.0 | wasm-feature-detect | 1.10.1 | https://github.com/GoogleChromeLabs/wasm-feature-detect#readme |
 | Apache-2.0 | webdriver-bidi-protocol | 1.0.2 | https://github.com/GoogleChromeLabs/webdriver-bidi-protocol#readme |
@@ -649,7 +649,6 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | argparse | 1.0.10 | https://github.com/nodeca/argparse#readme |
 | MIT | asn1.js | 5.4.1 | https://github.com/indutny/asn1.js |
 | MIT | async | 3.2.6 | https://caolan.github.io/async/ |
-| MIT | async-limiter | 1.0.1 | https://github.com/strml/async-limiter#readme |
 | MIT | asynckit | 0.4.0 | https://github.com/alexindigo/asynckit#readme |
 | MIT | aws-ssl-profiles | 1.1.2 | https://github.com/mysqljs/aws-ssl-profiles#readme |
 | MIT | axios | 1.22.0 | https://axios-http.com |
@@ -842,7 +841,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | jose | 6.2.19 | https://github.com/panva/jose |
 | MIT | js-tiktoken | 1.0.21 | https://github.com/dqbd/tiktoken#readme |
 | MIT | js-tokens | 4.0.0 | https://github.com/lydell/js-tokens#readme |
-| MIT | js-yaml | 3.15.2, 4.3.2 | https://github.com/nodeca/js-yaml#readme |
+| MIT | js-yaml | 3.15.3, 4.3.3 | https://github.com/nodeca/js-yaml#readme |
 | MIT | jsdom | 29.1.1 | https://github.com/jsdom/jsdom#readme |
 | MIT | jsesc | 3.1.0 | https://mths.be/jsesc |
 | MIT | json-schema-traverse | 1.0.0 | https://github.com/epoberezkin/json-schema-traverse#readme |
@@ -1001,7 +1000,6 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | punycode | 2.3.1 | https://mths.be/punycode |
 | MIT | punycode.js | 2.3.1 | https://mths.be/punycode |
 | MIT | pure-rand | 6.1.0 | https://github.com/dubzzz/pure-rand#readme |
-| MIT | q | 1.5.1 | https://github.com/kriskowal/q |
 | MIT | range-parser | 1.3.0 | https://github.com/jshttp/range-parser#readme |
 | MIT | rate-limit-redis | 6.0.2 | https://github.com/express-rate-limit/rate-limit-redis |
 | MIT | raw-body | 3.0.2 | https://github.com/stream-utils/raw-body#readme |
@@ -1128,7 +1126,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | use-sidecar | 1.1.3 | https://github.com/theKashey/use-sidecar |
 | MIT | use-sync-external-store | 1.7.0 | https://github.com/react/react#readme |
 | MIT | util-deprecate | 1.0.2 | https://github.com/TooTallNate/util-deprecate |
-| MIT | uuid | 13.0.2, 14.0.3 | https://github.com/uuidjs/uuid#readme |
+| MIT | uuid | 14.0.3 | https://github.com/uuidjs/uuid#readme |
 | MIT | valibot | 1.4.2 | https://valibot.dev |
 | MIT | varint | 6.0.0 | https://github.com/chrisdickinson/varint#readme |
 | MIT | vary | 1.1.2 | https://github.com/jshttp/vary#readme |
@@ -1147,7 +1145,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | winston-transport | 4.9.0 | https://github.com/winstonjs/winston-transport#readme |
 | MIT | worker-f | 0.1.25 | https://gitlab.com/catamphetamine/worker-f#readme |
 | MIT | wrap-ansi | 7.0.0, 9.0.2 | https://github.com/chalk/wrap-ansi#readme |
-| MIT | ws | 5.2.8, 8.23.1, 8.23.3 | https://github.com/websockets/ws |
+| MIT | ws | 8.23.4 | https://github.com/websockets/ws |
 | MIT | xmlbuilder | 10.1.1 | http://github.com/oozcitak/xmlbuilder-js |
 | MIT | xmlbuilder2 | 4.0.3 | https://github.com/oozcitak/xmlbuilder2 |
 | MIT | xmlchars | 2.2.0 | https://github.com/lddubeau/xmlchars#readme |

@@ -45,6 +45,8 @@ describe("normalizeMcpConnection", () => {
       liveStatus: "connected",
       toolCount: 7,
       lastError: null,
+      lastErrorCode: null,
+      lastErrorAt: null,
       headers: { Authorization: "Bearer x" },
       authType: "static",
       hasCredential: true,
@@ -55,6 +57,9 @@ describe("normalizeMcpConnection", () => {
       oauthErrorSummary: null,
       tokenExpiresAt: null,
       oauthScopes: [],
+      oauthClientId: null,
+      clientConfigured: false,
+      hasOAuthClientSecret: false,
       updatedAt: null,
     });
   });
@@ -175,12 +180,123 @@ describe("normalizeMcpConnection", () => {
       success: true,
       toolCount: 3,
       error: null,
+      code: null,
     });
     expect(normalizeMcpTestResult({ success: false, error: "boom" })).toEqual({
       success: false,
       toolCount: null,
       error: "boom",
+      code: null,
     });
+  });
+
+  // Phase 290 (DIAG-02, D-10): closed-enum error classification + timestamp.
+  it("accetta lastErrorCode solo dall'enum chiuso e lastErrorAt solo se parsabile", () => {
+    expect(
+      normalizeMcpConnection({
+        ...row,
+        lastErrorCode: "dns",
+        lastErrorAt: "2026-12-15T12:00:00.000Z",
+      }),
+    ).toMatchObject({
+      lastErrorCode: "dns",
+      lastErrorAt: "2026-12-15T12:00:00.000Z",
+    });
+    expect(
+      normalizeMcpConnection({
+        ...row,
+        lastErrorCode: "connect_refused",
+      })?.lastErrorCode,
+    ).toBe("connect_refused");
+    expect(
+      normalizeMcpConnection({ ...row, lastErrorCode: "http_5xx" })?.lastErrorCode,
+    ).toBe("http_5xx");
+    expect(
+      normalizeMcpConnection({ ...row, lastErrorCode: "oauth_refresh_failed" })?.lastErrorCode,
+    ).toBe("oauth_refresh_failed");
+    expect(normalizeMcpConnection({ ...row, lastErrorCode: "not-a-code" })?.lastErrorCode).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorCode: 42 })?.lastErrorCode).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorCode: "" })?.lastErrorCode).toBeNull();
+    expect(
+      normalizeMcpConnection({ ...row, lastErrorAt: "not-a-date" })?.lastErrorAt,
+    ).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorAt: 42 })?.lastErrorAt).toBeNull();
+    expect(normalizeMcpConnection({ ...row, lastErrorAt: "  " })?.lastErrorAt).toBeNull();
+  });
+
+  it("valida il code dell'esito prova con lo stesso enum chiuso", () => {
+    expect(normalizeMcpTestResult({ success: false, code: "timeout" }).code).toBe("timeout");
+    expect(normalizeMcpTestResult({ success: true, code: "empty_tools" }).code).toBe("empty_tools");
+    expect(normalizeMcpTestResult({ success: false, code: "unknown" }).code).toBe("unknown");
+    expect(normalizeMcpTestResult({ success: false, code: "bogus-code" }).code).toBeNull();
+    expect(normalizeMcpTestResult({ success: false, code: 99 }).code).toBeNull();
+    expect(normalizeMcpTestResult(null)).toEqual({
+      success: false,
+      toolCount: null,
+      error: null,
+      code: null,
+    });
+  });
+
+  it("non copia chiavi ignote né segreti con i nuovi campi errore", () => {
+    const normalized = normalizeMcpConnection({
+      ...row,
+      lastErrorCode: "timeout",
+      lastErrorAt: "2026-12-15T12:00:00.000Z",
+      hintKey: "settings.mcp.errorHint.timeout",
+      rawError: "SECRET-RAW-ERROR",
+    });
+    expect(normalized).not.toBeNull();
+    expect(JSON.stringify(normalized)).not.toContain("SECRET-RAW-ERROR");
+    expect(normalized && "hintKey" in normalized).toBe(false);
+    expect(normalized && "rawError" in normalized).toBe(false);
+  });
+
+  // Phase 293 (MCP-01, D-05): non-secret per-connection credential projection.
+  it("legge oauthClientId trimato e i booleani solo su true letterale", () => {
+    const configured = normalizeMcpConnection({
+      ...row,
+      authType: "oauth",
+      oauthClientId: "  client-abc  ",
+      clientConfigured: true,
+      hasOAuthClientSecret: true,
+    });
+    expect(configured?.oauthClientId).toBe("client-abc");
+    expect(configured?.clientConfigured).toBe(true);
+    expect(configured?.hasOAuthClientSecret).toBe(true);
+
+    const empty = normalizeMcpConnection({
+      ...row,
+      oauthClientId: "   ",
+      clientConfigured: "yes",
+      hasOAuthClientSecret: 1,
+    });
+    expect(empty?.oauthClientId).toBeNull();
+    expect(empty?.clientConfigured).toBe(false);
+    expect(empty?.hasOAuthClientSecret).toBe(false);
+    expect(normalizeMcpConnection({ ...row, oauthClientId: 42 })?.oauthClientId).toBeNull();
+  });
+
+  it("non copia mai il segreto client né il blob cifrato", () => {
+    const normalized = normalizeMcpConnection({
+      ...row,
+      authType: "oauth",
+      oauthClientId: "client-abc",
+      clientConfigured: true,
+      hasOAuthClientSecret: true,
+      oauthClientSecret: "SENTINEL-CLIENT-SECRET",
+      oauthClientSecretEncrypted: "iv:tag:client-secret-blob",
+      unknownKey: "ignored",
+    });
+    expect(normalized).not.toBeNull();
+    const serialized = JSON.stringify(normalized);
+    expect(serialized).not.toContain("SENTINEL-CLIENT-SECRET");
+    expect(serialized).not.toContain("client-secret-blob");
+    expect(serialized).not.toContain("oauthClientSecret");
+    expect(serialized).not.toContain("oauthClientSecretEncrypted");
+    expect(normalized && "oauthClientSecret" in normalized).toBe(false);
+    expect(normalized && "oauthClientSecretEncrypted" in normalized).toBe(false);
+    expect(normalized && "unknownKey" in normalized).toBe(false);
   });
 });
 
@@ -206,8 +322,8 @@ describe("normalizeMcpOauthProviders", () => {
 
     expect(result).toEqual({
       providers: [
-        { id: "google", configured: true },
-        { id: "microsoft", configured: false },
+        { id: "google", configured: true, requiresSecret: true },
+        { id: "microsoft", configured: false, requiresSecret: true },
       ],
       scopeOptions: {
         google: ["scope.one", "scope.two"],
@@ -234,6 +350,28 @@ describe("normalizeMcpOauthProviders", () => {
     expect(
       normalizeMcpOauthProviders({ desktop: { redirectUriConfigured: "yes" } }).desktop,
     ).toEqual({ redirectUriConfigured: false });
+  });
+
+  // Phase 293 (MCP-02, D-09): requiresSecret passes through when boolean and
+  // defaults to true (fail-safe) when missing or non-boolean.
+  it("copia requiresSecret solo quando booleano e default a true", () => {
+    const result = normalizeMcpOauthProviders({
+      providers: [
+        { id: "google", configured: true, requiresSecret: true },
+        { id: "slack_mcp", configured: false, requiresSecret: false },
+        { id: "dropbox", configured: true },
+        { id: "zoom", configured: true, requiresSecret: "false" },
+        { id: "canva", configured: true, requiresSecret: 0 },
+      ],
+      scopeOptions: {},
+    });
+    expect(result.providers).toEqual([
+      { id: "google", configured: true, requiresSecret: true },
+      { id: "slack_mcp", configured: false, requiresSecret: false },
+      { id: "dropbox", configured: true, requiresSecret: true },
+      { id: "zoom", configured: true, requiresSecret: true },
+      { id: "canva", configured: true, requiresSecret: true },
+    ]);
   });
 });
 

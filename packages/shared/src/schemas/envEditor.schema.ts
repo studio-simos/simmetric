@@ -74,7 +74,7 @@ export const ENV_ALWAYS_READONLY_KEYS = [
   "COLLECTOR_URL",
 ] as const;
 
-/** Every key documented in the root `.env.example` (149 keys, sorted). */
+/** Every key documented in the root `.env.example` (162 keys, sorted). */
 export const ENV_EDITOR_KEYS = [
   "AGENT_LOOP_DETECTION_WINDOW",
   "AGENT_MAX_CONTEXT_BYTES",
@@ -94,6 +94,8 @@ export const ENV_EDITOR_KEYS = [
   "API_KEY_HMAC_SECRET",
   "APP_BASE_PATH",
   "AVATAR_MAX_SIZE_KB",
+  "CANVA_CLIENT_ID",
+  "CANVA_CLIENT_SECRET",
   "CHAT_MAX_CONCURRENT_PER_USER",
   "COLLECTOR_HOST",
   "COLLECTOR_INGEST_TIMEOUT_MS",
@@ -105,6 +107,8 @@ export const ENV_EDITOR_KEYS = [
   "DISABLE_TELEMETRY",
   "DISCORD_API_URL",
   "DISCORD_GATEWAY_URL",
+  "DROPBOX_CLIENT_ID",
+  "DROPBOX_CLIENT_SECRET",
   "EMBEDDING_API_KEY",
   "EMBEDDING_MODEL",
   "EMBEDDING_PROVIDER",
@@ -114,6 +118,8 @@ export const ENV_EDITOR_KEYS = [
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
   "GRAPH_API_BASE_URL",
+  "HIGGSFIELD_CLIENT_ID",
+  "HIGGSFIELD_CLIENT_SECRET",
   "INSTANCE_ID",
   "JWT_SECRET",
   "LDAP_ACCEPT_CERT",
@@ -136,6 +142,8 @@ export const ENV_EDITOR_KEYS = [
   "LLM_TEMPERATURE",
   "LLM_TIMEOUT",
   "LOG_LEVEL",
+  "LOVABLE_CLIENT_ID",
+  "LOVABLE_CLIENT_SECRET",
   "MAX_UPLOAD_SIZE_MB",
   "MCP_API_KEY",
   "MCP_OAUTH_REDIRECT_URI",
@@ -184,6 +192,7 @@ export const ENV_EDITOR_KEYS = [
   "S3_REGION",
   "S3_SECRET_ACCESS_KEY",
   "SCIM_BEARER_TOKEN",
+  "SEARXNG_SECRET",
   "SEARXNG_URL",
   "SEED_ADMIN_EMAIL",
   "SEED_ADMIN_PASSWORD",
@@ -196,6 +205,8 @@ export const ENV_EDITOR_KEYS = [
   "SLACK_API_URL",
   "SLACK_CLIENT_ID",
   "SLACK_CLIENT_SECRET",
+  "SLACK_MCP_CLIENT_ID",
+  "SLACK_MCP_CLIENT_SECRET",
   "SMTP_FROM",
   "SMTP_HOST",
   "SMTP_PASS",
@@ -225,6 +236,8 @@ export const ENV_EDITOR_KEYS = [
   "WIDGET_PORT",
   "WIDGET_SERVICE_URL",
   "WIKI_EMBED_TIMEOUT_MS",
+  "ZOOM_CLIENT_ID",
+  "ZOOM_CLIENT_SECRET",
 ] as const;
 export type EnvEditorKey = (typeof ENV_EDITOR_KEYS)[number];
 
@@ -243,7 +256,7 @@ function classifyEnvKey(key: EnvEditorKey): EnvEditorClass {
   return "readonly";
 }
 
-/** Every documented key's single class (26 editable / 59 system-config / 64 readonly). */
+/** Every documented key's single class (26 editable / 59 system-config / 77 readonly). */
 export const ENV_EDITOR_CLASSIFICATION: Record<EnvEditorKey, EnvEditorClass> =
   Object.fromEntries(
     ENV_EDITOR_KEYS.map((key) => [key, classifyEnvKey(key)] as const),

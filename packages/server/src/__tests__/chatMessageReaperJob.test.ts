@@ -60,8 +60,11 @@ jest.mock("../utils/prisma", () => ({
       deleteMany: jest.fn(),
     },
     // Phase 97 (MEM-04): Memory.deleteMany cascade on reaper Pass 2.
+    // Audit fix: findMany captures the affected (userId, workspaceId) pairs
+    // before the purge so the semantic memory index is rebuilt after it.
     memory: {
       deleteMany: jest.fn(),
+      findMany: jest.fn(),
     },
   },
   withSoftDelete: (where: unknown) => where,
@@ -109,11 +112,18 @@ jest.mock("../services/jobQueue", () => ({
   schedule: jest.fn().mockResolvedValue(undefined),
 }));
 
+// Audit fix: the reaper rebuilds the collector's semantic memory index for the
+// owners whose memories were purged — mock the seam (no collector in tests).
+jest.mock("../agent/memoryService", () => ({
+  syncMemoryIndex: jest.fn().mockResolvedValue(undefined),
+}));
+
 import { updateSettings, seedConfigDefaults, getSetting } from "../services/systemConfigService";
 import { logEvent } from "../services/eventLogService";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "../services/jobQueue";
 import { runReaperCycle, initChatMessageReaperScheduler } from "../services/chatMessageReaperJob";
+import { syncMemoryIndex } from "../agent/memoryService";
 
 const mockGetBoss = getBoss as jest.Mock;
 const mockCreateQueue = createQueue as jest.Mock;
@@ -146,6 +156,7 @@ beforeEach(() => {
   mockPrisma.chatMessage.findMany.mockResolvedValue([]);
   mockPrisma.chatMessage.deleteMany.mockResolvedValue({ count: 0 });
   mockPrisma.memory.deleteMany.mockResolvedValue({ count: 0 });
+  mockPrisma.memory.findMany.mockResolvedValue([]);
 });
 
 // ---------------------------------------------------------------------------
@@ -420,6 +431,10 @@ describe("chatMessageReaperJob — runReaperCycle", () => {
     mockPrisma.chatMessage.findMany.mockResolvedValue([{ id: "m1" }, { id: "m2" }]);
     mockPrisma.chatMessage.deleteMany.mockResolvedValue({ count: 2 });
     mockPrisma.memory.deleteMany.mockResolvedValue({ count: 1 });
+    // Audit fix: the affected owners are captured BEFORE the delete.
+    mockPrisma.memory.findMany.mockResolvedValue([
+      { userId: "user-a", workspaceId: "ws-a" },
+    ]);
 
     await runReaperCycle();
 
@@ -435,6 +450,12 @@ describe("chatMessageReaperJob — runReaperCycle", () => {
     );
     expect(purgeCall).toBeDefined();
     expect(purgeCall[4]).toMatchObject({ memoryPurged: 1 });
+    // Audit fix: the semantic memory index is rebuilt for each affected owner.
+    expect(syncMemoryIndex).toHaveBeenCalledWith("user-a", "ws-a");
+    // The owner lookup ran before the deleteMany (captured against live rows).
+    const findOrder = mockPrisma.memory.findMany.mock.invocationCallOrder[0] as number;
+    const deleteOrder = mockPrisma.memory.deleteMany.mock.invocationCallOrder[0] as number;
+    expect(findOrder).toBeLessThan(deleteOrder);
   });
 });
 

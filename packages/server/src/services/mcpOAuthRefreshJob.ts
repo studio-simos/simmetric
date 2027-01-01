@@ -35,7 +35,7 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
 import { connectMCPServer, withConnectionLock } from "../agent/mcpClient";
-import { resolveProvider, hasClientConfigured, resolveClientCredentials, resolveScopes } from "./oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveMcpClientCredentials, resolveScopes } from "./oauthProviderRegistry";
 import { decryptTokenBlob, encryptTokenBlob, refreshAccessToken } from "./oauthTokenLifecycle";
 import {
   isAccessTokenFresh,
@@ -44,6 +44,8 @@ import {
   withMcpRefreshLock,
 } from "./mcpRefreshCoordination";
 import { OAUTH_EXPIRING_WINDOW_MS } from "./mcpOauthStatus";
+import { logMcpEvent } from "./mcpLastErrorService";
+import { sanitizeMcpFailure, sanitizeUrlForLog } from "./mcpErrorClassifier";
 
 // Phase 195 (D-12): queue name (hyphen legal per the jobQueue charset regex
 // /^[a-zA-Z0-9_.\-/]+$/ — NEVER colons, Pitfall 7); cron expression is the
@@ -90,6 +92,9 @@ async function refreshConnection(row: {
   oauthProvider: string | null;
   oauthScopes: string | null;
   credentialsEncrypted: string | null;
+  oauthClientId?: string | null;
+  oauthClientSecretEncrypted?: string | null;
+  url?: string | null;
 }): Promise<RefreshOutcome> {
   try {
     return await withMcpRefreshLock(row.id, () => refreshConnectionLocked(row));
@@ -112,6 +117,9 @@ async function refreshConnectionLocked(row: {
   oauthProvider: string | null;
   oauthScopes: string | null;
   credentialsEncrypted: string | null;
+  oauthClientId?: string | null;
+  oauthClientSecretEncrypted?: string | null;
+  url?: string | null;
 }): Promise<RefreshOutcome> {
   // The row as it stands NOW; the one handed to this cycle was read before the
   // lease was taken.
@@ -138,6 +146,22 @@ async function refreshConnectionLocked(row: {
     return "handled-elsewhere";
   }
 
+  // Phase 293 (MCP-01, D-03/Pitfall 7): a per-connection OAuth client
+  // credential change since the cycle read the row means the stored grant no
+  // longer belongs to this client identity. Refresh only with the credential
+  // pair the grant was issued for — abort instead of pairing a stale/foreign
+  // client with the stored refresh token.
+  if (
+    stored !== null &&
+    (stored.oauthClientId !== (row.oauthClientId ?? null) ||
+      stored.oauthClientSecretEncrypted !== (row.oauthClientSecretEncrypted ?? null))
+  ) {
+    logger.warn("[mcp-oauth-refresh] connection client credentials changed — skipping refresh", {
+      connectionId: row.id,
+    });
+    return "handled-elsewhere";
+  }
+
   const storedBlob = stored?.credentialsEncrypted ?? null;
   if (storedBlob !== null && storedBlob !== row.credentialsEncrypted) {
     const peer = decryptTokenBlob(storedBlob);
@@ -154,11 +178,24 @@ async function refreshConnectionLocked(row: {
   // Every status write below is a compare-and-set on the blob this attempt
   // read: a peer that stored a fresher blob meanwhile must not be marked
   // errored, or overwritten, by a stale racer.
-  const markError = (oauthError: string) =>
-    prisma.mCPConnection.updateMany({
-      where: { id: row.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
-      data: { oauthStatus: "error", oauthError },
+  // Phase 290 (DIAG-02, D-08/D-09): a refresh failure also writes the
+  // classified, sanitized lastError fields under the SAME where CAS.
+  const markError = (oauthError: string) => {
+    const { lastError } = sanitizeMcpFailure(oauthError, {
+      code: "oauth_refresh_failed",
+      url: row.url ?? null,
     });
+    return prisma.mCPConnection.updateMany({
+      where: { id: row.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
+      data: {
+        oauthStatus: "error",
+        oauthError,
+        lastError,
+        lastErrorCode: "oauth_refresh_failed",
+        lastErrorAt: new Date(),
+      },
+    });
+  };
 
   // Provider def + client must exist (D-06 gate).
   const def = providerId ? resolveProvider(providerId) : null;
@@ -172,7 +209,7 @@ async function refreshConnectionLocked(row: {
     });
     return "handled-elsewhere";
   }
-  if (!def || !hasClientConfigured(providerId)) {
+  if (!def || !hasClientConfigured(providerId, stored ?? undefined)) {
     await markError("provider client not configured");
     return "failed";
   }
@@ -188,14 +225,25 @@ async function refreshConnectionLocked(row: {
     return "failed";
   }
 
-  const { clientId, clientSecret } = resolveClientCredentials(providerId);
+  // Phase 293 (MCP-01, D-03): the single row→env resolver — the row override
+  // wins over provider env; a partial row pair yields source null (never mixes
+  // identities). Pass only the stored (inside-the-lease) row.
+  const resolvedCredentials = resolveMcpClientCredentials(providerId, stored ?? undefined);
+  if (resolvedCredentials.source === null) {
+    await markError("provider client not configured");
+    return "failed";
+  }
+  const { clientId, clientSecret } = resolvedCredentials;
 
+  // WR-04: prefer the inside-the-lease re-read (same source as mcpClient);
+  // fall back to the cycle-read row when the lease row was unreadable.
+  const storedScopes = stored !== null ? stored.oauthScopes : (row.oauthScopes ?? null);
   const result = await refreshAccessToken(def, {
     refreshToken: decoded.blob.refreshToken,
     clientId,
     clientSecret,
     // The row's stored scopes only — never an amplifiable input (T-195-02).
-    scopes: resolveScopes(def, row.oauthScopes ?? undefined),
+    scopes: resolveScopes(def, storedScopes ?? undefined),
   });
 
   if (!result.ok) {
@@ -203,7 +251,19 @@ async function refreshConnectionLocked(row: {
     // counter; the stale token keeps the tool path alive until it 401s.
     // Log provider + status only (T-195-05 — never token material).
     await markError(result.errorDescription);
-    logger.error("[mcp-oauth-refresh] refresh failed", { connectionId: row.id, provider: providerId });
+    // Phase 290 (D-09): metadata-only failure log — never the provider message.
+    logMcpEvent(
+      "mcp.refresh",
+      {
+        connectionId: row.id,
+        provider: providerId,
+        phase: "refresh",
+        hostPath: sanitizeUrlForLog(row.url ?? null),
+        code: "oauth_refresh_failed",
+        category: "oauth",
+      },
+      "warn",
+    );
     return "failed";
   }
 
@@ -217,6 +277,9 @@ async function refreshConnectionLocked(row: {
       tokenExpiresAt,
       oauthStatus: "authorized",
       oauthError: null,
+      lastError: null,
+      lastErrorCode: null,
+      lastErrorAt: null,
     },
   });
 
@@ -284,9 +347,11 @@ export async function runOAuthRefreshCycle(): Promise<{ candidates: number; refr
     } catch (err: unknown) {
       // Per-connection isolation: one bad row never aborts the cycle.
       failed += 1;
+      const { classification } = sanitizeMcpFailure(err, { url: row.url ?? null, phase: "refresh" });
       logger.warn("[mcp-oauth-refresh] connection refresh threw", {
         connectionId: row.id,
-        error: err instanceof Error ? err.message : String(err),
+        code: classification.code,
+        category: classification.category,
       });
     }
   }
@@ -330,8 +395,10 @@ export async function initMCPOAuthRefreshScheduler(): Promise<void> {
       } catch (err: unknown) {
         // Log + resolve (success) — do NOT re-throw. Re-throwing would make
         // pg-boss retry the job and could cause a retry storm.
+        const { classification } = sanitizeMcpFailure(err, { phase: "refresh" });
         logger.error("[mcp-oauth-refresh] cycle failed", {
-          error: err instanceof Error ? err.message : String(err),
+          code: classification.code,
+          category: classification.category,
         });
       }
     }

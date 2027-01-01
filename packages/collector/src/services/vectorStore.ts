@@ -174,6 +174,11 @@ interface VectorMetadata {
   documentType?: string;
   documentCreatedAt?: string;
   documentCreatedAtMs?: number;
+  // Audit fix: memory-collection metadata read back by memoryRetrieval /
+  // memory_search (mapResult reads meta.type/path/sensitivity).
+  type?: string;
+  path?: string | null;
+  sensitivity?: string;
 }
 
 export interface VectorSearchResult {
@@ -188,6 +193,13 @@ export interface VectorStoreProvider {
   search(table: string, queryVector: number[], limit?: number, filter?: Record<string, any>): Promise<VectorSearchResult[]>;
   deleteByDocumentId(table: string, documentId: string): Promise<void>;
   deleteByWorkspaceId(table: string, workspaceId: string): Promise<void>;
+  /**
+   * Rename a workspace's collection after a workspace rename, so the vectors
+   * written under the old `buildCollectionName(id, oldName)` stay reachable
+   * under the new name. No-op when the source collection does not exist;
+   * providers keyed by metadata (pgvector) treat it as a no-op.
+   */
+  renameTable(oldTable: string, newTable: string): Promise<void>;
   /** Retrieve all chunks for a document (no vector query needed — metadata-only filter). Used for FTS re-index migration. */
   getByDocumentId(table: string, documentId: string, workspaceId: string): Promise<VectorSearchResult[]>;
 }
@@ -553,6 +565,25 @@ class LanceDBProvider implements VectorStoreProvider {
     }
   }
 
+  async renameTable(oldTable: string, newTable: string): Promise<void> {
+    if (oldTable === newTable) return;
+    await this.initialize();
+    try {
+      await this.db.renameTable(oldTable, newTable);
+    } catch (err: any) {
+      const msg = err?.message ?? String(err);
+      // A workspace that never ingested anything has no table: nothing to move.
+      if (/not found|does not exist/i.test(msg)) {
+        logger.info(`[vector-store] rename noop — LanceDB table "${oldTable}" not found`);
+        return;
+      }
+      throw err;
+    }
+    this.missingTableWarned.delete(oldTable);
+    this.markTablePresent(newTable);
+    logger.info(`[vector-store] Renamed LanceDB table "${oldTable}" → "${newTable}"`);
+  }
+
   async getByDocumentId(table: string, documentId: string, _workspaceId: string): Promise<VectorSearchResult[]> {
     await this.initialize();
     let tbl;
@@ -720,8 +751,18 @@ class QdrantProvider implements VectorStoreProvider {
       if (Array.isArray(filter.documentTypes) && filter.documentTypes.length > 0) {
         body.filter.must.push({ key: "documentType", match: { any: filter.documentTypes } });
       }
-      const dateFromMs = Number(filter.dateFromMs);
-      const dateToMs = Number(filter.dateToMs);
+      // Audit fix: fall back to parsing the ISO bounds when a caller omits
+      // the *Ms mirrors — the date filter must never be inert on Qdrant.
+      const dateFromMs = Number.isFinite(Number(filter.dateFromMs))
+        ? Number(filter.dateFromMs)
+        : typeof filter.dateFrom === "string"
+          ? Date.parse(filter.dateFrom)
+          : NaN;
+      const dateToMs = Number.isFinite(Number(filter.dateToMs))
+        ? Number(filter.dateToMs)
+        : typeof filter.dateTo === "string"
+          ? Date.parse(filter.dateTo)
+          : NaN;
       const range: { gte?: number; lte?: number } = {};
       if (Number.isFinite(dateFromMs)) range.gte = dateFromMs;
       if (Number.isFinite(dateToMs)) range.lte = dateToMs;
@@ -856,6 +897,70 @@ class QdrantProvider implements VectorStoreProvider {
       return;
     }
     logger.info(`[vector-store] Deleted Qdrant vectors for workspace ${workspaceId}`);
+  }
+
+  async renameTable(oldTable: string, newTable: string): Promise<void> {
+    if (oldTable === newTable) return;
+    // Existence + vector size from the source collection (404 → noop: a
+    // workspace with no ingested documents has no collection to move).
+    let vectorSize = 0;
+    try {
+      const info = await axios.get(`${this.url}/collections/${oldTable}`, {
+        headers: this.headers,
+        timeout: 5000,
+      });
+      const vectors = info.data?.result?.config?.params?.vectors;
+      vectorSize = typeof vectors?.size === "number" ? vectors.size : 0;
+    } catch (err: any) {
+      if (err.response?.status === 404) {
+        logger.info(`[vector-store] rename noop — Qdrant collection "${oldTable}" not found`);
+        return;
+      }
+      throw err;
+    }
+    if (!vectorSize) {
+      throw new Error(`Qdrant collection "${oldTable}" has no unnamed vector size — cannot rename`);
+    }
+    // Qdrant has no rename-collection API: create the target, copy every point
+    // (paginated scroll → upsert), then drop the source. Renames are rare, so
+    // the copy cost is acceptable and it stays correct across rename chains.
+    await this.ensureCollection(newTable, vectorSize);
+    let offset: string | number | undefined;
+    let copied = 0;
+    for (;;) {
+      const scroll = await axios.post(
+        `${this.url}/collections/${oldTable}/points/scroll`,
+        {
+          limit: 256,
+          with_payload: true,
+          with_vector: true,
+          ...(offset !== undefined ? { offset } : {}),
+        },
+        { headers: this.headers, timeout: 30000 },
+      );
+      const points: any[] = scroll.data?.result?.points ?? [];
+      if (points.length > 0) {
+        const payload = {
+          points: points.map((p) => ({ id: p.id, vector: p.vector, payload: p.payload })),
+        };
+        await withRetry(
+          () =>
+            axios.put(`${this.url}/collections/${newTable}/points`, payload, {
+              headers: this.headers,
+              timeout: 30000,
+            }),
+          { maxRetries: 3, baseDelayMs: 500 },
+        );
+        copied += points.length;
+      }
+      offset = scroll.data?.result?.next_page_offset ?? undefined;
+      if (points.length === 0 || offset === undefined || offset === null) break;
+    }
+    await axios.delete(`${this.url}/collections/${oldTable}`, {
+      headers: this.headers,
+      timeout: 10000,
+    });
+    logger.info(`[vector-store] Renamed Qdrant collection "${oldTable}" → "${newTable}" (${copied} points copied)`);
   }
 
   async getByDocumentId(table: string, documentId: string, workspaceId: string): Promise<VectorSearchResult[]> {
@@ -1124,6 +1229,26 @@ export class ChromaProvider implements VectorStoreProvider {
         `[vector-store] Chroma collection "${table}" not found for delete (workspace ${workspaceId}): ${err?.message ?? err}`,
       );
     }
+  }
+
+  async renameTable(oldTable: string, newTable: string): Promise<void> {
+    if (oldTable === newTable) return;
+    if (!this.client) {
+      const { ChromaClient } = await import("chromadb");
+      this.client = new ChromaClient({ path: this.url });
+    }
+    try {
+      const collection = await this.client.getCollection({ name: oldTable });
+      await collection.modify({ name: newTable });
+    } catch (err: any) {
+      const msg = String(err?.message ?? err);
+      if (/not\s*found|does not exist/i.test(msg)) {
+        logger.info(`[vector-store] rename noop — Chroma collection "${oldTable}" not found`);
+        return;
+      }
+      throw err;
+    }
+    logger.info(`[vector-store] Renamed Chroma collection "${oldTable}" → "${newTable}"`);
   }
 
   async getByDocumentId(table: string, documentId: string, workspaceId: string): Promise<VectorSearchResult[]> {

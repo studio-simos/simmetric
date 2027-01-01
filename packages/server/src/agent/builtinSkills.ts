@@ -438,7 +438,9 @@ registerSkill({
     }
     return searchWeb(query, {
       userId: userId || "",
-      chatId: params.metadata?.chatId as string | undefined,
+      // Audit fix: the audited chat scope comes from the server-threaded
+      // chatId — never from the LLM-controlled tool input (metadata).
+      chatId: params.chatId,
       workspaceId,
     });
   },

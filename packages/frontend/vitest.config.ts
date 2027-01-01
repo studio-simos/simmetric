@@ -24,6 +24,9 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
     __SOURCE_CODE_URL__: JSON.stringify("https://github.com/studio-simos/simmetric"),
+    __SEARXNG_DOCS_URL__: JSON.stringify(
+      "https://github.com/studio-simos/simmetric/blob/main/docs/SEARXNG.md",
+    ),
   },
   test: {
     environment: "jsdom",

@@ -158,7 +158,14 @@ export async function recordPrivacyLedgerEntry(entry: PrivacyLedgerEntry): Promi
     // covers the rejection arm).
     void writePromise;
     // Run-summary feed: only rows that know the chat (threaded via ledgerCtx).
-    if (entry.chatId) runAdd(entry.chatId, online);
+    // Post-processing pipelines (title/tags/followups) run fire-and-forget
+    // AFTER the streaming run consumed its summary, so feeding them here leaks
+    // an "online" cloud title call into the NEXT turn's badge (a local-only
+    // chat showed "Online" after regenerate). They stay in the ledger, not in
+    // the per-run aggregate.
+    const isPostProcessing =
+      pipeline === "title" || pipeline === "tags" || pipeline === "followups";
+    if (entry.chatId && !isPostProcessing) runAdd(entry.chatId, online);
   } catch (err: unknown) {
     // Same fire-and-forget outer arm — a sync factory failure never throws.
     void err;

@@ -40,7 +40,7 @@ import { resetLimiter } from "../middleware/rateLimit";
 import { mfaRateLimiter } from "../middleware/rateLimit";
 import {
   isResetViaEmailEnabled,
-  isSelfRegistrationEnabled,
+  resolveSelfRegistrationOpen,
 } from "../services/systemConfigService";
 // Phase 255 (LANG-03, D-14): the public auth-config seam adds the resolved
 // instance language policy, fail-open and per-request.
@@ -216,15 +216,10 @@ async function getSsoConfigInlined(): Promise<{
  */
 // POST /api/auth/register — open when ALLOW_REGISTRATION=true, admin-only otherwise
 router.post("/register", authRateLimiter, async (req, res) => {
-  const env = getEnv();
-  // Phase 208 (CLOUD-05, D-13): policy read — DB tier via getSetting, with
-  // the EXPLICIT ENV tier preserved for existing installs (a Zod env value
-  // stays authoritative; only env-absent installs gain the DB tier). The
-  // informative 403 contract below is byte-identical to pre-208.
-  const selfRegistrationOpen =
-    process.env.ALLOW_REGISTRATION !== undefined
-      ? Boolean(env.ALLOW_REGISTRATION)
-      : await isSelfRegistrationEnabled();
+  // Phase 288 (REG-01, D-01): the single resolver (env present wins, else DB,
+  // else shared default false) governs both this route and /auth-config.
+  // The informative 403 contract below is byte-identical (D-04).
+  const selfRegistrationOpen = await resolveSelfRegistrationOpen();
 
   if (!selfRegistrationOpen) {
     // Registration is closed — require admin auth. The 403-not-401 for a
@@ -665,6 +660,11 @@ router.get("/me", authMiddleware, async (req, res) => {
       permissions.add(rp.permissionName);
     }
   }
+  // Delegated grants (permissionOverrides) are part of the effective set the
+  // server authorizes (getEffectivePermissions) — the UI gates on this list.
+  for (const override of user.permissionOverrides ?? []) {
+    permissions.add(override.permissionName);
+  }
 
   res.json({
     id: user.id,
@@ -727,6 +727,7 @@ router.get("/users", authMiddleware, tenantContextMiddleware, async (req, res) =
             },
           },
         },
+        permissionOverrides: { select: { permissionName: true } },
       },
       orderBy: { createdAt: "desc" },
     });
@@ -737,6 +738,9 @@ router.get("/users", authMiddleware, tenantContextMiddleware, async (req, res) =
         for (const rp of userRole.role.permissions) {
           permissions.add(rp.permissionName);
         }
+      }
+      for (const override of user.permissionOverrides ?? []) {
+        permissions.add(override.permissionName);
       }
       return {
         id: user.id,
@@ -798,7 +802,9 @@ router.post("/change-password", authMiddleware, async (req, res) => {
       where: { id: userId },
       // Credential epoch stamped in the SAME update as the hash: there is no
       // window where the new password is live but the epoch is stale.
-      data: { passwordHash, salt, tokensValidAfter: new Date() },
+      // Clearing mustChangePassword too: this endpoint is allowed during forced
+      // rotation, and without the clear every subsequent request stayed 403.
+      data: { passwordHash, salt, mustChangePassword: false, tokensValidAfter: new Date() },
     });
 
     // T-104-01: invalidate auth cache on password change
@@ -1445,7 +1451,7 @@ router.get("/auth-config", async (_req, res) => {
   try {
     const [resetViaEmail, allowSelfRegistration, languagePolicy, maxAvatarBytes] = await Promise.all([
       isResetViaEmailEnabled(),
-      isSelfRegistrationEnabled(),
+      resolveSelfRegistrationOpen(),
       // Phase 255 (LANG-03, D-14): resolved per-request and never throws, so a
       // config-read failure can only come from the two booleans below.
       safeGetUiLanguagePolicy(),

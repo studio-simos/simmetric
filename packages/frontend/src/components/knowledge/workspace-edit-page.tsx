@@ -16,6 +16,11 @@ import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { ApiError } from "@/lib/api";
 import { isSelectableModel } from "@/lib/available-models";
 import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
+import {
   buildAgentConfigBody,
   buildWorkspaceUpdateBody,
   formFromWorkspace,
@@ -66,6 +71,7 @@ export function WorkspaceEditPage({ workspaceId }: { workspaceId: string }) {
   // signal is the permission. An unresolved profile is NOT a denial — the
   // server's `requireWorkspaceWriteAccess` stays the authority (T-261116-KMY-05).
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const canImport = me.isSuccess
     ? (me.data?.permissions ?? []).includes("workspace:write")
     : true;
@@ -343,7 +349,8 @@ export function WorkspaceEditPage({ workspaceId }: { workspaceId: string }) {
   return (
     <FormPage
       items={[
-        { label: t("knowledge.workspaces.title"), to: "/workspaces" },
+        breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+        breadcrumbLink(breadcrumbTargets.workspaces, t, reach),
         { label: workspace?.name ?? t("knowledge.workspaces.config.title") },
       ]}
       title={t("knowledge.workspaces.config.title")}

@@ -458,8 +458,10 @@ describe("Phase 281 (D-08) — owner/author + local destination gate", () => {
     );
     expect(chatTs).toContain("providerId: providerId || chat.providerId,");
     expect(chatTs).toContain("model: model || chat.model,");
-    expect(chatTs).toContain("providerId: effectiveProviderId || chat.providerId,");
-    expect(chatTs).toContain("model: effectiveModel || chat.model,");
+    // Phase 291 (D-03): the streaming call is wrapped by withDlpStage, so the
+    // non-null `activeChat` alias is used inside the closure (same selection).
+    expect(chatTs).toContain("providerId: effectiveProviderId || activeChat.providerId,");
+    expect(chatTs).toContain("model: effectiveModel || activeChat.model,");
   });
 
   it("recompose service never queries or decrypts ChatSecret rows (source assertion)", () => {
@@ -584,8 +586,17 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
+      requestId: "req-291-recompose",
     });
     expect(out).toBe(maskedReader.text);
+    const degradedLog = (logger.warn as jest.Mock).mock.calls.find(
+      (call) => call[0] === "[dlp-recompose] re-composition skipped (fail-closed)",
+    );
+    expect(degradedLog?.[1]).toMatchObject({
+      requestId: "req-291-recompose",
+      stage: "dlp.recompose",
+      boundary: "code=dlp.recompose class=Error",
+    });
   });
 
   it("BEHAVIORAL multi-doc: one stream citing TWO documents resolves placeholders from BOTH maps (192-UAT Test 3 — the D-08 union gate exercised end-to-end, not just as a mock-call count)", async () => {
@@ -772,7 +783,11 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
 
   it("done payload carries the additive-optional content field with the doneReason-style comment", () => {
     expect(chatTs).toMatch(/Phase 192 \(D-09\): additive optional — terminal re-composed text/);
-    expect(chatTs).toContain("content: finalForUser !== fullResponse ? finalForUser : undefined,");
+    // Phase 291 (WR-01): also sends the redacted display text after a vault
+    // failure so the client replaces the streamed [SECRET_N] placeholders.
+    expect(chatTs).toMatch(
+      /content:\s*assistantRedactedAfterVaultFailure \|\|\s*\(finalForUserStream !== null && finalForUserStream !== fullResponse\)\s*\?\s*\(finalForUserStream \?\? fullResponse\)\s*:\s*undefined,/,
+    );
   });
 
   it("stream gate is chat-only — the widget arm never reaches the recompose call (T-192-12)", () => {
@@ -796,9 +811,11 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
 
   it("Phase 190 D-13 non-regression: the dlpMaskingEnabled params gate + runInlet masking are untouched", () => {
     expect(chatTs).toContain("dlpMaskingEnabled: dlpScanEnabled");
-    expect(chatTs).toMatch(/const inletCtx = await runInlet\(/);
+    // Phase 291 (D-03): the inlet call is stage-tagged, still the runInlet
+    // chain; processedMessage is reassignable so vault failure can redact it.
+    expect(chatTs).toMatch(/const inletCtx = await withDlpStage\("dlp\.inlet", \(\) =>\s*runInlet\(/);
     // The inlet block still redacts the message via inletCtx.
-    expect(chatTs).toContain("const processedMessage = inletCtx.message;");
+    expect(chatTs).toContain("let processedMessage = inletCtx.message;");
   });
 
   it("resolveWorkspaceRole is the single permission resolver (Phase 189 D-07 — no parallel role check)", () => {

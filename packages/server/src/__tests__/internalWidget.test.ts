@@ -1768,25 +1768,19 @@ describe("POST /api/internal/widget/lead — 260917-qoh privacy consent", () => 
   });
 });
 
-// ─── Quick 261020-x8b: workspace-keyed embed fallback ──────────────────────
-// The pre-CRUD embed page pasted data-widget-id="<workspaceId>" snippets for
-// years: a genuine workspace id resolves to the oldest ACTIVE widget bound to
-// it (config + chat + session + search + lead all ride the stash).
-describe("261020-x8b — workspace→widget fallback resolution", () => {
+// ─── Audit fix: data-widget-id is a widget id only ─────────────────────────
+// The legacy workspace→widget fallback (quick 261020-x8b) resolved ANY
+// workspace UUID to the oldest ACTIVE widget bound to it — including a widget
+// of another organization — so a workspace id leaked in chat URLs, exports or
+// old snippets acted as a widget entry point. The fallback is removed: a
+// workspace-shaped id answers the honest 404 and never touches WidgetWorkspace.
+describe("audit fix — no workspace→widget fallback", () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it("resolves a workspace id to the OLDEST bound ACTIVE widget (fallback arm)", async () => {
-    const boundWidget = {
-      ...mockWidget,
-      id: "widget-bound-1",
-      workspaces: [{ workspaceId: "ws-keyed" }],
-      createdAt: new Date("2026-01-01T00:00:00Z"),
-    };
-    (prisma.widget.findFirst as jest.Mock)
-      .mockResolvedValueOnce(null) // the widget-id arm misses
-      .mockResolvedValueOnce(boundWidget); // the re-fetch of the bound widget
+  it("a workspace-shaped id that matches no widget answers 404 and never queries WidgetWorkspace", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.widgetWorkspace.findMany as jest.Mock).mockResolvedValue([
       { widget: { id: "widget-bound-1", createdAt: new Date("2026-01-01T00:00:00Z") } },
       { widget: { id: "widget-bound-2", createdAt: new Date("2026-02-01T00:00:00Z") } },
@@ -1796,26 +1790,25 @@ describe("261020-x8b — workspace→widget fallback resolution", () => {
       .get("/api/internal/widget/ws-keyed/config")
       .set("X-Api-Key", "sk-test-key");
 
-    expect(res.status).toBe(200);
-    expect(res.body.id).toBe("widget-bound-1");
-    // The fallback probe queried the BOUND set through the join table.
-    expect(prisma.widgetWorkspace.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { workspaceId: "ws-keyed" } }),
-    );
+    expect(res.status).toBe(404);
+    expect(res.body.error).toMatch(/Widget not found or inactive/i);
+    expect(prisma.widgetWorkspace.findMany).not.toHaveBeenCalled();
   });
 
-  it("falls back to 404 when the id matches neither a widget nor a bound workspace (honest arm)", async () => {
+  it("POST /session with a workspace-shaped id answers 404 and creates no session", async () => {
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.widgetWorkspace.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.widgetWorkspace.findMany as jest.Mock).mockResolvedValue([
+      { widget: { id: "widget-bound-1", createdAt: new Date("2026-01-01T00:00:00Z") } },
+    ]);
 
     const res = await request(app)
-      .get("/api/internal/widget/neither-key/config")
-      .set("X-Api-Key", "sk-test-key");
+      .post("/api/internal/widget/session")
+      .set("X-Api-Key", "sk-test-key")
+      .send({ widgetId: "ws-keyed" });
 
     expect(res.status).toBe(404);
-    // The HONEST arm message (the catch-all "Not found" would be a TypeError
-    // signature — this pin keeps the fallback total).
-    expect(res.body.error).toMatch(/Widget not found or inactive/i);
+    expect(prisma.widgetSession.create).not.toHaveBeenCalled();
+    expect(prisma.widgetWorkspace.findMany).not.toHaveBeenCalled();
   });
 });
 

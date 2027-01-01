@@ -47,6 +47,17 @@ jest.mock("../services/eventLogService", () => ({
   logEvent: jest.fn(() => Promise.resolve()),
 }));
 
+// Phase 290 (DIAG-02, D-09): spy on the logger to pin metadata-only logs on
+// the statuses/test/reconnect paths (never tokens, headers, bodies or queries).
+jest.mock("../utils/logger", () => ({
+  logger: {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  },
+}));
+
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
@@ -104,6 +115,7 @@ import { generateTestToken } from "./helpers/mockAuth";
 import { connectMCPServer, disconnectMCPServer, getConnectionStatuses, testMCPServerConnection } from "../agent/mcpClient";
 import { unregisterSkillsForConnection } from "../agent/skills";
 import { logEvent } from "../services/eventLogService";
+import { logger } from "../utils/logger";
 
 jest.mock("../services/oauthTokenLifecycle", () => ({
   decryptTokenBlob: jest.fn(),
@@ -113,13 +125,21 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
   exchangeAuthorizationCode: jest.fn(),
 }));
 
-jest.mock("../services/oauthProviderRegistry", () => ({
-  resolveProvider: jest.fn(),
-  hasClientConfigured: jest.fn(),
-  buildAuthorizeUrl: jest.fn(),
-  resolveScopes: jest.fn(),
-  resolveRedirectUri: jest.fn(),
-}));
+jest.mock("../services/oauthProviderRegistry", () => {
+  // Phase 293 (MCP-01): keep the real row→env resolver predicates
+  // (needsClientSecret / hasRowOAuthClientCredentials / resolveMcpClientCredentials)
+  // so pair validation and sanitize projections run their real logic; mock
+  // only the env/URL seams the route tests drive directly.
+  const actual = jest.requireActual("../services/oauthProviderRegistry");
+  return {
+    ...actual,
+    resolveProvider: jest.fn(),
+    hasClientConfigured: jest.fn(),
+    buildAuthorizeUrl: jest.fn(),
+    resolveScopes: jest.fn(),
+    resolveRedirectUri: jest.fn(),
+  };
+});
 
 // The shared MCP probe target resolves DNS for real hosts; route tests pin its
 // verdict here (the block-list behaviour itself is covered by mcpProbe.test.ts).
@@ -131,15 +151,31 @@ jest.mock("../services/mcpProbe", () => ({
 }));
 
 import { decryptTokenBlob, revokeProviderToken } from "../services/oauthTokenLifecycle";
-import { resolveProvider } from "../services/oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured } from "../services/oauthProviderRegistry";
+import { encrypt, decrypt } from "../services/encryptionService";
 import { createPinnedMcpProbeTarget } from "../services/mcpProbe";
 import {
   OAUTH_EXPIRING_WINDOW_MS,
+  OAUTH_PENDING_TTL_MS,
   effectiveOauthStatus,
   isOAuthAuthorizedRow,
 } from "../services/mcpOauthStatus";
 
 const app = createApp();
+
+// Audit follow-up: create/update validate that a supplied workspaceId/
+// projectId belongs to the caller's org — default both lookups to an in-org
+// live target; cross-org and missing cases override per test.
+(prisma.project.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440001",
+  organizationId: "org-default",
+  deletedAt: null,
+});
+(prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+  id: "550e8400-e29b-41d4-a716-446655440002",
+  organizationId: "org-default",
+  deletedAt: null,
+});
 
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
@@ -211,6 +247,20 @@ describe("GET /api/mcp-connections", () => {
 
     expect(res.status).toBe(401);
   });
+
+  it("scopes the list query to the caller org even for admins (tenant bypass guard)", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(app)
+      .get("/api/mcp-connections")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(prisma.mCPConnection.findMany).toHaveBeenCalledWith({
+      where: { organizationId: "org-default" },
+      orderBy: { createdAt: "desc" },
+    });
+  });
 });
 
 // ─── GET /api/mcp-connections/statuses ────────────────────────────────
@@ -218,6 +268,20 @@ describe("GET /api/mcp-connections", () => {
 describe("GET /api/mcp-connections/statuses", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it("scopes the statuses query to the caller org even for admins (tenant bypass guard)", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(prisma.mCPConnection.findMany).toHaveBeenCalledWith({
+      where: { organizationId: "org-default" },
+      orderBy: { createdAt: "desc" },
+    });
   });
 
   it("returns 200 with enriched status list", async () => {
@@ -264,6 +328,79 @@ describe("GET /api/mcp-connections/statuses", () => {
     expect(res.status).toBe(200);
     expect(res.body[0].liveStatus).toBe("error");
     expect(res.body[0].lastError).toBe("Connection refused");
+  });
+
+  it("exposes sanitized persisted lastError, validated lastErrorCode, lastErrorAt and derived hintKey", async () => {
+    const lastErrorAt = new Date("2026-01-02T03:04:05.000Z");
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      {
+        ...mockConnection,
+        lastError: "Error POSTing to endpoint (HTTP 401): <html>Authorization: Bearer s3cr3t-body</html>?q=secret",
+        lastErrorCode: "http_401",
+        lastErrorAt,
+      },
+    ]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    const row = res.body[0];
+    expect(row.lastError).toBe("Error POSTing to endpoint (HTTP 401)");
+    expect(row.lastErrorCode).toBe("http_401");
+    expect(row.lastErrorAt).toBe("2026-01-02T03:04:05.000Z");
+    expect(row.hintKey).toBe("settings.mcp.errorHint.http_401");
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("s3cr3t");
+    expect(serialized).not.toContain("?q=secret");
+    expect(serialized).not.toContain("<html>");
+  });
+
+  it("collapses an invalid persisted lastErrorCode to null and null hintKey", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      {
+        ...mockConnection,
+        lastError: "Connection refused ?q=secret",
+        lastErrorCode: "not-a-real-code",
+        lastErrorAt: "not-a-date",
+      },
+    ]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].lastError).toBe("Connection refused");
+    expect(res.body[0].lastErrorCode).toBeNull();
+    expect(res.body[0].lastErrorAt).toBeNull();
+    expect(res.body[0].hintKey).toBeNull();
+    expect(JSON.stringify(res.body)).not.toContain("?q=secret");
+  });
+
+  it("prefers and sanitizes the runtime lastError over the persisted value", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      { ...mockConnection, lastError: "persisted error", lastErrorCode: "timeout" },
+    ]);
+    const statusMap = new Map();
+    statusMap.set("550e8400-e29b-41d4-a716-446655440001", {
+      liveStatus: "error",
+      toolCount: 0,
+      lastError: "Connection timed out ?q=secret",
+    });
+    (getConnectionStatuses as jest.Mock).mockReturnValue(statusMap);
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].lastError).toBe("Connection timed out");
+    expect(JSON.stringify(res.body)).not.toContain("?q=secret");
   });
 });
 
@@ -315,6 +452,50 @@ describe("POST /api/mcp-connections", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("Invalid request body");
+  });
+
+  it("rejects a projectId of another org with 400 and writes nothing (admin bypass guard)", async () => {
+    (prisma.project.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "550e8400-e29b-41d4-a716-446655440001",
+      organizationId: "org-other",
+      deletedAt: null,
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({ name: "Test MCP Server", url: "http://localhost:3001/mcp", projectId: "550e8400-e29b-41d4-a716-446655440001" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Project not found in your organization");
+    expect(prisma.project.findUnique).toHaveBeenCalledWith({
+      where: { id: "550e8400-e29b-41d4-a716-446655440001" },
+      select: { id: true, organizationId: true, deletedAt: true },
+    });
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing or soft-deleted workspaceId with 400 (no existence oracle)", async () => {
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    const missing = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({ name: "Test MCP Server", url: "http://localhost:3001/mcp", workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toBe("Workspace not found in your organization");
+
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "550e8400-e29b-41d4-a716-446655440002",
+      organizationId: "org-default",
+      deletedAt: new Date(),
+    });
+    const deleted = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({ name: "Test MCP Server", url: "http://localhost:3001/mcp", workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+    expect(deleted.status).toBe(400);
+    expect(deleted.body.error).toBe("Workspace not found in your organization");
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
   });
 });
 
@@ -374,6 +555,44 @@ describe("PUT /api/mcp-connections/:connectionId", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("Invalid request body");
+  });
+
+  it("rejects moving the connection to a foreign-org workspace (400, no disconnect/update)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "550e8400-e29b-41d4-a716-446655440002",
+      organizationId: "org-other",
+      deletedAt: null,
+    });
+
+    const res = await request(app)
+      .put("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001")
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Workspace not found in your organization");
+    expect(disconnectMCPServer).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("switching scope axis clears the opposite column (row never has both)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection); // projectId set
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      projectId: null,
+      workspaceId: "550e8400-e29b-41d4-a716-446655440002",
+    });
+
+    const res = await request(app)
+      .put("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001")
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440002" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.workspaceId).toBe("550e8400-e29b-41d4-a716-446655440002");
+    expect(data.projectId).toBeNull();
   });
 
   it("skips disconnect/reconnect cycle when connection is disabled", async () => {
@@ -769,6 +988,323 @@ describe("POST /api/mcp-connections/:connectionId/test", () => {
       pinnedFetch,
     );
     expect(pinnedClose).toHaveBeenCalledTimes(1);
+    // Phase 290 (D-07/D-10): zero-tool success carries empty_tools + hintKey.
+    expect(res.body.success).toBe(true);
+    expect(res.body.toolCount).toBe(0);
+    expect(res.body.code).toBe("empty_tools");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.empty_tools");
+  });
+
+  it("failure is classified, persisted and sanitized — no raw message/body/token/query", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockResolvedValueOnce({
+      success: false,
+      code: "http_401",
+      hintKey: "settings.mcp.errorHint.http_401",
+      error: "Error POSTing to endpoint (HTTP 401): <html>Authorization: Bearer s3cr3t-body</html>?q=secret",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("http_401");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.http_401");
+    expect(res.body.error).toBe("HTTP 401 — authentication required");
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("s3cr3t-body");
+    expect(serialized).not.toContain("?q=secret");
+    expect(serialized).not.toContain("<html>");
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: mockConnection.id },
+        data: expect.objectContaining({
+          lastError: "HTTP 401 — authentication required",
+          lastErrorCode: "http_401",
+        }),
+      }),
+    );
+  });
+
+  it("timeout answers code timeout and persists the classified failure", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockRejectedValueOnce(
+      new Error("Connection test timed out after 10 seconds"),
+    );
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("timeout");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.timeout");
+    expect(res.body.error).toBe("Connection timed out");
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ lastErrorCode: "timeout" }),
+      }),
+    );
+  });
+
+  it("success clears the persisted lastError* columns", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      toolCount: 2,
+      tools: [{ name: "tool1", description: "A tool" }, { name: "tool2", description: "B tool" }],
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.toolCount).toBe(2);
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: mockConnection.id },
+        data: { lastError: null, lastErrorCode: null, lastErrorAt: null },
+      }),
+    );
+  });
+
+  it("resolveConnectionHeaders failure is classified and persisted, never raw", async () => {
+    const mockedUpdateMany = (prisma as unknown as {
+      mCPConnection: { updateMany: jest.Mock };
+    }).mCPConnection.updateMany;
+    const { resolveConnectionHeaders } = jest.requireMock("../agent/mcpClient") as {
+      resolveConnectionHeaders: jest.Mock;
+    };
+    resolveConnectionHeaders.mockReturnValueOnce({ ok: false, error: "Invalid headers JSON" });
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("unknown");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.unknown");
+    expect(testMCPServerConnection).not.toHaveBeenCalled();
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ lastErrorCode: "unknown" }),
+      }),
+    );
+  });
+
+  it("returns 404 for a cross-org connection (org assertion)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      organizationId: "org-other",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Connection not found");
+    expect(testMCPServerConnection).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Phase 290 (DIAG-02): POST /:connectionId/reconnect ────────────────
+
+describe("POST /api/mcp-connections/:connectionId/reconnect", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("reconnects through connectMCPServer and returns { success: true, toolCount }", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockResolvedValueOnce({
+      tools: [{ name: "tool1", description: "A tool" }],
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, toolCount: 1 });
+    expect(connectMCPServer).toHaveBeenCalledWith(mockConnection.id);
+  });
+
+  it("zero tools returns empty_tools with hintKey", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockResolvedValueOnce({ tools: [] });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.toolCount).toBe(0);
+    expect(res.body.code).toBe("empty_tools");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.empty_tools");
+  });
+
+  it("rejects a disabled connection with 409 before connecting", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      enabled: false,
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Connection is disabled");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unauthorized OAuth row with 409 before connecting", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      oauthStatus: "pending",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Connection is not authorized");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 for a cross-org connection", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      organizationId: "org-other",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Connection not found");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("returns 400 for an invalid connectionId format", async () => {
+    const res = await request(app)
+      .post("/api/mcp-connections/not-a-uuid/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid connection ID");
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("failure returns classified code/hintKey with sanitized error (never raw)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockResolvedValueOnce({
+      tools: [],
+      code: "http_401",
+      hintKey: "settings.mcp.errorHint.http_401",
+      lastError: "HTTP 401 — authentication required",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe("http_401");
+    expect(res.body.hintKey).toBe("settings.mcp.errorHint.http_401");
+    expect(res.body.error).toBe("HTTP 401 — authentication required");
+  });
+});
+
+// ─── Phase 290 (DIAG-02, D-09): logger redaction over route surfaces ──
+
+describe("logger redaction over statuses/test/reconnect (D-09)", () => {
+  const SENTINEL = "Authorization: Bearer s3cr3t-token ?q=secret-body <html>upstream-body</html>";
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+    debug: jest.Mock;
+  };
+
+  function allLogCalls(): string {
+    return JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+      ...mockedLogger.debug.mock.calls,
+    ]);
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (createPinnedMcpProbeTarget as jest.Mock).mockResolvedValue({
+      fetch: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+    });
+  });
+
+  it("statuses/test/reconnect logs never carry Authorization/Bearer/token/query/body", async () => {
+    // statuses: persisted sentinel in lastError
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      { ...mockConnection, lastError: SENTINEL, lastErrorCode: "http_401" },
+    ]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+    const statusesRes = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+    expect(statusesRes.status).toBe(200);
+
+    // test: probe failure with sentinel in error text
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockResolvedValueOnce({
+      success: false,
+      code: "http_401",
+      hintKey: "settings.mcp.errorHint.http_401",
+      error: `Error POSTing to endpoint (HTTP 401): ${SENTINEL}`,
+    });
+    const testRes = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+    expect(testRes.status).toBe(200);
+
+    // reconnect: thrown error with sentinel (caught 500 path, metadata-only log)
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (connectMCPServer as jest.Mock).mockRejectedValueOnce(new Error(SENTINEL));
+    const reconnectRes = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/reconnect")
+      .set(adminAuth());
+    expect(reconnectRes.status).toBe(500);
+    expect(reconnectRes.body.error).toBe("Internal server error");
+
+    const logged = allLogCalls();
+    expect(logged).not.toContain("Authorization");
+    expect(logged).not.toContain("Bearer");
+    expect(logged).not.toContain("s3cr3t-token");
+    expect(logged).not.toContain("?q=secret-body");
+    expect(logged).not.toContain("upstream-body");
   });
 });
 
@@ -1327,6 +1863,25 @@ describe("effectiveOauthStatus (shared 5-minute window)", () => {
       ).toBe(status);
     }
   });
+
+  it("audit fix: a pending row past the OAuth state TTL is derived as none (abandoned flow)", () => {
+    expect(
+      effectiveOauthStatus(
+        {
+          oauthStatus: "pending",
+          tokenExpiresAt: null,
+          updatedAt: new Date(now - OAUTH_PENDING_TTL_MS - 1),
+        },
+        now,
+      ),
+    ).toBe("none");
+    expect(
+      effectiveOauthStatus(
+        { oauthStatus: "pending", tokenExpiresAt: null, updatedAt: new Date(now - 60_000) },
+        now,
+      ),
+    ).toBe("pending");
+  });
 });
 
 describe("isOAuthAuthorizedRow", () => {
@@ -1482,10 +2037,19 @@ describe("PUT anti-retargeting on URL/provider/authType (CONN-04, D-10)", () => 
   });
 
   it("PUT provider change on an OAuth row still clears and audits", async () => {
-    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    const rowWithOverride = {
+      ...mockConnection,
+      oauthClientId: "old-provider-client-id",
+      oauthClientSecretEncrypted: encrypt(
+        JSON.stringify({ clientSecret: "old-provider-client-secret" }),
+      ),
+    };
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(rowWithOverride);
     (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
       ...clearedOAuthRow,
       oauthProvider: "microsoft",
+      oauthClientId: null,
+      oauthClientSecretEncrypted: null,
     });
 
     const res = await request(app)
@@ -1499,12 +2063,22 @@ describe("PUT anti-retargeting on URL/provider/authType (CONN-04, D-10)", () => 
     expect(data.tokenExpiresAt).toBeNull();
     expect(data.oauthStatus).toBe("none");
     expect(data.oauthError).toBeNull();
+    // CR-01: the old provider's client identity must not survive the switch.
+    expect(data.oauthClientId).toBeNull();
+    expect(data.oauthClientSecretEncrypted).toBeNull();
     expect(logEvent).toHaveBeenCalledWith(
       "mcp_connection",
       connId,
       "mcp.credential_cleared",
       "admin-001",
       expect.any(Object),
+    );
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.oauth_client_credentials_changed",
+      "admin-001",
+      { provider: "microsoft", hasClientId: false, hasClientSecret: false },
     );
   });
 
@@ -1659,5 +2233,341 @@ describe("create/toggle reconnect guards for unauthorized OAuth rows (CONN-04, D
     expect(res.status).toBe(200);
     expect(res.body.enabled).toBe(true);
     expect(connectMCPServer).toHaveBeenCalledWith(connId);
+  });
+});
+
+// ─── Phase 293 (MCP-01, D-02/D-04/D-05/D-19): per-connection OAuth client credentials ──
+
+describe("Phase 293 — per-connection OAuth client credentials (routes)", () => {
+  const connId = "550e8400-e29b-41d4-a716-446655440001";
+  const SENTINEL_SECRET = "sentinel-oauth-secret-do-not-leak";
+  const ROW_CLIENT_ID = "sentinel-client-id";
+  const googleDef = {
+    id: "google",
+    authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    defaultScopes: ["openid"],
+    usesPkce: true,
+    extraAuthParams: {},
+  };
+  const savedRow = {
+    ...mockConnection,
+    enabled: false,
+    oauthClientId: ROW_CLIENT_ID,
+    oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: SENTINEL_SECRET })),
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (connectMCPServer as jest.Mock).mockResolvedValue(undefined);
+  });
+
+  it("POST partial pair is 400 and never writes", async () => {
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({
+        name: "OAuth MCP",
+        url: "https://mcp.example.com/sse",
+        projectId: "550e8400-e29b-41d4-a716-446655440002",
+        authType: "oauth",
+        oauthProvider: "google",
+        oauthClientId: ROW_CLIENT_ID,
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("OAuth client credentials override requires both client id and secret");
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
+
+  it("POST complete pair stores an encrypted { clientSecret } blob and responds clientConfigured true", async () => {
+    (prisma.mCPConnection.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...mockConnection, ...data }),
+    );
+
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({
+        name: "OAuth MCP",
+        url: "https://mcp.example.com/sse",
+        projectId: "550e8400-e29b-41d4-a716-446655440002",
+        authType: "oauth",
+        oauthProvider: "google",
+        oauthClientId: ROW_CLIENT_ID,
+        oauthClientSecret: SENTINEL_SECRET,
+      });
+
+    expect(res.status).toBe(201);
+    const data = (prisma.mCPConnection.create as jest.Mock).mock.calls[0][0].data;
+    expect(data.oauthClientId).toBe(ROW_CLIENT_ID);
+    expect(typeof data.oauthClientSecretEncrypted).toBe("string");
+    expect(data.oauthClientSecretEncrypted).not.toContain(SENTINEL_SECRET);
+    expect(JSON.parse(decrypt(data.oauthClientSecretEncrypted))).toEqual({
+      clientSecret: SENTINEL_SECRET,
+    });
+    expect(res.body.clientConfigured).toBe(true);
+    expect(res.body.hasOAuthClientSecret).toBe(true);
+    expect("oauthClientSecretEncrypted" in res.body).toBe(false);
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL_SECRET);
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.oauth_client_credentials_changed",
+      "admin-001",
+      { provider: "google", hasClientId: true, hasClientSecret: true },
+    );
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain(SENTINEL_SECRET);
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain(ROW_CLIENT_ID);
+    const mockedLogger = logger as unknown as {
+      info: jest.Mock;
+      warn: jest.Mock;
+      error: jest.Mock;
+      debug: jest.Mock;
+    };
+    const logged = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+      ...mockedLogger.debug.mock.calls,
+    ]);
+    expect(logged).not.toContain(SENTINEL_SECRET);
+  });
+
+  it("PUT client-id-only edit on a row with a saved secret keeps the blob, invalidates the grant and audits metadata-only", async () => {
+    const existing = savedRow;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(existing);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...existing, ...data }),
+    );
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ oauthClientId: "rotated-client-id" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.oauthClientId).toBe("rotated-client-id");
+    expect("oauthClientSecretEncrypted" in data).toBe(false);
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.tokenExpiresAt).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+    expect(data.oauthError).toBeNull();
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.oauth_client_credentials_changed",
+      "admin-001",
+      { provider: "google", hasClientId: true, hasClientSecret: true },
+    );
+    const auditPayload = JSON.stringify((logEvent as jest.Mock).mock.calls);
+    expect(auditPayload).not.toContain(SENTINEL_SECRET);
+    expect(auditPayload).not.toContain(ROW_CLIENT_ID);
+    expect(auditPayload).not.toContain("rotated-client-id");
+    expect(auditPayload).not.toContain(savedRow.oauthClientSecretEncrypted);
+    expect(res.body.clientConfigured).toBe(true);
+  });
+
+  it("PUT secret-only rotation re-encrypts, invalidates the grant and audits metadata-only", async () => {
+    const existing = savedRow;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(existing);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...existing, ...data }),
+    );
+    const rotatedSecret = "rotated-sentinel-oauth-secret";
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ oauthClientSecret: rotatedSecret });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect("oauthClientId" in data).toBe(false);
+    expect(typeof data.oauthClientSecretEncrypted).toBe("string");
+    expect(data.oauthClientSecretEncrypted).not.toContain(rotatedSecret);
+    expect(JSON.parse(decrypt(data.oauthClientSecretEncrypted))).toEqual({
+      clientSecret: rotatedSecret,
+    });
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.oauth_client_credentials_changed",
+      "admin-001",
+      { provider: "google", hasClientId: true, hasClientSecret: true },
+    );
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain(rotatedSecret);
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain(SENTINEL_SECRET);
+  });
+
+  it("PUT clear flag zeroes both fields, invalidates the grant and writes metadata-only audit", async () => {
+    const existing = savedRow;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(existing);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...existing, ...data }),
+    );
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ clearOAuthClientCredentials: true });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.oauthClientId).toBeNull();
+    expect(data.oauthClientSecretEncrypted).toBeNull();
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.tokenExpiresAt).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.oauth_client_credentials_changed",
+      "admin-001",
+      { provider: "google", hasClientId: false, hasClientSecret: false },
+    );
+    const auditPayload = JSON.stringify((logEvent as jest.Mock).mock.calls);
+    expect(auditPayload).not.toContain(SENTINEL_SECRET);
+    expect(auditPayload).not.toContain(ROW_CLIENT_ID);
+    expect(auditPayload).not.toContain(existing.oauthClientSecretEncrypted);
+    expect(res.body.clientConfigured).toBe(false);
+    expect(res.body.hasOAuthClientSecret).toBe(false);
+  });
+
+  it("PUT rejects an oauth credential field on a non-oauth row (400)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      authType: "static",
+      oauthProvider: null,
+    });
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ oauthClientId: "x" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("oauth fields are only allowed when authType is oauth");
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT rejects clear combined with a new credential (400)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(savedRow);
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ clearOAuthClientCredentials: true, oauthClientId: "new-id" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe(
+      "clearOAuthClientCredentials cannot be combined with oauthClientId or oauthClientSecret",
+    );
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT provider change on a row with an override wipes the old pair and accepts only a fresh complete pair", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(savedRow);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...savedRow, ...data }),
+    );
+
+    // CR-01: an id-only write for the new provider is rejected — the old
+    // provider's stored secret must not complete the new provider's pair.
+    const partial = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ oauthProvider: "microsoft", oauthClientId: "new-client-id" });
+    expect(partial.status).toBe(400);
+    expect(partial.body.error).toBe(
+      "OAuth client credentials override requires both client id and secret",
+    );
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({
+        oauthProvider: "microsoft",
+        oauthClientId: "new-client-id",
+        oauthClientSecret: "new-client-secret",
+      });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.oauthClientId).toBe("new-client-id");
+    expect(typeof data.oauthClientSecretEncrypted).toBe("string");
+    expect(JSON.parse(decrypt(data.oauthClientSecretEncrypted))).toEqual({
+      clientSecret: "new-client-secret",
+    });
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+  });
+
+  it("PUT authType leaving oauth wipes the stored pair as well as the grant", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(savedRow);
+    (prisma.mCPConnection.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...savedRow, ...data }),
+    );
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ authType: "none" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.oauthClientId).toBeNull();
+    expect(data.oauthClientSecretEncrypted).toBeNull();
+    expect(data.credentialsEncrypted).toBeNull();
+  });
+
+  it("oauth/start resolves the client id from a complete row override without env", async () => {
+    const connection = savedRow;
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(connection);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue(connection);
+    (resolveProvider as jest.Mock).mockReturnValue(googleDef);
+    (hasClientConfigured as jest.Mock).mockReturnValue(true);
+    const { buildAuthorizeUrl, resolveScopes, resolveRedirectUri } =
+      jest.requireMock("../services/oauthProviderRegistry") as {
+        buildAuthorizeUrl: jest.Mock;
+        resolveScopes: jest.Mock;
+        resolveRedirectUri: jest.Mock;
+      };
+    buildAuthorizeUrl.mockReturnValue("https://accounts.google.com/o/oauth2/v2/auth?client_id=ok");
+    resolveScopes.mockReturnValue(["openid"]);
+    resolveRedirectUri.mockReturnValue("http://localhost:3000/api/mcp-connections/oauth/callback");
+
+    const res = await request(app)
+      .post(`/api/mcp-connections/${connId}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(hasClientConfigured).toHaveBeenCalledWith("google", connection);
+    expect(buildAuthorizeUrl).toHaveBeenCalledWith(
+      googleDef,
+      expect.objectContaining({ clientId: ROW_CLIENT_ID }),
+    );
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL_SECRET);
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain(SENTINEL_SECRET);
+  });
+
+  it("oauth/start answers 400 when neither row nor env yields a usable pair", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...savedRow,
+      oauthClientSecretEncrypted: null, // partial row override
+    });
+    (resolveProvider as jest.Mock).mockReturnValue(googleDef);
+    (hasClientConfigured as jest.Mock).mockReturnValue(false);
+
+    const res = await request(app)
+      .post(`/api/mcp-connections/${connId}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("OAuth provider client not configured");
   });
 });

@@ -77,7 +77,7 @@ export function ForcePasswordChange({ username }: { username: string }) {
   return (
     <div
       data-testid="force-password-change"
-      className="relative flex min-h-dvh w-full items-center justify-center bg-background px-4"
+      className="relative flex min-h-full w-full items-center justify-center bg-background px-4"
     >
       <div className="absolute top-3 right-3">
         <PageActions className="ml-0" />

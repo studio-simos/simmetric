@@ -69,6 +69,14 @@ export const ENCRYPTED_COLUMNS: readonly EncryptedColumnSpec[] = [
     model: "mCPConnection",
     includeDeleted: false,
   },
+  // Written by routes/mcp.ts (per-connection OAuth client secret, Phase 293 D-01).
+  {
+    id: "mCPConnection.oauthClientSecretEncrypted",
+    table: "mCPConnection",
+    column: "oauthClientSecretEncrypted",
+    model: "mCPConnection",
+    includeDeleted: false,
+  },
   // Written by routes/connectors.ts when a bot token is configured.
   {
     id: "chatConnector.botTokenEncrypted",

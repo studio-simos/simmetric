@@ -144,6 +144,16 @@ function staticAuthFields(input: McpConnectionInput): Record<string, unknown> {
   // only on OAuth rows.
   if (input.oauthProvider !== undefined) fields["oauthProvider"] = input.oauthProvider;
   if (input.oauthScopes !== undefined) fields["oauthScopes"] = input.oauthScopes;
+  // Phase 293 (MCP-01, D-05/D-06): per-connection client credentials travel
+  // only when set; the secret is write-only and an empty value is never sent
+  // (omitted = unchanged), while the clear flag travels only when true.
+  if (input.oauthClientId !== undefined) fields["oauthClientId"] = input.oauthClientId;
+  if (typeof input.oauthClientSecret === "string" && input.oauthClientSecret.length > 0) {
+    fields["oauthClientSecret"] = input.oauthClientSecret;
+  }
+  if (input.clearOAuthClientCredentials === true) {
+    fields["clearOAuthClientCredentials"] = true;
+  }
   return fields;
 }
 
@@ -200,6 +210,21 @@ export function useTestMcpConnection() {
     mutationFn: async (id) =>
       normalizeMcpTestResult(await apiPost<unknown>(`/mcp-connections/${id}/test`, {})),
     // A probe can change the live status: refresh whatever it moved.
+    onSettled: refresh,
+  });
+}
+
+/**
+ * Phase 290 (DIAG-02, D-10/D-12): explicit Reconnect action. Mirrors the Test
+ * mutation — the reconnect can move `lastError*`/status, so the MCP cache is
+ * invalidated on settle, not optimistically patched.
+ */
+export function useReconnectMcpConnection() {
+  const refresh = useRefreshMcp();
+
+  return useMutation<McpTestResult, ApiError, string>({
+    mutationFn: async (id) =>
+      normalizeMcpTestResult(await apiPost<unknown>(`/mcp-connections/${id}/reconnect`, {})),
     onSettled: refresh,
   });
 }

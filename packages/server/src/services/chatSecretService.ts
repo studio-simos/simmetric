@@ -66,6 +66,24 @@ export interface ChatSecretRow {
 }
 
 /**
+ * Phase 291 (DLP-01, D-05): fail-safe canonical for a vault write that failed.
+ * Replaces every non-empty placeholder token with "[REDACTED]" so the persisted
+ * row never carries an unrevealable `[SECRET_N]` placeholder without its vault
+ * rows. An empty placeholder list returns `text` unchanged.
+ */
+export function redactChatSecretPlaceholders(
+  text: string,
+  placeholders: ReadonlyArray<string>,
+): string {
+  let redacted = text;
+  for (const placeholder of placeholders) {
+    if (!placeholder) continue;
+    redacted = redacted.split(placeholder).join("[REDACTED]");
+  }
+  return redacted;
+}
+
+/**
  * Transaction-scoped vault write (WR-05): the caller owns the `$transaction`
  * so the owning ChatMessage row and its encrypted vault rows commit atomically.
  * Idempotent per message (delete-then-insert). Empty entries is a no-op.

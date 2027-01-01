@@ -18,6 +18,7 @@ import {
   OCR_CUSTOM_INSTRUCTIONS_MAX,
   isRuntimeSettingKey,
   parseUnmaskRetentionDays,
+  resolveShowServerErrors,
   validateRuntimeSettingValue,
 } from "@simmetric-chat/shared";
 import { encrypt } from "./encryptionService";
@@ -28,6 +29,7 @@ import { getLicenseInfo } from "./licenseService";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getRedis } from "./redisService";
+import { parseEnvBoolean } from "../utils/envBoolean";
 import type { SettingsEntry, ConfigKeyValidator, LicenseInfo } from "@simmetric-chat/shared";
 
 const OCR_MODE_SET = new Set<string>(OCR_MODE_VALUES);
@@ -359,22 +361,39 @@ export async function getAllSettings(organizationId?: string): Promise<SettingsE
         readOnly: true,
       });
     } else {
+      // Phase 288 (D-01/D-03): ALLOW_REGISTRATION is the ENV-first exception.
+      // The entry must agree with the single resolver behind POST /register
+      // and GET /auth/auth-config, so it is derived through the shared pure
+      // helper instead of the generic DB > ENV chain below: a PRESENT env var
+      // (including "") wins, the DB row is never reported as shadowing ENV
+      // (`envShadowedByDb`), and the value is the resolved "true"/"false".
+      const allowPolicy =
+        key === "ALLOW_REGISTRATION" ? resolveSelfRegistrationPolicyFrom(envValue, dbValue) : null;
       // All other keys: DB > ENV > Default, always editable from UI
       settings.push({
         key,
-        value,
+        value: allowPolicy ? (allowPolicy.open ? "true" : "false") : value,
         readOnly: false,
         // D-08 (Phase 176): presence-only hint — a non-empty env var exists
         // for this non-readonly key. Boolean-only, never carries the value
         // (T-176-01). Consumers such as the ALLOW_REGISTRATION env gate and
         // the "defined by environment too" notes rely on this presence
         // meaning, so it is NOT narrowed to the DB-wins case (WR-02).
-        ...(hasEnvOverride ? { envOverridden: true } : {}),
+        // Phase 288 (D-03): for ALLOW_REGISTRATION alone, presence includes
+        // the empty string (envPresent), matching its env-first resolver.
+        ...(allowPolicy
+          ? allowPolicy.envPresent
+            ? { envOverridden: true }
+            : {}
+          : hasEnvOverride
+            ? { envOverridden: true }
+            : {}),
         // WR-02/WR-03: the narrower "ENV present but shadowed by a non-empty
         // DB row" signal for the runtime-params note ("stored value takes
         // precedence"). The seeded empty sentinel leaves ENV in effect
-        // (value = dbValue || env) and must not set this flag.
-        ...(hasEnvOverride && dbValue !== undefined && dbValue !== ""
+        // (value = dbValue || env) and must not set this flag. Phase 288:
+        // ALLOW_REGISTRATION is ENV-first and never emits it.
+        ...(!allowPolicy && hasEnvOverride && dbValue !== undefined && dbValue !== ""
           ? { envShadowedByDb: true }
           : {}),
       });
@@ -827,6 +846,21 @@ async function updateSettingsInner(
       continue;
     }
 
+    // Phase 290 (DIAG-01, D-01/D-02): the global server-error diagnostics flag
+    // has a DEDICATED write surface (PUT /api/system/settings/server-errors)
+    // whose strict global-only schema owns its contract. bulkSetConfigSchema
+    // already rejects the key at the route boundary; this branch is DEFENCE IN
+    // DEPTH for any service caller that bypasses the route schema, so the
+    // dedicated route stays the sole write path.
+    if (config.key === "SHOW_SERVER_ERRORS") {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected server error diagnostics outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/server-errors",
+      });
+      continue;
+    }
+
     // Phase 280 (DLP-01, D-01, T-280-12): the global DLP analysis model has a
     // DEDICATED write surface (PUT /api/system/settings/dlp-model) whose strict
     // global-only schema, resolvability and cloud opt-in checks own its
@@ -1076,7 +1110,59 @@ export async function isResetViaEmailEnabled(): Promise<boolean> {
   return entry.value === "true";
 }
 
-/** CLOUD-05/D-13: self-registration is open only when ALLOW_REGISTRATION resolves "true". */
+/**
+ * Phase 288 (D-01): the single ALLOW_REGISTRATION policy resolver. Precedence:
+ * a PRESENT process.env.ALLOW_REGISTRATION (including the empty string) wins
+ * via parseEnvBoolean, otherwise the global SystemConfig row via getSetting,
+ * otherwise the shared default (CONFIG_DEFAULTS.ALLOW_REGISTRATION, "false").
+ */
+export interface SelfRegistrationPolicy {
+  open: boolean;
+  envPresent: boolean;
+}
+
+/**
+ * Pure precedence helper (D-01): the ONE implementation of the env-presence
+ * > DB > shared-default chain. resolveSelfRegistrationPolicy() and plan 288-02's
+ * getAllSettings both consume it instead of re-deriving the order.
+ */
+export function resolveSelfRegistrationPolicyFrom(
+  envRaw: string | undefined,
+  dbValue: string | undefined,
+): SelfRegistrationPolicy {
+  if (envRaw !== undefined) {
+    return { open: parseEnvBoolean(envRaw), envPresent: true };
+  }
+  const effective = dbValue ?? CONFIG_DEFAULTS.ALLOW_REGISTRATION ?? "false";
+  return { open: effective === "true", envPresent: false };
+}
+
+/** Phase 288 (D-01): per-request resolution — env presence wins, else DB. */
+export async function resolveSelfRegistrationPolicy(): Promise<SelfRegistrationPolicy> {
+  const raw = process.env.ALLOW_REGISTRATION;
+  if (raw !== undefined) return resolveSelfRegistrationPolicyFrom(raw, undefined);
+  const entry = await getSetting("ALLOW_REGISTRATION");
+  return resolveSelfRegistrationPolicyFrom(undefined, entry.value);
+}
+
+/** Phase 288 (D-01): the single boolean consumed by POST /register and auth-config. */
+export async function resolveSelfRegistrationOpen(): Promise<boolean> {
+  return (await resolveSelfRegistrationPolicy()).open;
+}
+
+/**
+ * Phase 290 (DIAG-01, D-02): the single per-request resolver for
+ * SHOW_SERVER_ERRORS. It reads the global row through getSetting and applies
+ * the shared truth table (resolveShowServerErrors) — never a second inline
+ * parse and never a client-provided flag. Default-off: the seeded "false"
+ * CONFIG_DEFAULTS value resolves false.
+ */
+export async function isShowServerErrorsEnabled(): Promise<boolean> {
+  const entry = await getSetting("SHOW_SERVER_ERRORS");
+  return resolveShowServerErrors(entry.value);
+}
+
+/** CLOUD-05/D-13: DB-only helper retained for test compatibility (not the policy resolver). */
 export async function isSelfRegistrationEnabled(): Promise<boolean> {
   const entry = await getSetting("ALLOW_REGISTRATION");
   return entry.value === "true";

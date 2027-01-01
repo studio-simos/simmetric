@@ -104,7 +104,11 @@ export const createMcpConnectionSchema = z
     authType: mcpAuthTypeEnum.optional(),
     oauthProvider: z.string().optional(),
     oauthScopes: z.string().optional(),
-    oauthClientId: z.string().optional(),
+    oauthClientId: z.string().max(4096).optional(),
+    // Phase 293 (MCP-01, D-06): write-only per-connection OAuth client secret
+    // and explicit clear flag; never returned by any route.
+    oauthClientSecret: z.string().min(1).max(4096).optional(),
+    clearOAuthClientCredentials: z.boolean().optional(),
     // quick 261117-stu: write-only static credential + its non-secret
     // injection shape. CREATE treats an absent authType as "none", so these
     // are only meaningful with an explicit "static".
@@ -140,7 +144,11 @@ export const createMcpConnectionSchema = z
   .refine(
     (data) =>
       data.authType === "oauth" ||
-      (data.oauthProvider === undefined && data.oauthScopes === undefined && data.oauthClientId === undefined),
+      (data.oauthProvider === undefined &&
+        data.oauthScopes === undefined &&
+        data.oauthClientId === undefined &&
+        data.oauthClientSecret === undefined &&
+        data.clearOAuthClientCredentials === undefined),
     { message: "oauth fields are only allowed when authType is oauth" }
   );
 
@@ -163,7 +171,11 @@ export const updateMcpConnectionSchema = z
     authType: mcpAuthTypeEnum.optional(),
     oauthProvider: z.string().optional(),
     oauthScopes: z.string().optional(),
-    oauthClientId: z.string().optional(),
+    oauthClientId: z.string().max(4096).optional(),
+    // Phase 293 (MCP-01, D-06): write-only per-connection OAuth client
+    // secret and explicit clear flag.
+    oauthClientSecret: z.string().min(1).max(4096).optional(),
+    clearOAuthClientCredentials: z.boolean().optional(),
     // quick 261117-stu: write-only static credential + injection shape.
     credential: credentialSchema.optional(),
     authHeaderName: authHeaderNameSchema.optional(),
@@ -209,7 +221,11 @@ export const updateMcpConnectionSchema = z
   .refine(
     (data) =>
       !(data.authType !== undefined && data.authType !== "oauth") ||
-      (data.oauthProvider === undefined && data.oauthScopes === undefined && data.oauthClientId === undefined),
+      (data.oauthProvider === undefined &&
+        data.oauthScopes === undefined &&
+        data.oauthClientId === undefined &&
+        data.oauthClientSecret === undefined &&
+        data.clearOAuthClientCredentials === undefined),
     { message: "oauth fields are only allowed when authType is oauth" }
   );
 

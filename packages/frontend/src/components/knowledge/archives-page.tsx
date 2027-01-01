@@ -8,11 +8,16 @@ import { Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Archive } from "@/lib/archive-types";
+import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
 import { useMe } from "@/queries/use-auth";
 import { useArchives } from "@/queries/use-archives";
 import { ArchiveCard } from "./archive-card";
@@ -25,6 +30,7 @@ export function ArchivesPage() {
   const { t } = useTranslation();
   const archivesQuery = useArchives();
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const [createOpen, setCreateOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<Archive | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Archive | null>(null);
@@ -35,21 +41,32 @@ export function ArchivesPage() {
   const archives = archivesQuery.data ?? [];
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
-        <PageBreadcrumbs items={[{ label: t("knowledge.wiki.archives") }]} />
-        {canWrite ? (
-          <Button type="button" size="sm" className="ml-auto" onClick={() => setCreateOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            {t("knowledge.wiki.newArchive")}
-          </Button>
-        ) : null}
-        {/* Same reason as documents: the create button owns the free space. */}
-        <PageActions className={canWrite ? "ml-0" : ""} />
-      </header>
+    <div className="flex min-h-full flex-col">
+      <PageHeader
+        actions={
+          <>
+            {canWrite ? (
+              <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="sm:hidden" aria-hidden="true" />
+                <span className="sr-only sm:not-sr-only">
+                  {t("knowledge.wiki.newArchive")}
+                </span>
+              </Button>
+            ) : null}
+            {/* Same reason as documents: the create button owns the free space. */}
+            <PageActions className={canWrite ? "ml-0" : ""} />
+          </>
+        }
+      >
+        <PageBreadcrumbs
+          items={[
+            breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+            { label: t("knowledge.wiki.archives") },
+          ]}
+        />
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-4 pb-12">
         {archivesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="grid gap-4 sm:grid-cols-2">
             <Skeleton className="h-32 w-full" />

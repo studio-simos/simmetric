@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { PageHeader } from "@/components/layout/page-header";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import { useComparePane } from "@/hooks/use-compare-pane";
 import { useMounted } from "@/hooks/use-mounted";
@@ -101,14 +101,12 @@ export function ModelComparePage() {
   };
 
   return (
-    <div className="flex h-dvh min-w-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <PageHeader sticky={false} actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("modelCompare.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 px-3 pb-3">
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 px-3 pt-3 pb-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
           <p className="text-sm text-muted-foreground">{t("modelCompare.subtitle")}</p>
           {workspaceName !== null ? (

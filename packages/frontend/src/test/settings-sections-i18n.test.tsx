@@ -58,6 +58,17 @@ describe("registro delle sezioni e traduzioni", () => {
     expect(slugs).toContain("parametri-runtime");
   });
 
+  it("registra diagnostica subito dopo parametri-runtime e prima di backup", () => {
+    const advanced = settingsGroups.find(
+      (group) => group.titleKey === "settings.groups.advanced",
+    );
+    const slugs = advanced?.items.map((item) => item.slug) ?? [];
+    const runtimeIndex = slugs.indexOf("parametri-runtime");
+    expect(runtimeIndex).toBeGreaterThanOrEqual(0);
+    expect(slugs[runtimeIndex + 1]).toBe("diagnostica");
+    expect(slugs.indexOf("backup")).toBeGreaterThan(runtimeIndex + 1);
+  });
+
   it("ogni sezione ha titolo, nome e descrizione in entrambe le lingue", () => {
     for (const group of settingsGroups) {
       expect(ITALIAN[group.titleKey], group.titleKey).toBeTruthy();

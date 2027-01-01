@@ -7,10 +7,15 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  breadcrumbLink,
+  breadcrumbTargets,
+  useBreadcrumbReachability,
+} from "@/lib/breadcrumbs";
 import { SYNTHESIS_STATUSES } from "@/lib/synthesis-types";
 import { useMe } from "@/queries/use-auth";
 import { useSynthesisRuns } from "@/queries/use-synthesis";
@@ -23,6 +28,7 @@ export function SynthesisPage() {
   const { t } = useTranslation();
   const runsQuery = useSynthesisRuns();
   const me = useMe();
+  const reach = useBreadcrumbReachability();
   const [archiveFilter, setArchiveFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
 
@@ -38,14 +44,17 @@ export function SynthesisPage() {
   );
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
-        <PageBreadcrumbs items={[{ label: t("knowledge.synthesis.title") }]} />
-        <PageActions />
-      </header>
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
+        <PageBreadcrumbs
+          items={[
+            breadcrumbLink(breadcrumbTargets.wiki, t, reach),
+            { label: t("knowledge.synthesis.title") },
+          ]}
+        />
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("knowledge.synthesis.subtitle")}</p>
 
         <div className="flex flex-wrap items-end gap-3">

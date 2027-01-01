@@ -287,13 +287,15 @@ describe("visibilityService — Phase 219 modify domain (D-10 matrix)", () => {
   const path = require("path");
   const routesDir = path.join(__dirname, "../routes");
 
-  it("D-09: 13 gate call sites (providers x12 + agency x1); the requireAdmin routers carry ZERO", () => {
+  it("D-09: 18 gate call sites (providers x12 + agency x6); the requireAdmin routers carry ZERO", () => {
     const providers = fs.readFileSync(path.join(routesDir, "providers.ts"), "utf8");
     const agency = fs.readFileSync(path.join(routesDir, "agency.ts"), "utf8");
     // Phase 258 (PROV-07): the twelfth providers call site is `POST /api/providers/probe`,
     // the authenticated dry-run route (`provider:write` + section `llm`).
     expect((providers.match(/assertSectionModify\("llm"\)/g) ?? []).length).toBe(12);
-    expect((agency.match(/assertSectionModify\("team"\)/g) ?? []).length).toBe(1);
+    // Audit fix: every agency sub-user mutation carries the team gate
+    // (create + permissions + disable + enable + delete + reset-password).
+    expect((agency.match(/assertSectionModify\("team"\)/g) ?? []).length).toBe(6);
     for (const adminRouter of ["settings.ts", "system.ts", "mcp.ts", "connectors.ts", "dlpPatterns.ts", "templates.ts", "htmlSnippets.ts"]) {
       const text = fs.readFileSync(path.join(routesDir, adminRouter), "utf8");
       expect(text.includes("assertSectionModify")).toBe(false);
@@ -332,4 +334,16 @@ describe("Phase 282 settings subsections in the visibility/modify lattice (WR-08
       expect(SETTINGS_SUBSECTION_MODIFY_DOMAIN[slug]).toBe("advanced");
     },
   );
+});
+
+// Phase 290 (DIAG-01, D-02): the admin diagnostics panel joins the same
+// visibility/modify lattice.
+describe("Phase 290 settings subsection in the visibility/modify lattice (DIAG-01, D-02)", () => {
+  it("diagnostica is admin:settings-gated, under advanced, with the advanced modify domain", () => {
+    expect(SETTINGS_SUBSECTION_PERMISSIONS["diagnostica"]).toEqual([
+      "admin:settings",
+    ]);
+    expect(SETTINGS_SUBSECTION_PARENT["diagnostica"]).toBe("advanced");
+    expect(SETTINGS_SUBSECTION_MODIFY_DOMAIN["diagnostica"]).toBe("advanced");
+  });
 });

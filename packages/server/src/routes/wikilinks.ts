@@ -179,6 +179,18 @@ router.post(
         data: { deletedAt: new Date() },
       });
 
+      // Audit fix: purge the merged-away pages' vectors — they are soft-deleted
+      // and must not keep answering wiki searches (best-effort).
+      try {
+        const { deleteWikiVectors } = await import("../services/wikiEmbeddingService");
+        await Promise.allSettled([deleteWikiVectors(pageARec.id), deleteWikiVectors(pageBRec.id)]);
+      } catch (err: unknown) {
+        logger.warn("[wikilinks] vector purge after merge failed (best-effort)", {
+          archiveId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+
       // 5. Redirect wikilinks [[A]]/[[B]] → [[C]] (best-effort per-page via propagateRename).
       await redirectWikilinks(
         archiveId,

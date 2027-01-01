@@ -10,8 +10,10 @@ describe("server envSchema ↔ shared env classification parity", () => {
   const schemaKeys = Object.keys(envSchema.shape);
   const classification = ENV_EDITOR_CLASSIFICATION as Record<string, string>;
 
-  it("keeps the 136-key server envSchema pin unchanged", () => {
-    expect(schemaKeys.length).toBe(136);
+  it("keeps the 148-key server envSchema pin unchanged", () => {
+    // Phase 293 (MCP-02, D-09): 136 → 148 with the 12 optional Wave 1 provider
+    // <PROVIDER>_CLIENT_ID/SECRET keys (envExampleParity pins the same count).
+    expect(schemaKeys.length).toBe(148);
   });
 
   it("classifies every server envSchema key", () => {

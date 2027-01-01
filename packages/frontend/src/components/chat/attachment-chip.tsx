@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import type { TFunction } from "i18next";
-import { Paperclip, X } from "lucide-react";
+import { Paperclip, RotateCcw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
@@ -16,6 +16,7 @@ export interface AttachmentChipProps {
   progress: number;
   error: string | null;
   onRemove: () => void;
+  onRetry?: () => void;
 }
 
 function statusText(status: ChatAttachmentStatus, progress: number, t: TFunction): string | null {
@@ -25,26 +26,45 @@ function statusText(status: ChatAttachmentStatus, progress: number, t: TFunction
   return null;
 }
 
-export function AttachmentChip({ name, status, progress, error, onRemove }: AttachmentChipProps) {
+export function AttachmentChip({
+  name,
+  status,
+  progress,
+  error,
+  onRemove,
+  onRetry,
+}: AttachmentChipProps) {
   const { t } = useTranslation();
   const label = statusText(status, progress, t);
 
   return (
-    <div className="flex items-center gap-2 rounded-xl border bg-surface px-2 py-1.5 text-xs">
+    <div className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border bg-surface px-2 py-1.5 text-xs">
       <Paperclip className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
-      <span className="max-w-48 truncate text-foreground">{name}</span>
-      <span role="status" aria-live="polite" className="min-w-0">
-        {label ? <span className="text-muted-foreground">{label}</span> : null}
+      <span className="min-w-0 flex-1 truncate text-foreground">{name}</span>
+      <span role="status" aria-live="polite" className="min-w-0 overflow-hidden">
+        {label ? <span className="block truncate text-muted-foreground">{label}</span> : null}
         {status === "error" && error ? (
-          <span className="truncate text-destructive">{error}</span>
+          <span className="block truncate text-destructive">{error}</span>
         ) : null}
       </span>
+      {status === "error" && onRetry ? (
+        <button
+          type="button"
+          aria-label={t("chat.attachment.retry")}
+          onClick={onRetry}
+          className={cn(
+            "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+          )}
+        >
+          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+        </button>
+      ) : null}
       <button
         type="button"
         aria-label={t("chat.attachment.remove")}
         onClick={onRemove}
         className={cn(
-          "ml-1 flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+          "ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
         )}
       >
         <X className="h-3 w-3" aria-hidden="true" />

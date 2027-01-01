@@ -34,6 +34,7 @@ jest.mock("../services/systemConfigService", () => ({
   getSetting: (...args: unknown[]) => mockGetSetting(...args),
   getOrgUserCeiling: (...args: unknown[]) => mockGetOrgUserCeiling(...args),
   isResetViaEmailEnabled: jest.fn(async () => false),
+  resolveSelfRegistrationOpen: jest.fn(async () => false),
   isSelfRegistrationEnabled: jest.fn(async () => false),
 }));
 

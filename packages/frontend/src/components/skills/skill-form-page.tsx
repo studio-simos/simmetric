@@ -16,6 +16,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { ApiError } from "@/lib/api";
+import { breadcrumbLink, breadcrumbTargets, useBreadcrumbReachability } from "@/lib/breadcrumbs";
 import type { CustomSkillRow, SkillScope } from "@/lib/skill-row-normalize";
 import { useMe } from "@/queries/use-auth";
 import { useCreateSkill, useSkillCatalog, useUpdateSkill } from "@/queries/use-skills";
@@ -68,6 +69,7 @@ function stateFromSkill(skill: CustomSkillRow | null, fallbackWorkspaceId: strin
  */
 export function SkillFormPage({ skillId }: { skillId?: string }): ReactNode {
   const { t } = useTranslation();
+  const reach = useBreadcrumbReachability();
   const navigate = useNavigate();
   const me = useMe();
   const isEdit = skillId !== undefined;
@@ -376,7 +378,7 @@ export function SkillFormPage({ skillId }: { skillId?: string }): ReactNode {
   return (
     <FormPage
       items={[
-        { label: t("skills.title"), to: "/skills" },
+        breadcrumbLink(breadcrumbTargets.skills, t, reach),
         {
           label: isEdit
             ? (skill?.name ?? t("skills.form.editTitle"))

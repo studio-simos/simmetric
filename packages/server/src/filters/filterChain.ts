@@ -18,6 +18,7 @@
 import type { FilterContext } from "./types";
 import { getEnabledFilters } from "./filterRegistry";
 import { logger } from "../utils/logger";
+import { describeBoundaryError } from "../utils/boundaryError";
 
 /**
  * Execute the inlet chain: pre-LLM, modifies the user message.
@@ -38,7 +39,8 @@ export async function runInlet(ctx: FilterContext): Promise<FilterContext> {
       }
     } catch (err) {
       logger.warn(`[filters] Plugin "${plugin.name}" inlet crashed, skipping`, {
-        error: err instanceof Error ? err.message : String(err),
+        phase: "inlet",
+        boundary: describeBoundaryError("filter.plugin_crash", err),
       });
       // Continue to next plugin — crash doesn't break the chat (D-05)
     }
@@ -65,7 +67,8 @@ export async function runOutlet(ctx: FilterContext): Promise<FilterContext> {
       }
     } catch (err) {
       logger.warn(`[filters] Plugin "${plugin.name}" outlet crashed, skipping`, {
-        error: err instanceof Error ? err.message : String(err),
+        phase: "outlet",
+        boundary: describeBoundaryError("filter.plugin_crash", err),
       });
     }
   }

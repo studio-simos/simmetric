@@ -36,6 +36,11 @@ export class ApiError extends Error {
   code: string | undefined;
   /** Server correlation id (echoes the X-Request-Id response header). */
   requestId: string | null | undefined;
+  /**
+   * Phase 290 (D-06): additive sanitized chat error detail carried from a
+   * pre-SSE chat error body. Optional so existing callers are unchanged.
+   */
+  detail: string | null | undefined;
 
   constructor(
     status: number,
@@ -43,6 +48,7 @@ export class ApiError extends Error {
     details?: unknown,
     code?: string,
     requestId?: string | null,
+    detail?: string | null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -50,6 +56,7 @@ export class ApiError extends Error {
     this.details = details;
     this.code = code;
     this.requestId = requestId;
+    this.detail = detail;
   }
 }
 
@@ -66,6 +73,11 @@ async function throwApiError(res: Response): Promise<never> {
   let details: unknown;
   let code: string | undefined;
   let requestId: string | null | undefined;
+  const topLevelDetail = (body as { detail?: unknown }).detail;
+  const detail =
+    typeof topLevelDetail === "string" && topLevelDetail.length > 0
+      ? topLevelDetail
+      : undefined;
 
   if (rawError !== null && typeof rawError === "object") {
     const env = rawError as ApiErrorBody;
@@ -82,7 +94,7 @@ async function throwApiError(res: Response): Promise<never> {
     if (typeof topLevelCode === "string" && topLevelCode.length > 0) code = topLevelCode;
   }
 
-  throw new ApiError(res.status, message, details, code, requestId);
+  throw new ApiError(res.status, message, details, code, requestId, detail);
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {

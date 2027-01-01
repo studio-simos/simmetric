@@ -10,7 +10,7 @@
  * which logs a real outbound call as local (the exact provenance IMG-05/PRIVLOG
  * promise must be true). Ambiguous spellings fail toward ONLINE.
  */
-import { isLocalDestination } from "../utils/localDestination";
+import { isCloudModelName, isLocalDestination } from "../utils/localDestination";
 
 describe("isLocalDestination", () => {
   it.each([
@@ -59,5 +59,35 @@ describe("isLocalDestination", () => {
 
   it("treats a non-http(s) transport as local (it cannot leave the machine)", () => {
     expect(isLocalDestination("/var/run/ollama.sock")).toBe(true);
+  });
+});
+
+describe("isCloudModelName", () => {
+  it.each([
+    "glm-5.3:cloud",
+    "deepseek-v4:pro:cloud",
+    "gpt-oss:120b-cloud",
+    "deepseek-v4.1-flash:1017-cloud",
+    "Qwen3:480B-CLOUD",
+    "tagless-cloud",
+  ])("classifies %s as cloud", (model) => {
+    expect(isCloudModelName(model)).toBe(true);
+  });
+
+  it.each([
+    "gemma",
+    "qwen2.5:7b",
+    "llama3.2:latest",
+    "my-cloud:latest",
+    "foo:cloudy",
+    "foo:cloud-2",
+    "",
+  ])("classifies %s as not cloud", (model) => {
+    expect(isCloudModelName(model)).toBe(false);
+  });
+
+  it("treats absent/non-string values as not cloud", () => {
+    expect(isCloudModelName(undefined)).toBe(false);
+    expect(isCloudModelName(null)).toBe(false);
   });
 });

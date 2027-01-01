@@ -13,6 +13,15 @@ jest.mock("../utils/prisma", () => {
   return { __esModule: true, default: createMockPrisma().prisma };
 });
 
+jest.mock("../utils/logger", () => ({
+  logger: {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  },
+}));
+
 jest.mock("@modelcontextprotocol/client", () => ({
   Client: jest.fn().mockImplementation(() => ({
     connect: jest.fn(),
@@ -36,6 +45,10 @@ jest.mock("../config/env", () => ({
     SERVER_PORT: 3000,
     SESSION_EXPIRY: 86400000,
     ALLOW_REGISTRATION: true,
+    GOOGLE_CLIENT_ID: "test-google-id",
+    GOOGLE_CLIENT_SECRET: "test-google-secret",
+    SLACK_CLIENT_ID: "test-slack-client-id",
+    SLACK_CLIENT_SECRET: "test-slack-client-secret",
   })),
 }));
 
@@ -60,12 +73,18 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
   encryptTokenBlob: jest.fn(() => "iv:tag:reencrypted"),
   refreshAccessToken: jest.fn(),
 }));
-jest.mock("../services/oauthProviderRegistry", () => ({
-  resolveProvider: jest.fn(),
-  hasClientConfigured: jest.fn(),
-  resolveClientCredentials: jest.fn(() => ({ clientId: "default-client-id", clientSecret: "default-client-secret" })),
-  resolveScopes: jest.fn((_def: unknown, requested?: string) => (requested ? requested.split(/\s+/) : ["default-scope"])),
-}));
+jest.mock("../services/oauthProviderRegistry", () => {
+  // Phase 293 (MCP-01, D-03): keep the real row→env resolver helpers
+  // (resolveMcpClientCredentials / hasClientConfigured) so the reactive-401
+  // tests exercise row-override-beats-env and the partial-pair fail-closed
+  // arm; mock only the provider-def and scope seams the tests drive.
+  const actual = jest.requireActual("../services/oauthProviderRegistry");
+  return {
+    ...actual,
+    resolveProvider: jest.fn(),
+    resolveScopes: jest.fn((_def: unknown, requested?: string) => (requested ? requested.split(/\s+/) : ["default-scope"])),
+  };
+});
 
 import { Client } from "@modelcontextprotocol/client";
 import { SSEClientTransport } from "@modelcontextprotocol/client";
@@ -90,14 +109,13 @@ import {
 } from "../agent/mcpClient";
 import { registerSkill, unregisterSkillsForConnection, getAllBuiltinSkills } from "../agent/skills";
 import { decryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
-import { resolveProvider, hasClientConfigured, resolveClientCredentials } from "../services/oauthProviderRegistry";
+import { resolveProvider } from "../services/oauthProviderRegistry";
 import { encrypt } from "../services/encryptionService";
+import { logger } from "../utils/logger";
 
 const mockedDecryptTokenBlob = decryptTokenBlob as jest.Mock;
 const mockedRefreshAccessToken = refreshAccessToken as jest.Mock;
 const mockedResolveProvider = resolveProvider as jest.Mock;
-const mockedHasClientConfigured = hasClientConfigured as jest.Mock;
-const mockedResolveClientCredentials = resolveClientCredentials as jest.Mock;
 
 // Test unregisterSkillsForConnection with real implementation
 const realSkills = jest.requireActual("../agent/skills") as typeof import("../agent/skills");
@@ -586,6 +604,26 @@ describe("getMCPToolsForWorkspace IDOR scope filter (D-14 / MCP-05)", () => {
     expect(names).toContain("toolA");
     expect(names).not.toContain("discTool");
   });
+
+  it("organizationId filter excludes a foreign-org connection sharing the workspace match (admin bypass guard)", () => {
+    __setActiveConnectionForTest("conn-wsA", {
+      tools: [{ name: "toolA", description: "wsA tool", inputSchema: {} }],
+      connected: true,
+      scope: { workspaceId: WS_A, projectId: null },
+      organizationId: "org-a",
+    });
+    __setActiveConnectionForTest("conn-wsB", {
+      tools: [{ name: "toolB", description: "wsB tool", inputSchema: {} }],
+      connected: true,
+      scope: { workspaceId: WS_A, projectId: null },
+      organizationId: "org-b",
+    });
+
+    expect(getMCPToolsForWorkspace(WS_A, "org-a").map((t) => t.name)).toEqual(["toolA"]);
+    expect(getMCPToolsForWorkspace(WS_A, "org-b").map((t) => t.name)).toEqual(["toolB"]);
+    // No org supplied (legacy callers/tests) → workspace-only filter unchanged.
+    expect(getMCPToolsForWorkspace(WS_A).map((t) => t.name).sort()).toEqual(["toolA", "toolB"]);
+  });
 });
 
 // ─── Phase 63 Plan 06: MCP-03 lifecycle (mutex + ensureConnected + delete-first + shutdown) ───
@@ -1024,8 +1062,6 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
       blob: { accessToken: "stale-token", refreshToken: "rt-1", scope: "s", obtainedAt: new Date().toISOString() },
     });
     mockedResolveProvider.mockReturnValue({ id: "google", tokenUrl: "https://fake/token" });
-    mockedHasClientConfigured.mockReturnValue(true);
-    mockedResolveClientCredentials.mockReturnValue({ clientId: "g-id", clientSecret: "g-secret" });
     mockedRefreshAccessToken.mockResolvedValue({
       ok: true,
       blob: { accessToken: "fresh-token", refreshToken: "rt-1", scope: "s", obtainedAt: new Date().toISOString() },
@@ -1037,6 +1073,7 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     callToolImpl: jest.Mock,
     provider = "google",
     scopes?: { captured: string | null; stored: string | null },
+    extra: Record<string, unknown> = {},
   ) {
     (Client as jest.Mock).mockImplementation(() => ({
       connect: jest.fn(() => Promise.resolve()),
@@ -1058,6 +1095,7 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
       headers: "{}",
       projectId: null,
       workspaceId: "ws-401",
+      ...extra,
     };
     if (scopes) {
       // Connect-time read captures `captured`; the refresh-time stored-row read
@@ -1076,6 +1114,7 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
         .find((s) => s.name === `mcp_${CONN_401}_tool1`);
       capturedExecute = registered?.execute as unknown as typeof capturedExecute;
       expect(capturedExecute).toBeTruthy();
+      return connectRow;
     });
   }
 
@@ -1254,13 +1293,13 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     const result = await capturedExecute!({ query: "q" });
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain("socket hang up");
+    expect(result.error).toContain("MCP tool error");
+    expect(result.error).not.toContain("socket hang up");
     expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
   });
 
   it("CR-01: reactive refresh resolves client credentials from the provider registry", async () => {
     mockedResolveProvider.mockReturnValue({ id: "slack", tokenUrl: "https://slack.example/token" });
-    mockedResolveClientCredentials.mockReturnValue({ clientId: "slack-id", clientSecret: "slack-secret" });
     let calls = 0;
     const callTool = jest.fn(() => {
       calls += 1;
@@ -1276,10 +1315,11 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     const result = await capturedExecute!({ query: "q" });
 
     expect(result.success).toBe(true);
-    expect(mockedResolveClientCredentials).toHaveBeenCalledWith("slack");
+    // Phase 293 (MCP-01, D-03): env credentials resolve through the single
+    // row→env resolver (provider slack → SLACK_CLIENT_* env keys).
     expect(mockedRefreshAccessToken).toHaveBeenCalledWith(
       expect.objectContaining({ id: "slack" }),
-      expect.objectContaining({ clientId: "slack-id", clientSecret: "slack-secret" })
+      expect.objectContaining({ clientId: "test-slack-client-id", clientSecret: "test-slack-client-secret" })
     );
   });
 
@@ -1292,8 +1332,86 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
 
     expect(result.success).toBe(false);
     expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
-    expect(mockedResolveClientCredentials).not.toHaveBeenCalled();
     expect(prisma.mCPConnection.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("reactive refresh uses a complete row override over provider env (D-02/D-03)", async () => {
+    const rowSecret = "sentinel-row-client-secret";
+    const encryptedRowSecret = encrypt(JSON.stringify({ clientSecret: rowSecret }));
+    let calls = 0;
+    const callTool = jest.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new Error("HTTP 401 Unauthorized") as Error & { code?: number };
+        err.code = 401;
+        return Promise.reject(err);
+      }
+      return Promise.resolve({ content: [{ type: "text", text: "recovered" }] });
+    });
+    await stage401Connection(callTool, "google", undefined, {
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: encryptedRowSecret,
+    });
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(true);
+    expect(mockedRefreshAccessToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "google" }),
+      expect.objectContaining({ clientId: "row-client-id", clientSecret: rowSecret })
+    );
+    const serializedLogs = JSON.stringify((logger as unknown as { warn: jest.Mock }).warn.mock.calls);
+    expect(serializedLogs).not.toContain(rowSecret);
+    expect(serializedLogs).not.toContain(encryptedRowSecret);
+  });
+
+  it("reactive refresh fails closed on a partial row override instead of mixing with env (D-02)", async () => {
+    const callTool = jest.fn(() => Promise.reject(new Error("HTTP 401 Unauthorized")));
+    await stage401Connection(callTool, "google", undefined, {
+      oauthClientId: "row-client-id",
+      oauthClientSecretEncrypted: null,
+    });
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(false);
+    expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          oauthStatus: "error",
+          oauthError: "provider client not configured",
+        }),
+      })
+    );
+  });
+
+  it("reactive refresh aborts when client credentials changed since connect (D-03/Pitfall 7)", async () => {
+    const callTool = jest.fn(() => Promise.reject(new Error("HTTP 401 Unauthorized")));
+    const connectRow = await stage401Connection(callTool, "google", undefined, {
+      oauthClientId: "captured-client-id",
+      oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: "captured-secret" })),
+    });
+    // The under-lease re-read observes a credential change: abort instead of
+    // pairing the stored refresh token with the new client identity.
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...connectRow,
+      oauthClientId: "changed-client-id",
+      oauthClientSecretEncrypted: encrypt(JSON.stringify({ clientSecret: "changed-secret" })),
+    });
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(false);
+    expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.updateMany).not.toHaveBeenCalled();
+    expect((logger as unknown as { warn: jest.Mock }).warn).toHaveBeenCalledWith(
+      "[mcp] mcp.refresh.skip_credentials_changed",
+      expect.objectContaining({ connectionId: CONN_401, event: "mcp.refresh.skip_credentials_changed" })
+    );
+    const serializedLogs = JSON.stringify((logger as unknown as { warn: jest.Mock }).warn.mock.calls);
+    expect(serializedLogs).not.toContain("captured-secret");
+    expect(serializedLogs).not.toContain("changed-secret");
   });
 
   it("WR-01: pending re-authorization row is skipped — no refresh, no status write", async () => {
@@ -1578,5 +1696,368 @@ describe("initializeMCPConnections — unauthorized OAuth skip (D-11/D-13)", () 
       (call: unknown[]) => (call[0] as { where: { id: string } }).where.id
     );
     expect(findUniqueIds.sort()).toEqual(["init-270-oauth-ok", "init-270-static-ok"]);
+  });
+});
+
+// ─── Phase 290 (DIAG-02, D-07/D-08/D-09): persisted last error + log redaction ───
+
+describe("Phase 290 — connect failure persists sanitized lastError (D-08)", () => {
+  const CONN_ID = "conn-290-fail-1";
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  afterEach(() => {
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  it("persists lastError/lastErrorCode/lastErrorAt and sets connectionErrors to the sanitized phrase", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: CONN_ID,
+      name: "Failing MCP",
+      url: "https://user:pw@mcp-server.example.com/mcp?token=SECRET_QUERY_290",
+      transportType: "sse",
+      enabled: true,
+      headers: "{}",
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error(
+          "Error POSTing to endpoint (HTTP 401): <html>SECRET_BODY_290</html> Authorization: Bearer SECRET_BEARER_290",
+        );
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await connectMCPServer(CONN_ID);
+
+    expect(result.tools).toEqual([]);
+    expect(result.code).toBe("http_401");
+    expect(result.hintKey).toBe("settings.mcp.errorHint.http_401");
+    expect(result.lastError).toBe("HTTP 401 — authentication required");
+
+    const updateMany = prisma.mCPConnection.updateMany as jest.Mock;
+    const persisted = updateMany.mock.calls.find(
+      (call: unknown[]) =>
+        (call[0] as { data?: { lastErrorCode?: unknown } }).data?.lastErrorCode === "http_401",
+    );
+    expect(persisted).toBeTruthy();
+    expect(persisted![0]).toMatchObject({
+      where: { id: CONN_ID },
+      data: {
+        lastError: "HTTP 401 — authentication required",
+        lastErrorCode: "http_401",
+        lastErrorAt: expect.any(Date),
+      },
+    });
+
+    // connectionErrors holds the sanitized phrase (observed through the status map).
+    __setActiveConnectionForTest(CONN_ID, {
+      tools: [],
+      connected: false,
+      scope: { workspaceId: "ws-290", projectId: null },
+    });
+    const status = getConnectionStatuses().get(CONN_ID);
+    expect(status?.lastError).toBe("HTTP 401 — authentication required");
+    expect(status?.lastError).not.toContain("SECRET_");
+
+    // Logger spy: no Authorization/Bearer/token/query/body sentinel anywhere.
+    const serialized = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serialized).not.toContain("SECRET_");
+    expect(serialized).not.toContain("Authorization");
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("token=");
+    expect(serialized).not.toContain("?token");
+  });
+});
+
+describe("Phase 290 — successful connect clears lastError fields (D-08)", () => {
+  const CONN_ID = "conn-290-ok-1";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  afterEach(() => {
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+  });
+
+  it("updates lastSyncAt and nulls lastError/lastErrorCode/lastErrorAt, clearing connectionErrors", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: CONN_ID,
+      name: "Healthy MCP",
+      url: "http://mcp-server.example.com/sse",
+      transportType: "sse",
+      enabled: true,
+      headers: "{}",
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({});
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => Promise.resolve()),
+      listTools: jest.fn(() => Promise.resolve({ tools: [{ name: "tool1", description: "d" }] })),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await connectMCPServer(CONN_ID);
+
+    expect(result.tools).toHaveLength(1);
+    const updateCall = (prisma.mCPConnection.update as jest.Mock).mock.calls.find(
+      (call: unknown[]) => (call[0] as { where: { id: string } }).where.id === CONN_ID,
+    );
+    expect(updateCall).toBeTruthy();
+    expect(updateCall![0]).toMatchObject({
+      where: { id: CONN_ID },
+      data: {
+        lastSyncAt: expect.any(Date),
+        lastError: null,
+        lastErrorCode: null,
+        lastErrorAt: null,
+      },
+    });
+    expect(getConnectionStatuses().get(CONN_ID)?.lastError).toBeNull();
+  });
+});
+
+// ─── Phase 290 (DIAG-02, D-07/D-09/D-12): classified test probe, metadata logs, invalidation ───
+
+describe("Phase 290 — testMCPServerConnection classified failures (D-07)", () => {
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("SDK-like 401 failure returns code http_401 with a sanitized error and no body/Authorization text", async () => {
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error(
+          "Error POSTing to endpoint (HTTP 401): <html>SECRET_BODY_T2</html> Authorization: Bearer SECRET_AUTH_T2",
+        );
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await testMCPServerConnection(
+      "https://user:pw@mcp-server.example.com/mcp?token=SECRET_QUERY_T2",
+    );
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.code).toBe("http_401");
+      expect(result.hintKey).toBe("settings.mcp.errorHint.http_401");
+      expect(result.error).toBe("HTTP 401 — authentication required");
+    }
+    expect(JSON.stringify(result)).not.toContain("SECRET_");
+    expect(JSON.stringify(result)).not.toContain("Authorization");
+    expect(JSON.stringify(result)).not.toContain("Bearer");
+
+    const serialized = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serialized).not.toContain("SECRET_");
+    expect(serialized).not.toContain("?token");
+  });
+
+  it("timeout-shaped failure returns code timeout", async () => {
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error("Connection test timed out after 10 seconds");
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await testMCPServerConnection("http://mcp-server.example.com/sse");
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.code).toBe("timeout");
+      expect(result.hintKey).toBe("settings.mcp.errorHint.timeout");
+      expect(result.error).toBe("Connection timed out");
+    }
+  });
+
+  it("zero-tool success returns code empty_tools", async () => {
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => Promise.resolve()),
+      listTools: jest.fn(() => Promise.resolve({ tools: [] })),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    const result = await testMCPServerConnection("http://mcp-server.example.com/sse");
+
+    expect(result).toEqual({
+      success: true,
+      toolCount: 0,
+      tools: [],
+      code: "empty_tools",
+      hintKey: "settings.mcp.errorHint.empty_tools",
+    });
+  });
+});
+
+describe("Phase 290 — disconnect invalidation and logger redaction (D-09/D-12)", () => {
+  const mockedLogger = logger as unknown as {
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+  };
+  const DISCONNECT_ID = "conn-290-disconnect-1";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+    clearConnectionError(DISCONNECT_ID);
+  });
+
+  afterEach(() => {
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+    clearConnectionError(DISCONNECT_ID);
+  });
+
+  it("disconnectMCPServer clears connectionErrors and calls unregisterSkillsForConnection", async () => {
+    // A failed connect populates connectionErrors without an active socket.
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: DISCONNECT_ID,
+      name: "Disconnect MCP",
+      url: "http://mcp-server.example.com/sse",
+      transportType: "sse",
+      enabled: true,
+      headers: "{}",
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error("Error POSTing to endpoint (HTTP 404): missing");
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+
+    await connectMCPServer(DISCONNECT_ID);
+
+    // Observe the in-memory error map through a synthetic active state.
+    __setActiveConnectionForTest(DISCONNECT_ID, {
+      tools: [],
+      connected: false,
+      scope: { workspaceId: "ws-290", projectId: null },
+    });
+    expect(getConnectionStatuses().get(DISCONNECT_ID)?.lastError).toBe("HTTP 404 — endpoint not found");
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+
+    await disconnectMCPServer(DISCONNECT_ID);
+
+    expect(unregisterSkillsForConnection).toHaveBeenCalledWith(DISCONNECT_ID);
+    __setActiveConnectionForTest(DISCONNECT_ID, {
+      tools: [],
+      connected: false,
+      scope: { workspaceId: "ws-290", projectId: null },
+    });
+    expect(getConnectionStatuses().get(DISCONNECT_ID)?.lastError).toBeNull();
+    __clearActiveConnectionForTest(DISCONNECT_ID);
+  });
+
+  it("no logger call across connect, test, callTool failure and disconnect carries Authorization/Bearer/token/query/body", async () => {
+    const SECRET_BODY = "SECRET_BODY_LOG_290";
+    const SECRET_AUTH = "SECRET_AUTH_LOG_290";
+    const SECRET_QUERY = "SECRET_QUERY_LOG_290";
+    const CONN_ID = "conn-290-log-1";
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+
+    // 1) Successful connect (with headers) — then a failing callTool + close.
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: CONN_ID,
+      name: "Log MCP",
+      url: `https://user:pw@mcp-server.example.com/mcp?token=${SECRET_QUERY}`,
+      transportType: "sse",
+      enabled: true,
+      headers: JSON.stringify({ Authorization: `Bearer ${SECRET_AUTH}` }),
+      projectId: null,
+      workspaceId: "ws-290",
+    });
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({});
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => Promise.resolve()),
+      listTools: jest.fn(() => Promise.resolve({ tools: [{ name: "tool1", description: "d" }] })),
+      close: jest.fn(() => Promise.reject(new Error(`close failed ${SECRET_BODY}`))),
+      callTool: jest.fn(() =>
+        Promise.reject(new Error(`Error POSTing to endpoint (HTTP 500): <html>${SECRET_BODY}</html>`)),
+      ),
+    }));
+
+    await connectMCPServer(CONN_ID);
+    const registered = (registerSkill as jest.Mock).mock.calls
+      .map((call) => call[0] as { name: string; execute: unknown })
+      .find((s) => s.name === `mcp_${CONN_ID}_tool1`);
+    const execute = registered?.execute as unknown as (params: { query: string }) => Promise<{ success: boolean }>;
+    expect(execute).toBeTruthy();
+    await execute({ query: "q" });
+
+    // 2) Failing test probe with the same sentinels.
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => {
+        throw new Error(
+          `Error POSTing to endpoint (HTTP 401): <html>${SECRET_BODY}</html> Authorization: Bearer ${SECRET_AUTH}`,
+        );
+      }),
+      listTools: jest.fn(),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+    await testMCPServerConnection(`https://mcp-server.example.com/mcp?token=${SECRET_QUERY}`);
+
+    // 3) Disconnect — exercises the close-error log path.
+    await disconnectMCPServer(CONN_ID);
+    __clearActiveConnectionForTest(CONN_ID);
+    clearConnectionError(CONN_ID);
+
+    const serialized = JSON.stringify([
+      ...mockedLogger.info.mock.calls,
+      ...mockedLogger.warn.mock.calls,
+      ...mockedLogger.error.mock.calls,
+    ]);
+    expect(serialized).not.toContain(SECRET_BODY);
+    expect(serialized).not.toContain(SECRET_AUTH);
+    expect(serialized).not.toContain(SECRET_QUERY);
+    expect(serialized).not.toContain("Authorization");
+    expect(serialized).not.toContain("Bearer");
+    expect(serialized).not.toContain("?token");
+    expect(serialized).not.toContain("token=");
   });
 });

@@ -294,39 +294,17 @@ async function widgetTenantContext(req: Request, res: Response, next: NextFuncti
 
     // Same findFirst shape the per-route sites ran (IDOR-safe: the
     // whitelist is the ONLY source of truth for the target workspace).
-    // Quick 261020-x8b: on MISS, the id is retried as a WORKSPACE id — the
-    // pre-CRUD embed page (SettingsEmbed) pasted data-widget-id="<workspaceId>"
-    // snippets for years; a genuine workspace id resolves to the (oldest)
-    // ACTIVE widget bound to it so the retro embeds keep config + chat.
-    let widget = await prisma.widget.findFirst({
+    //
+    // Audit fix: `data-widget-id` is a WIDGET-id credential only. The legacy
+    // workspace→widget fallback (quick 261020-x8b) resolved ANY workspace UUID
+    // to the oldest active widget bound to it — including a workspace of
+    // another organization — turning a workspace id (leaked in chat URLs,
+    // exports and old snippets) into a widget entry point. A workspace id now
+    // answers the same honest 404 as any unknown id.
+    const widget = await prisma.widget.findFirst({
       where: { id: widgetId, deletedAt: null, isActive: true },
       include: { workspaces: { select: { workspaceId: true } } },
     });
-    if (!widget) {
-      // 261020-x8b: workspace-keyed embed fallback (see the comment above).
-      // The ??[] armor keeps the resolution total: a mocked/absent table must
-      // not turn the fallback into a TypeError-driven 404-catch (the honest
-      // "Widget not found or inactive" arm owns the 404, not the catch).
-      const bound = ((await prisma.widgetWorkspace.findMany({
-        where: { workspaceId: widgetId },
-        select: { widget: { select: { id: true, createdAt: true } } },
-      })) ?? []) as Array<{ widget: { id: string; createdAt: Date } }>;
-      const live = bound
-        .map((b) => b.widget)
-        .filter((w) => w)
-        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
-      if (live.length > 1) {
-        logger.warn(
-          `[internalWidget] workspace-keyed embed resolved to multiple widgets — using the oldest (id ${live[0]!.id})`,
-        );
-      }
-      if (live[0]) {
-        widget = (await prisma.widget.findFirst({
-          where: { id: live[0].id, deletedAt: null, isActive: true },
-          include: { workspaces: { select: { workspaceId: true } } },
-        })) as typeof widget;
-      }
-    }
 
     if (!widget) {
       res.status(404).json({ error: "Widget not found or inactive" });
@@ -921,38 +899,16 @@ router.post("/session", async (req: Request, res: Response) => {
     }
     const { widgetId } = parsed.data;
 
-    // Quick 261020-x8b: the SAME workspace→widget fallback arm the slot rides
-    // (widgetTenantContext) — the pre-CRUD embed passes a workspace id; the
-    // session (the chat's entry point) must resolve it too. Oldest ACTIVE
-    // bound widget; zero → the honest 404.
-    let resolvedWidgetId: string | null =
+    // Audit fix: widget-id-only resolution, same as widgetTenantContext — the
+    // legacy workspace→widget fallback is gone (a workspace id never mints a
+    // session for another organization's widget).
+    const resolvedWidgetId =
       (
         await prisma.widget.findFirst({
           where: { id: widgetId, deletedAt: null, isActive: true },
           select: { id: true },
         })
       )?.id ?? null;
-    if (!resolvedWidgetId) {
-      const bound = ((await prisma.widgetWorkspace.findMany({
-        where: { workspaceId: widgetId },
-        select: { widget: { select: { id: true, createdAt: true } } },
-      })) ?? []) as Array<{ widget: { id: string; createdAt: Date } }>;
-      const live = bound
-        .map((b) => b.widget)
-        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
-      if (live[0]) {
-        const rebound = await prisma.widget.findFirst({
-          where: { id: live[0].id, deletedAt: null, isActive: true },
-          select: { id: true },
-        });
-        if (rebound) {
-          resolvedWidgetId = rebound.id;
-          logger.warn(
-            `[internalWidget] session keyed by workspace id resolved to widget ${rebound.id} (legacy embed)`,
-          );
-        }
-      }
-    }
 
     if (!resolvedWidgetId) {
       res.status(404).json({ error: "Widget not found" });

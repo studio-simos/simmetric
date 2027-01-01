@@ -12,6 +12,7 @@
 
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+import { getTenantContext } from "../utils/tenantContext";
 // D-277 (Phase 18): the reserved `webstudio-*` prefix that marks a builtin
 // skill contributed by the Web Studio plugin. Shared is the source of truth —
 // a second literal here would drift (and `createSkillSchema` must reject the
@@ -277,8 +278,14 @@ export async function resolveSkillsForChat(
   enabledSkillNames: string[],
   opts?: { userId?: string },
 ): Promise<AgentSkillDefinition[]> {
+  // Audit follow-up — caller org from the ALS tenant store: the admin bypass
+  // skips the Prisma extension's org filter, so both the pin connections and
+  // the in-memory MCP runtime map must be org-filtered explicitly (legacy
+  // cross-org rows stay hidden at runtime). Outside a tenant run the filters
+  // are omitted, mirroring the extension's absent-store arm.
+  const callerOrg = getTenantContext()?.organizationId || null;
   const pins = await prisma.chatMCPPin.findMany({
-    where: { chatId },
+    where: callerOrg ? { chatId, connection: { organizationId: callerOrg } } : { chatId },
     include: {
       connection: {
         select: { id: true, name: true, enabled: true, workspaceId: true, projectId: true },
@@ -297,7 +304,7 @@ export async function resolveSkillsForChat(
   // honors the D-14 scope filter (workspaceId match OR global both-null scope)
   // AND the `connected` flag — so this is the source of truth for "which MCP
   // tools can this workspace see right now".
-  const workspaceMcpTools = getMCPToolsForWorkspace(workspaceId);
+  const workspaceMcpTools = getMCPToolsForWorkspace(workspaceId, callerOrg ?? undefined);
   const inScopeSkillNames = new Set(
     workspaceMcpTools
       .filter(

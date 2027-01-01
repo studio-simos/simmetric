@@ -79,7 +79,7 @@ RAG queries use hybrid search: vector similarity (LanceDB/Qdrant/pgvector/Chroma
 
 **API Keys:** Create and revoke `sk-` prefixed API keys for programmatic access. API keys are verified via a deterministic HMAC-SHA256 digest and a single indexed lookup on the key hash, with the Postgres unique index providing constant-time comparison.
 
-**User Management:** Admins can list users, create accounts, and assign roles. Open registration is controlled by the `ALLOW_REGISTRATION` environment variable.
+**User Management:** Admins can list users, create accounts, and assign roles. Open registration is resolved by `ALLOW_REGISTRATION` (environment presence > global DB toggle in Settings → Mail e registrazione > default false).
 
 **Roles & Permissions:** Create custom roles and assign permissions from the 49 the platform defines; the role editor presents them as 22 capability groups (workspace, project, chat, document, backup, webstudio, and others) so the list stays readable. You can also map menu sections to control sidebar visibility. The 16 menu sections are dashboard, chat, documents, knowledgeBase, workspaces, projects, marketplace, mcpConnections, eventLog, analytics, widget, settings, uploads, skills, plugins, and webStudio.
 

@@ -277,7 +277,7 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
     }
   });
 
-  it("ALLOW_REGISTRATION non-empty DB row + ENV reports both presence and shadowing (WR-02)", async () => {
+  it("ALLOW_REGISTRATION non-empty DB row + ENV → env wins, no envShadowedByDb (Phase 288, D-01)", async () => {
     const ORIGINAL_ALLOW = process.env["ALLOW_REGISTRATION"];
     try {
       scMockFindMany.mockResolvedValue([{ key: "ALLOW_REGISTRATION", value: "true" }]);
@@ -286,9 +286,11 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
       const { getAllSettings } = freshSystemConfig();
       const entry = findEntry(await getAllSettings(), "ALLOW_REGISTRATION");
 
-      expect(entry.value).toBe("true");
+      // D-01: ALLOW_REGISTRATION is ENV-first — a present env var decides and
+      // the DB row does not shadow it, so envShadowedByDb is never emitted.
+      expect(entry.value).toBe("false");
       expect(entry.envOverridden).toBe(true);
-      expect(entry.envShadowedByDb).toBe(true);
+      expect(entry.envShadowedByDb).toBeUndefined();
     } finally {
       if (ORIGINAL_ALLOW === undefined) delete process.env["ALLOW_REGISTRATION"];
       else process.env["ALLOW_REGISTRATION"] = ORIGINAL_ALLOW;
@@ -319,6 +321,71 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
     expect(entry.value).toBe(CONFIG_DEFAULTS[LLM_KEY]);
     expect(entry.readOnly).toBe(false);
     expect(entry.envOverridden).toBeUndefined();
+  });
+});
+
+// ─── Phase 288 (D-01/D-03): ALLOW_REGISTRATION global settings entry ────────
+
+describe("ALLOW_REGISTRATION global settings entry (Phase 288, D-01/D-03)", () => {
+  const ORIGINAL_ALLOW = process.env["ALLOW_REGISTRATION"];
+
+  afterEach(() => {
+    if (ORIGINAL_ALLOW === undefined) delete process.env["ALLOW_REGISTRATION"];
+    else process.env["ALLOW_REGISTRATION"] = ORIGINAL_ALLOW;
+  });
+
+  const cells: Array<{
+    env: string | undefined;
+    db: string | undefined;
+    value: string;
+    envOverridden: boolean | undefined;
+  }> = [
+    // 3x3 truth table: env absent/true/false × DB absent/true/false
+    { env: undefined, db: undefined, value: "false", envOverridden: undefined },
+    { env: undefined, db: "true", value: "true", envOverridden: undefined },
+    { env: undefined, db: "false", value: "false", envOverridden: undefined },
+    { env: "true", db: undefined, value: "true", envOverridden: true },
+    { env: "true", db: "true", value: "true", envOverridden: true },
+    { env: "true", db: "false", value: "true", envOverridden: true },
+    { env: "false", db: undefined, value: "false", envOverridden: true },
+    { env: "false", db: "true", value: "false", envOverridden: true },
+    { env: "false", db: "false", value: "false", envOverridden: true },
+    // Empty env is PRESENT: closes registration and never emits envShadowedByDb
+    { env: "", db: "true", value: "false", envOverridden: true },
+  ];
+
+  it.each(cells)(
+    "env=$env db=$db → value=$value envOverridden=$envOverridden",
+    async ({ env, db, value, envOverridden }) => {
+      if (env === undefined) delete process.env["ALLOW_REGISTRATION"];
+      else process.env["ALLOW_REGISTRATION"] = env;
+      scMockFindMany.mockResolvedValue(
+        db === undefined ? [] : [{ key: "ALLOW_REGISTRATION", value: db }],
+      );
+
+      const { getAllSettings } = freshSystemConfig();
+      const entry = findEntry(await getAllSettings(), "ALLOW_REGISTRATION");
+
+      expect(entry.value).toBe(value);
+      expect(entry.readOnly).toBe(false);
+      expect(entry.envOverridden).toBe(envOverridden);
+      expect(entry.envShadowedByDb).toBeUndefined();
+    },
+  );
+
+  it("repeated calls return the same ALLOW_REGISTRATION entry (idempotency)", async () => {
+    process.env["ALLOW_REGISTRATION"] = "";
+    scMockFindMany.mockResolvedValue([{ key: "ALLOW_REGISTRATION", value: "true" }]);
+
+    const { getAllSettings } = freshSystemConfig();
+    const first = await getAllSettings();
+    const second = await getAllSettings();
+
+    expect(second).toEqual(first);
+    expect(findEntry(second, "ALLOW_REGISTRATION")).toMatchObject({
+      value: "false",
+      envOverridden: true,
+    });
   });
 });
 

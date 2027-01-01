@@ -8,6 +8,8 @@ import { Fragment } from "react";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
+import { breadcrumbLink, breadcrumbTargets } from "@/lib/breadcrumbs";
+
 /**
  * `params` is typed by hand: inside a union of `to` paths TanStack cannot
  * resolve the per-route param shape, and the breadcrumb stores the target and
@@ -33,7 +35,7 @@ export interface BreadcrumbItem extends LinkTarget {
 export function PageBreadcrumbs({ items }: { items: BreadcrumbItem[] }): ReactNode {
   const { t } = useTranslation();
   const trail: BreadcrumbItem[] = [
-    { label: t("strumenti.breadcrumb.root"), to: "/strumenti" },
+    breadcrumbLink(breadcrumbTargets.root, t, {}),
     ...items,
   ];
 
@@ -44,24 +46,24 @@ export function PageBreadcrumbs({ items }: { items: BreadcrumbItem[] }): ReactNo
         return (
           <Fragment key={index}>
             {index > 0 ? (
-              <span aria-hidden="true" className="text-muted-foreground">
+              <span aria-hidden="true" className="shrink-0 text-muted-foreground">
                 /
               </span>
             ) : null}
             {current ? (
-              <h1 aria-current="page" className="truncate font-semibold">
+              <h1 aria-current="page" className="min-w-0 truncate font-semibold">
                 {item.label}
               </h1>
             ) : item.to ? (
               <Link
                 to={item.to}
                 {...(item.params === undefined ? {} : { params: item.params })}
-                className="shrink-0 text-muted-foreground hover:text-foreground"
+                className="min-w-0 truncate rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 {item.label}
               </Link>
             ) : (
-              <span className="shrink-0 text-muted-foreground">{item.label}</span>
+              <span className="min-w-0 truncate text-muted-foreground">{item.label}</span>
             )}
           </Fragment>
         );

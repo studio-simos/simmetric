@@ -12,14 +12,14 @@ import { ChatMessageItem } from "@/components/chat/chat-message";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatMessage } from "@/lib/chat-types";
 
-function renderMessage(message: ChatMessage) {
+function renderMessage(message: ChatMessage, onRetry?: () => void) {
   // ChatMessageItem renders SimmetricLogo, which reads the branding query: the real
   // component path stays exercised through a provider rather than a mock.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <ChatMessageItem message={message} />
+        <ChatMessageItem message={message} {...(onRetry ? { onRetry } : {})} />
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -82,5 +82,83 @@ describe("ChatMessageItem surfaces", () => {
     expect(screen.getByText("Online")).toBeTruthy();
     expect(screen.getByText("Domanda")).toBeTruthy();
     expect(screen.queryByText(/Fonti/)).toBeNull();
+  });
+
+  // jsdom non calcola il layout: il contratto di classi fissa la riga dei
+  // metadati/controlli che va a capo su mobile invece di creare uno scroll
+  // orizzontale nel contenitore dei messaggi (verifica browser in 289-UAT).
+  it("renders the localized chat.errorCode copy for a classified error and keeps Retry", () => {
+    renderMessage(
+      {
+        id: "err1",
+        role: "assistant",
+        content: "",
+        createdAt: "2026-11-03T10:00:00Z",
+        status: "error",
+        errorDetail: { code: "provider_unreachable", detail: "RAW_UPSTREAM_DETAIL" },
+      },
+      () => {},
+    );
+
+    const copy = screen.getByText("Non è stato possibile raggiungere il provider AI.");
+    expect(copy).toBeTruthy();
+    expect(screen.queryByText(/RAW_UPSTREAM_DETAIL/)).toBeNull();
+    expect(screen.queryByText(/chat\.errorCode\./)).toBeNull();
+    expect(screen.getByRole("button", { name: "Riprova" })).toBeTruthy();
+
+    expect(copy).toHaveClass("min-w-0", "flex-1", "break-words");
+    const container = copy.parentElement as HTMLElement;
+    expect(container).toHaveClass(
+      "flex",
+      "items-center",
+      "gap-3",
+      "rounded-xl",
+      "border",
+      "border-destructive/40",
+      "bg-destructive/10",
+      "px-4",
+      "py-3",
+      "text-sm",
+      "text-destructive",
+    );
+  });
+
+  it.each([
+    ["no errorDetail", undefined],
+    ["unknown code", { code: "not_a_real_code", detail: "RAW" }],
+  ])("falls back to chat.error for %s without leaking a key or detail", (_label, errorDetail) => {
+    renderMessage(
+      {
+        id: "err2",
+        role: "assistant",
+        content: "",
+        createdAt: "2026-11-03T10:00:00Z",
+        status: "error",
+        ...(errorDetail ? { errorDetail } : {}),
+      },
+      () => {},
+    );
+
+    expect(
+      screen.getByText("Si è verificato un errore durante la generazione della risposta."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/chat\.errorCode\./)).toBeNull();
+    expect(screen.queryByText(/RAW/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Riprova" })).toBeTruthy();
+  });
+
+  it("wraps the metadata and controls row and keeps the actions grouped", () => {
+    renderMessage(
+      { ...assistant, metadata: { ...assistant.metadata, modelUsed: "deepseek-v4.1-flash:1017-cloud" } },
+      () => {},
+    );
+    const copyButton = screen.getByRole("button", { name: "Copia" });
+    const row = copyButton.closest("div.mt-2");
+    expect(row).not.toBeNull();
+    expect(row).toHaveClass("flex", "flex-wrap", "items-center", "gap-x-2", "gap-y-1");
+    expect(row).not.toHaveClass("gap-2");
+    const actions = copyButton.parentElement as HTMLElement;
+    expect(actions).toHaveClass("flex", "shrink-0", "items-center", "gap-1");
+    expect(actions).toContainElement(screen.getByRole("button", { name: "Rigenera" }));
   });
 });

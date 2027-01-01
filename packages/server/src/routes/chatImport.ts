@@ -155,7 +155,7 @@ router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(),
     }
 
     const userRoles = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
-    const result = await importChats(workspaceId, userId, data, format, { userRoles });
+    const result = await importChats(workspaceId, userId, data, format, { userRoles, organizationId: req.organizationId });
     res.json(result);
   } catch (err: unknown) {
     sendInternalServerError(res, err);

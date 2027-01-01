@@ -166,8 +166,41 @@ describe("server rate limiters — Redis store selection (TEC-03a, D-03)", () =>
     freshRateLimit();
 
     const [, apiOpts] = capturedOptions as [Record<string, unknown>, Record<string, unknown>];
-    const skip = apiOpts.skip as (req: { headers: Record<string, string> }) => boolean;
+    const skip = apiOpts.skip as (req: { headers: Record<string, string>; path?: string }) => boolean;
     expect(skip({ headers: { "x-widget-id": "w1" } })).toBe(true);
     expect(skip({ headers: {} })).toBe(false);
+    // Audit fix: the server-to-server internal widget API (X-Api-Key gated)
+    // is skipped too, so token-addressed calls (session validate/increment)
+    // never share the service-IP bucket.
+    expect(
+      skip({ headers: { "x-api-key": "sk-widget" }, path: "/api/internal/widget/session/abc" }),
+    ).toBe(true);
+    // ...but an API key on an ordinary route keeps the global bucket.
+    expect(skip({ headers: { "x-api-key": "sk-user" }, path: "/api/chat" })).toBe(false);
+  });
+
+  it("(d) widgetLeadLimiter keys per widget + visitor (never one global service-IP bucket)", async () => {
+    mockEnv.REDIS_URL = "redis://localhost:6379";
+    freshRateLimit();
+    const leadOpts = capturedOptions[2] as { keyGenerator: (req: {
+      headers: Record<string, string | string[] | undefined>;
+      body?: unknown;
+    }) => string };
+    const key = leadOpts.keyGenerator;
+
+    expect(
+      key({ headers: { "x-visitor-ip": "203.0.113.7" }, body: { widgetId: "w1" } }),
+    ).toBe("widget:w1:203.0.113.7");
+    // Another visitor on the same widget gets a distinct bucket.
+    expect(
+      key({ headers: { "x-visitor-ip": "203.0.113.8" }, body: { widgetId: "w1" } }),
+    ).toBe("widget:w1:203.0.113.8");
+    // Header absent → session-scoped fallback, then widget-scoped.
+    expect(key({ headers: {}, body: { widgetId: "w1", sessionId: "s1" } })).toBe("widget:w1:session:s1");
+    expect(key({ headers: {}, body: { widgetId: "w1" } })).toBe("widget:w1");
+    // Implausible header values never become key material.
+    expect(
+      key({ headers: { "x-visitor-ip": "bad ip; drop" }, body: { widgetId: "w1", sessionId: "s2" } }),
+    ).toBe("widget:w1:session:s2");
   });
 });

@@ -26,6 +26,7 @@ import {
   registerFilter,
   _clearAllFilters,
 } from "../filters/filterRegistry";
+import { logger } from "../utils/logger";
 import type { FilterContext, FilterPlugin } from "../filters/types";
 
 const baseCtx = (overrides: Partial<FilterContext> = {}): FilterContext => ({
@@ -48,6 +49,7 @@ const makePlugin = (overrides: Partial<FilterPlugin> = {}): FilterPlugin => ({
 
 describe("filterChain", () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     _clearAllFilters();
   });
 
@@ -150,6 +152,36 @@ describe("filterChain", () => {
       const result = await runInlet(baseCtx({ message: "keep" }));
       expect(downstreamRan).toBe(true);
       expect(result.message).toBe("keep");
+    });
+
+    it("crash log is metadata-only: boundary fragment, never the thrown message or a secret", async () => {
+      const sentinel = "SENT-SECRET-filter-boom sk-live-1234567890abcdef";
+      registerFilter(
+        makePlugin({
+          name: "crash",
+          priority: 0,
+          inlet: async () => {
+            throw new Error(sentinel);
+          },
+        }),
+      );
+      await runInlet(baseCtx({ message: "keep" }));
+
+      const warnCalls = (logger.warn as jest.Mock).mock.calls;
+      const crashCall = warnCalls.find(
+        (call) =>
+          (call[1] as { boundary?: unknown } | undefined)?.boundary ===
+          "code=filter.plugin_crash class=Error",
+      );
+      expect(crashCall).toBeDefined();
+      expect(crashCall![1]).toEqual({
+        phase: "inlet",
+        boundary: "code=filter.plugin_crash class=Error",
+      });
+      const serialized = JSON.stringify(warnCalls);
+      expect(serialized).not.toContain(sentinel);
+      expect(serialized).not.toContain("SENT-SECRET");
+      expect(serialized).toContain("code=filter.plugin_crash class=Error");
     });
 
     it("skips plugins without an inlet method", async () => {
@@ -257,6 +289,35 @@ describe("filterChain", () => {
       const result = await runOutlet(baseCtx({ message: "keep" }));
       expect(nextRan).toBe(true);
       expect(result.message).toBe("keep");
+    });
+
+    it("crash log is metadata-only: boundary fragment, never the thrown message or a secret", async () => {
+      const sentinel = "SENT-SECRET-outlet-boom sk-live-1234567890abcdef";
+      registerFilter(
+        makePlugin({
+          name: "crash",
+          priority: 0,
+          outlet: async () => {
+            throw new Error(sentinel);
+          },
+        }),
+      );
+      await runOutlet(baseCtx({ role: "assistant", message: "keep" }));
+
+      const warnCalls = (logger.warn as jest.Mock).mock.calls;
+      const crashCall = warnCalls.find(
+        (call) =>
+          (call[1] as { boundary?: unknown } | undefined)?.boundary ===
+          "code=filter.plugin_crash class=Error",
+      );
+      expect(crashCall).toBeDefined();
+      expect(crashCall![1]).toEqual({
+        phase: "outlet",
+        boundary: "code=filter.plugin_crash class=Error",
+      });
+      const serialized = JSON.stringify(warnCalls);
+      expect(serialized).not.toContain(sentinel);
+      expect(serialized).not.toContain("SENT-SECRET");
     });
 
     it("skips plugins without an outlet method", async () => {

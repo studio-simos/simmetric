@@ -8,6 +8,7 @@ import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
 import { listTemplates, getTemplateById, saveTemplateToFile } from "../services/templateService";
+import { isAdmin } from "../utils/auth";
 import prisma from "../utils/prisma";
 import { Prisma } from "@prisma/client";
 import { sendInternalServerError } from "../utils/httpError";
@@ -15,9 +16,9 @@ import { sendInternalServerError } from "../utils/httpError";
 const router = Router();
 
 // GET /api/templates — list all templates (any authenticated user can browse)
-router.get("/", authMiddleware, tenantContextMiddleware, async (_req: Request, res: Response) => {
+router.get("/", authMiddleware, tenantContextMiddleware, async (req: Request, res: Response) => {
   try {
-    const templates = await listTemplates();
+    const templates = await listTemplates(req.organizationId!);
     // Parse JSON fields for each template
     const parsed = templates.map((t) => ({
       ...t,
@@ -34,7 +35,7 @@ router.get("/", authMiddleware, tenantContextMiddleware, async (_req: Request, r
 // GET /api/templates/:templateId — get a single template
 router.get("/:templateId", authMiddleware, tenantContextMiddleware, async (req: Request, res: Response) => {
   try {
-    const template = await getTemplateById(req.params.templateId as string);
+    const template = await getTemplateById(req.params.templateId as string, req.organizationId!);
     if (!template) {
       res.status(404).json({ error: "Template not found" });
       return;
@@ -57,6 +58,22 @@ router.post("/", authMiddleware, tenantContextMiddleware, async (req: Request, r
 
     if (!slug || !name || !systemPrompt) {
       res.status(400).json({ error: "slug, name, and systemPrompt are required" });
+      return;
+    }
+
+    // The slug is also a filename for persistToDisk: restrict it to a safe
+    // slug charset so path traversal (`../`, separators) can never escape the
+    // templates directory.
+    if (typeof slug !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/i.test(slug)) {
+      res.status(400).json({ error: "slug must contain only letters, digits and hyphens (max 64 chars)" });
+      return;
+    }
+
+    // Persisting to the server templates directory writes a GLOBAL file that
+    // seedTemplates() re-seeds as isBuiltIn for every org on the next boot —
+    // admin-only, unlike the per-org DB row.
+    if (persistToDisk && !isAdmin(req.user)) {
+      res.status(403).json({ error: "Persisting templates to disk requires admin permissions" });
       return;
     }
 
@@ -120,7 +137,7 @@ router.post("/", authMiddleware, tenantContextMiddleware, async (req: Request, r
 router.put("/:templateId", authMiddleware, tenantContextMiddleware, requireAdmin, async (req: Request, res: Response) => {
   try {
     const templateId = req.params.templateId as string;
-    const existing = await getTemplateById(templateId);
+    const existing = await getTemplateById(templateId, req.organizationId!);
 
     if (!existing) {
       res.status(404).json({ error: "Template not found" });
@@ -166,7 +183,7 @@ router.put("/:templateId", authMiddleware, tenantContextMiddleware, requireAdmin
 router.delete("/:templateId", authMiddleware, tenantContextMiddleware, requireAdmin, async (req: Request, res: Response) => {
   try {
     const templateId = req.params.templateId as string;
-    const existing = await getTemplateById(templateId);
+    const existing = await getTemplateById(templateId, req.organizationId!);
 
     if (!existing) {
       res.status(404).json({ error: "Template not found" });

@@ -22,6 +22,7 @@ import { resolveOllamaUrl } from "./providerService";
 import { resolveTurnProviderConfig } from "../agent/modelChain";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
+import { describeBoundaryError } from "../utils/boundaryError";
 import prisma from "../utils/prisma";
 
 export interface ChatDestinationTarget {
@@ -119,7 +120,7 @@ export async function isChatDestinationLocal(
       "[chat-destination] destination resolution failed — treating as non-local",
       {
         workspaceId: chat.workspaceId,
-        error: err instanceof Error ? err.message : String(err),
+        boundary: describeBoundaryError("chat_destination.resolve", err),
       },
     );
     return false;

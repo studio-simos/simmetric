@@ -6,9 +6,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { PluginToolCard, ToolCard } from "@/components/chat/tool-card";
 import { usePluginManifest } from "@/hooks/use-plugin-manifest";
 import { appName } from "@/lib/app-name";
@@ -67,13 +67,11 @@ function ToolsPage() {
   const withPlugins = mergeToolsSections(visibleSections, adminNav);
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[]} />
-        <PageActions />
-      </header>
-      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
+      </PageHeader>
+      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pt-4 pb-12">
         {withPlugins.map((section) => (
           <section key={section.labelKey}>
             <h2 className="mb-3 text-xs font-medium tracking-wide text-muted-foreground uppercase">

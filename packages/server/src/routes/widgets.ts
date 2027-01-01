@@ -1123,6 +1123,13 @@ router.delete("/:id", requireFeature("widget_enabled"), async (req: Request, res
 
     // The widget is no longer active — refresh the widget CORS union.
     invalidateWidgetOriginCache();
+    // Audit fix: push the cache-bust to the widget service — its cached
+    // config/limits for the deleted widget must not linger for the TTL.
+    try {
+      fireWidgetCacheBust(access.widget.id);
+    } catch {
+      /* never block — defensive only, helper catches internally */
+    }
 
     res.json({ message: "Widget deleted successfully" });
   } catch (err: unknown) {
@@ -1178,16 +1185,53 @@ router.put("/:id/workspaces", requireFeature("widget_enabled"), async (req: Requ
 
     const widgetId = req.params.id as string;
     const widget = access.widget;
+    // Dedupe (duplicate ids tripped the composite PK → 500) and verify every
+    // workspace belongs to the WIDGET's organization (the widget runtime
+    // resolves its tenant from workspaceIds[0] — an unvalidated foreign id
+    // would run widget chats against another org's knowledge base).
+    const uniqueWorkspaceIds = [...new Set(workspaceIds as string[])];
+    const widgetOrgId = widget.organizationId ?? DEFAULT_ORG_ID;
+    if (uniqueWorkspaceIds.length > 0) {
+      const validWorkspaces = await prisma.workspace.findMany({
+        where: {
+          id: { in: uniqueWorkspaceIds },
+          organizationId: widgetOrgId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (validWorkspaces.length !== uniqueWorkspaceIds.length) {
+        res.status(400).json({
+          error: "Invalid request body",
+          details: { workspaceIds: ["One or more workspaces do not exist in this organization"] },
+        });
+        return;
+      }
+    }
     await prisma.$transaction([
       prisma.widgetWorkspace.deleteMany({ where: { widgetId } }),
-      prisma.widgetWorkspace.createMany({
-        // Phase 182: WidgetWorkspace carries a non-null organizationId with a
-        // Prisma-level default, but createMany does NOT apply schema defaults
-        // client-side — supply the default org explicitly (request-resolved
-        // org arrives with TenantContext, Phase 185).
-        data: workspaceIds.map((workspaceId: string) => ({ widgetId, workspaceId, organizationId: widget.organizationId ?? DEFAULT_ORG_ID })),
-      }),
+      ...(uniqueWorkspaceIds.length > 0
+        ? [
+            prisma.widgetWorkspace.createMany({
+              // Phase 182: WidgetWorkspace carries a non-null organizationId with a
+              // Prisma-level default, but createMany does NOT apply schema defaults
+              // client-side — supply the default org explicitly (request-resolved
+              // org arrives with TenantContext, Phase 185).
+              data: uniqueWorkspaceIds.map((workspaceId: string) => ({ widgetId, workspaceId, organizationId: widgetOrgId })),
+            }),
+          ]
+        : []),
     ]);
+
+    // Audit fix: the whitelist is part of the widget config the widget
+    // service caches — drop the union cache AND push the cache-bust so the
+    // new workspace list is served immediately (not after the 5-min TTL).
+    invalidateWidgetOriginCache();
+    try {
+      fireWidgetCacheBust(widgetId);
+    } catch {
+      /* never block — defensive only, helper catches internally */
+    }
 
     res.json({ message: "Workspace whitelist updated" });
   } catch (err: unknown) {

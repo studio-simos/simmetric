@@ -13,6 +13,7 @@ import { toast } from "sonner";
 
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { PageHeader } from "@/components/layout/page-header";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import {
   AlertDialog,
@@ -26,7 +27,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
@@ -35,14 +35,20 @@ import {
   isOauthLoopbackReady,
   openSystemBrowser,
 } from "@/lib/desktop-bridge";
-import type { McpConnection, McpOauthProviderReadiness } from "@/lib/mcp-types";
+import type {
+  McpConnection,
+  McpOauthProviderReadiness,
+} from "@/lib/mcp-types";
+import { isMcpErrorCode } from "@/lib/mcp-types";
 import { queryKeys } from "@/lib/query-keys";
 import type { OauthReturn } from "@/lib/settings-panel-props";
+import { cn } from "@/lib/utils";
 import { useMe } from "@/queries/use-auth";
 import {
   useDeleteMcpConnection,
   useMcpConnectionList,
   useMcpOauthProviders,
+  useReconnectMcpConnection,
   useRevokeMcpOauth,
   useStartMcpOauth,
   useTestMcpConnection,
@@ -267,14 +273,12 @@ export function McpConnectionsPage({
   })();
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <SidebarTrigger />
+    <div className="flex min-h-full flex-col">
+      <PageHeader actions={<PageActions />}>
         <PageBreadcrumbs items={[{ label: t("routeMeta.mcpConnections.title") }]} />
-        <PageActions />
-      </header>
+      </PageHeader>
 
-      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pt-4 pb-12">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <p className="max-w-2xl text-sm text-muted-foreground">
             {t("routeMeta.mcpConnections.description")}
@@ -354,10 +358,10 @@ function providerReadiness(
 }
 
 function providerLabel(provider: string | null, t: TFunction): string {
-  if (provider === "google") return t("settings.mcp.oauth.provider.google");
-  if (provider === "microsoft") return t("settings.mcp.oauth.provider.microsoft");
-  if (provider === "slack") return t("settings.mcp.oauth.provider.slack");
-  return provider ?? "";
+  // Phase 293 (MCP-02, D-08/D-09): every registry provider id renders its
+  // localized label; an id without a key falls back to the raw id, never to
+  // the key path.
+  return provider ? t(`settings.mcp.oauth.provider.${provider}`, { defaultValue: provider }) : "";
 }
 
 function McpRow({
@@ -379,9 +383,10 @@ function McpRow({
   desktop: boolean;
   desktopReadiness: "loading" | "error" | "unavailable" | "ready";
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const toggle = useToggleMcpConnection();
   const probe = useTestMcpConnection();
+  const reconnect = useReconnectMcpConnection();
   const remove = useDeleteMcpConnection();
   const oauthStart = useStartMcpOauth();
   const oauthRevoke = useRevokeMcpOauth();
@@ -396,6 +401,9 @@ function McpRow({
     providersError,
   );
   const providerConfigured = providerState === "ready";
+  // Phase 293 (MCP-01, D-03/D-05): the row override makes the client usable
+  // even when the provider env is unset; the server still authorizes start.
+  const clientReady = providerConfigured || connection.clientConfigured;
   // Phase 270 (Pitfall 13, D-14): desktop has no native/loopback path for
   // Slack, and readiness requires both the bound loopback listener and a
   // configured desktop redirect URI. Either fail disables the action with an
@@ -407,8 +415,8 @@ function McpRow({
   const desktopError = desktop && desktopReadiness === "error";
   const desktopBlocked = desktop && desktopReadiness === "unavailable";
   const providerReady = desktop
-    ? !slackUnsupportedOnDesktop && desktopReadiness === "ready" && providerConfigured
-    : providerConfigured;
+    ? !slackUnsupportedOnDesktop && desktopReadiness === "ready" && clientReady
+    : clientReady;
   const oauthStatus = connection.oauthStatus;
   const showConnect = oauthStatus === "none";
   const showReauthorize =
@@ -454,7 +462,17 @@ function McpRow({
     probe.mutate(connection.id, {
       onSuccess: (result) => {
         if (!result.success) {
-          toast.error(result.error ?? t("settings.mcp.testFailed"));
+          // Phase 290 (DIAG-02, D-10): localized hint from the validated code;
+          // the raw server message is never shown.
+          toast.error(
+            result.code
+              ? t(`settings.mcp.errorHint.${result.code}`)
+              : t("settings.mcp.testFailed"),
+          );
+          return;
+        }
+        if (result.toolCount === 0 || result.code === "empty_tools") {
+          toast.warning(t("settings.mcp.errorHint.empty_tools"));
           return;
         }
         toast.success(
@@ -464,6 +482,32 @@ function McpRow({
         );
       },
       onError: (error) => toast.error(messageFor(error, t("settings.mcp.testFailed"))),
+    });
+  };
+
+  const runReconnect = () => {
+    reconnect.mutate(connection.id, {
+      onSuccess: (result) => {
+        if (result.success) {
+          if (result.toolCount === 0 || result.code === "empty_tools") {
+            toast.warning(t("settings.mcp.errorHint.empty_tools"));
+            return;
+          }
+          toast.success(t("settings.mcp.reconnected"));
+          return;
+        }
+        toast.error(
+          result.code
+            ? t(`settings.mcp.errorHint.${result.code}`)
+            : t("settings.mcp.reconnectFailed"),
+        );
+      },
+      onError: (error) =>
+        toast.error(
+          error instanceof ApiError && error.code && isMcpErrorCode(error.code)
+            ? t(`settings.mcp.errorHint.${error.code}`)
+            : t("settings.mcp.reconnectFailed"),
+        ),
     });
   };
 
@@ -505,6 +549,36 @@ function McpRow({
         </p>
         {isOauth && connection.oauthErrorSummary ? (
           <p className="mt-1 text-xs text-destructive">{connection.oauthErrorSummary}</p>
+        ) : null}
+        {connection.lastErrorCode || connection.lastError ? (
+          <>
+            {connection.lastErrorCode ? (
+              <p className="mt-1 break-words text-xs text-destructive">
+                {t(`settings.mcp.errorHint.${connection.lastErrorCode}`)}
+              </p>
+            ) : null}
+            {connection.lastError ? (
+              <p
+                className={cn(
+                  "mt-1 break-words text-xs",
+                  connection.lastErrorCode ? "text-muted-foreground" : "text-destructive",
+                )}
+              >
+                {t("settings.mcp.lastError", { message: connection.lastError })}
+                {connection.lastErrorAt ? (
+                  <>
+                    {" · "}
+                    <time dateTime={connection.lastErrorAt}>
+                      {new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                      }).format(new Date(connection.lastErrorAt))}
+                    </time>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+          </>
         ) : null}
         {isOauth && stalePending ? (
           <p className="mt-1 text-xs text-muted-foreground">
@@ -573,18 +647,13 @@ function McpRow({
             <p className="mt-1 text-xs text-muted-foreground">
               {t("settings.mcp.oauth.providerReadinessError")}
             </p>
-          ) : providerState === "unconfigured" ? (
+          ) : providerState === "unconfigured" && !connection.clientConfigured ? (
             <p className="mt-1 text-xs text-muted-foreground">
               {t("settings.mcp.oauth.providerNotConfigured", {
                 provider: providerLabel(connection.oauthProvider, t) || "OAuth",
               })}
             </p>
           ) : null
-        ) : null}
-        {connection.lastError ? (
-          <p className="mt-1 text-xs text-destructive">
-            {t("settings.mcp.lastError", { message: connection.lastError })}
-          </p>
         ) : null}
       </div>
 
@@ -641,6 +710,18 @@ function McpRow({
             onClick={() => setRevokeOpen(true)}
           >
             {t("settings.mcp.oauth.revoke")}
+          </Button>
+        ) : null}
+        {connection.enabled &&
+        (!isOauth || oauthStatus === "authorized" || oauthStatus === "expiring") ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={reconnect.isPending}
+            onClick={runReconnect}
+          >
+            {t("settings.mcp.reconnect", { name: connection.name })}
           </Button>
         ) : null}
         <Button

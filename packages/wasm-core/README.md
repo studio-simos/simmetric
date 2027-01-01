@@ -12,9 +12,9 @@ Part of the [Simmetric Chat](../../README.md) monorepo. This package is `private
 | `src/dlp/` | `DlpEngine` — PII scanning and redaction. `patterns.rs` ports the ten built-in patterns from `packages/server/src/services/dlpFilter.ts`; `eu_phone` is present but disabled, so scans run with nine active patterns. Uses the linear-time `regex` crate (ReDoS-immune) with explicit boundary predicates replacing JS look-around. `scan()` returns `{ type, index, length, matchedText }` with **UTF-16 code-unit offsets**, matching JS `RegExpExecArray.index`; `redact()` replaces matches with the fixed `[REDACTED]` placeholder. |
 | `src/rrf.rs` | Pure RRF core mirroring `rrfFuse` / `rrfFuseWorkspaces` from `packages/server/src/services/hybridSearchService.ts`. Array index is the rank, each leg contributes `1 / (k + rank + 1)`, entries are created once on first occurrence, and ordering is score DESC, documentId ASC, chunkIndex ASC with a stable sort. The same module is linked as an `rlib` by `packages/wasm-core-node` (napi-rs) for the server. |
 | `src/normalizers.rs` | The `Normalizers` struct: eleven structural normalizers ported from the hot paths in `packages/frontend/src/lib/{chat,chat-tokens,dlp-pattern,dlp-eval}-normalize.ts`, plus `chatTimestamp` (ported from `chat-normalize.ts`) — twelve methods in total. Preserves `null` vs `undefined` and JS object key order exactly. |
-| `src/json_value.rs` | Minimal insertion-ordered JSON model (`Value` / `Map`) backed by `indexmap`, plus a manual JSON parser. Deliberately avoids `serde_json` (its `ryu` / `foldhash` dependencies fall outside the cargo license allowlist); JS values cross the WASM boundary through hand-written `js_to_value()` / `value_to_js()` in `src/normalizers.rs` (using `js-sys` + `Reflect`). `serde-wasm-bindgen` is used only at `lib.rs:55` to serialize `DlpMatch` structs for `DlpEngine.scan`. |
+| `src/json_value.rs` | Minimal insertion-ordered JSON model (`Value` / `Map`) backed by `indexmap`, plus a manual JSON parser (`parse_json`). Deliberately avoids `serde_json` (its `ryu` / `foldhash` dependencies fall outside the cargo license allowlist); JS values cross the WASM boundary through hand-written `js_to_value()` / `value_to_js()` in `src/normalizers.rs` (using `js-sys` + `Reflect`). `serde-wasm-bindgen` is used only at `lib.rs:55` to serialize `DlpMatch` structs for `DlpEngine.scan`. |
 | `src/lib.rs` | Module root: declares `dlp`, `normalizers`, `rrf`, and `json_value`; defines the `#[wasm_bindgen]` `DlpEngine` wrapper around `dlp::DlpEngine` and the free functions `ping()`, `rrfFuse` / `rrfFuseWorkspaces`; the `Normalizers` struct itself is defined in `src/normalizers.rs`. |
-| `fixtures/` | Fixed TS-vs-WASM parity corpora: `corpus.json` (50 DLP cases), `normalizers-corpus.json`, `rrf-corpus.json`. |
+| `fixtures/` | Fixed TS-vs-WASM parity corpora: `corpus.json` (50 DLP cases), `normalizers-corpus.json` (15 function blocks: 10–13 cases for each of the 12 ported normalizers plus empty stubs for the three TS-only `Intl` formatters), `rrf-corpus.json` (24 entries: 14 for `rrfFuse`, 10 for `rrfFuseWorkspaces`). |
 
 The DLP engine is a **client-side pre-filter only**. The server-side gate in `packages/server/src/services/dlpFilter.ts` remains the authoritative enforcement point and must never be weakened by this module.
 
@@ -49,10 +49,10 @@ Turborepo wiring: this package's `build` task (outputs `pkg/**`) is a dependency
 
 App code consumes the module through two typed wrappers and never imports `@wasm-core` directly, so the same-origin/air-gap and no-fallback properties stay centralized:
 
-- `loadWasmCore()` from `packages/frontend/src/lib/wasm-loader.ts` — loads the binary and returns `{ ok: true, module: { DlpEngine, normalizers, ping } }` on success (`normalizers` is a `Normalizers` instance created at load time); every failure collapses to `{ ok: false, error: "wasm-load-failed" }`.
-- `getWasmNormalizers()` from `packages/frontend/src/lib/wasm-normalizers.ts` — reuses `loadWasmCore()`, caches the single load promise for the page session, and returns `{ ok, normalizers }` without throwing.
+- `loadWasmCore()` from `packages/frontend/src/lib/wasm-loader.ts` — loads the binary and returns `{ ok: true, module: { DlpEngine, normalizers, ping } }` on success (`normalizers` is a `Normalizers` instance created at load time); every failure collapses to `{ ok: false, error: "wasm-load-failed" }`. The module also exports `wasmCoreUrl(base)` — the base-aware same-origin URL of the `.wasm` binary.
+- `getWasmNormalizers()` from `packages/frontend/src/lib/wasm-normalizers.ts` — reuses `loadWasmCore()`, caches the single load promise for the page session (the settled result is sticky on success and failure alike), and returns `{ ok, normalizers }` without throwing. It also exports `WASM_LOAD_FAILED` and `isWasmLoadError(error)` for callers that need to distinguish a WASM load failure from an HTTP error.
 
-The loader, its unit test (`wasm-loader.test.ts`, which mocks the alias), the normalizers wrapper (a type-only import), and the three parity suites are the only source files that reference the `@wasm-core` alias; `tsconfig.json` and `vite.config.ts` map it for the build, and `vitest.config.ts` maps it again for the tests because vitest does not read `tsconfig` paths.
+The loader, its unit test (`wasm-loader.test.ts`, which mocks the alias), the normalizers wrapper (a type-only import), and the three parity suites are the only source files that reference the `@wasm-core` alias; `tsconfig.json` and `vite.config.ts` map it for the build, and `vitest.config.ts` maps it again for the tests because vitest does not read `tsconfig` paths. (`wasm-normalizers.test.ts` exercises the wrapper without importing the alias.)
 
 ```ts
 import { loadWasmCore } from "@/lib/wasm-loader";
@@ -127,7 +127,7 @@ pnpm --filter frontend test rrf-parity
 pnpm --filter server test rrfNativeParity   # needs the native addon built first
 ```
 
-The frontend suites compare the TS references against the compiled WASM and assert deep equality including key order; the server suite pins the same `rrf-corpus.json` against the native napi addon.
+The frontend suites compare the TS references against the compiled WASM and assert deep equality including key order; the server suite pins the same `rrf-corpus.json` against the native napi addon. In CI, the `test-unit` job installs the Rust toolchain and pinned `wasm-pack`, runs `pnpm wasm:build`, `cargo test`, and the named DLP and normalizers parity gates; the full `pnpm test` and `test-airgap` jobs run all three frontend parity suites (the air-gap run with `NETWORK_EGRESS_BLOCKED=1`, reading the built artifacts from disk).
 
 ## Conventions
 
