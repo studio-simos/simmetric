@@ -371,8 +371,15 @@ export function getFeatureLimit(flag: FeatureFlag): number {
  * (error/feature/limit/current/tier) so the frontend keys on the same shape.
  * The caller throws AgencyError(402, body).
  */
+/** Transaction-scoped advisory-lock key serializing seat check + creation
+ *  under READ COMMITTED (fresh key, disjoint from the LDAP sync locks). */
+const USER_SEAT_ADVISORY_LOCK_KEY = 742918005;
+
 export async function checkUserSeatLimit(
-  tx: { user: { count: () => Promise<number> } },
+  tx: {
+    user: { count: () => Promise<number> };
+    $queryRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+  },
 ): Promise<
   | { allowed: true }
   | { allowed: false; body: { error: string; feature: string; limit: number; current: number; tier: string } }
@@ -383,6 +390,14 @@ export async function checkUserSeatLimit(
   // as requireFeatureLimit, the 402 arm simply never fires before that count.
   if (limit === Infinity) {
     return { allowed: true };
+  }
+  // Audit fix: under READ COMMITTED two concurrent registrations could both
+  // read current < limit before either commits and overshoot the seat cap.
+  // Take a transaction-scoped advisory lock BEFORE counting so the second
+  // transaction blocks until the first commits (lock auto-releases at
+  // commit/rollback). Skipped for injected test doubles without $queryRaw.
+  if (typeof tx.$queryRaw === "function") {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(${USER_SEAT_ADVISORY_LOCK_KEY})`;
   }
   const current = await tx.user.count();
   if (current >= limit) {

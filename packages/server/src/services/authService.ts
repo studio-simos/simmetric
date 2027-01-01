@@ -274,7 +274,15 @@ export async function register(input: RegisterInput, opts?: { selfRegistration?:
 
   const existingUser = await prisma.user.findFirst({
     where: {
-      OR: [{ username: validated.username }, { email: validated.email }],
+      // Audit fix: also reject cross-collisions (a new username equal to an
+      // existing email, or a new email equal to an existing username) — the
+      // login/reset identifier accepts either and would become ambiguous.
+      OR: [
+        { username: validated.username },
+        { email: validated.email },
+        { username: validated.email },
+        { email: validated.username },
+      ],
     },
   });
 
@@ -447,16 +455,32 @@ export async function register(input: RegisterInput, opts?: { selfRegistration?:
   return { user: publicUser, token };
 }
 
+/**
+ * Audit fix — resolve a username-or-email identifier without ambiguity. When
+ * one account's username equals another account's email (legacy data), the
+ * identifier matches two different users; fail closed instead of picking
+ * whichever row the OR lookup returns first.
+ */
+async function findUserByIdentifier(identifier: string): Promise<{
+  ambiguous: boolean;
+  user: Awaited<ReturnType<typeof prisma.user.findFirst>>;
+}> {
+  const [byUsername, byEmail] = await Promise.all([
+    prisma.user.findFirst({ where: { username: identifier } }),
+    prisma.user.findFirst({ where: { email: identifier } }),
+  ]);
+  if (byUsername && byEmail && byUsername.id !== byEmail.id) {
+    return { ambiguous: true, user: null };
+  }
+  return { ambiguous: false, user: byEmail ?? byUsername ?? null };
+}
+
 export async function login(input: LoginInput) {
   const validated = loginSchema.parse(input);
 
-  const user = await prisma.user.findFirst({
-    where: {
-      OR: [{ username: validated.username }, { email: validated.username }],
-    },
-  });
+  const { ambiguous, user } = await findUserByIdentifier(validated.username);
 
-  if (!user) {
+  if (ambiguous || !user) {
     // T-DRD-04: burn the same bcrypt cost as the user-found path so the
     // response timing does not reveal whether the username exists.
     await bcrypt.compare(validated.password, getDummyPasswordHash());
@@ -814,12 +838,13 @@ export interface ResetFlowResult {
  */
 export async function requestPasswordReset(rawIdentifier: string): Promise<void> {
   const identifier = rawIdentifier.trim();
-  const user = await prisma.user.findFirst({
-    where: { OR: [{ username: identifier }, { email: identifier }] },
-    select: { id: true },
-  });
+  // Audit fix: same ambiguous-identifier fail-closed rule as login — an
+  // identifier matching two accounts resolves to the timing-equalized miss.
+  const resolved = await findUserByIdentifier(identifier);
+  const resetUser = resolved.ambiguous ? null : resolved.user;
 
-  if (user) {
+  if (resetUser) {
+    const user = { id: resetUser.id };
     const { token } = await requestReset(user.id);
     const baseUrl = (getEnv().SERVER_URL || "").replace(/\/+$/, "");
     const link = `${baseUrl}/reset-password?token=${token}`;

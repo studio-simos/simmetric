@@ -123,6 +123,8 @@ router.get(
 router.put(
   "/users/:id/permissions",
   requirePermission("agency:users:manage"),
+  // Audit fix: the same team-section modify gate the create route carries.
+  assertSectionModify("team"),
   async (req, res) => {
     try {
       const bodySchema = permissionNameSchema;
@@ -166,6 +168,7 @@ router.put(
 router.post(
   "/users/:id/disable",
   requirePermission("agency:users:manage"),
+  assertSectionModify("team"),
   async (req, res) => {
     try {
       const result = await setSubUserDisabled(req.userId!, req.params.id as string, true);
@@ -191,6 +194,7 @@ router.post(
 router.post(
   "/users/:id/enable",
   requirePermission("agency:users:manage"),
+  assertSectionModify("team"),
   async (req, res) => {
     try {
       const result = await setSubUserDisabled(req.userId!, req.params.id as string, false);
@@ -213,7 +217,7 @@ router.post(
  *     tags: [Agency]
  *     summary: Soft-remove a sub-user — tombstones the sponsorship (frees the seat) and disables the account; deletes no data
  */
-router.delete("/users/:id", requirePermission("agency:users:manage"), async (req, res) => {
+router.delete("/users/:id", requirePermission("agency:users:manage"), assertSectionModify("team"), async (req, res) => {
   try {
     const result = await removeSubUser(req.userId!, req.params.id as string);
     logEvent("user", result.id, "subuser.removed", req.userId!, {}).catch(() => {});
@@ -237,6 +241,7 @@ router.delete("/users/:id", requirePermission("agency:users:manage"), async (req
 router.post(
   "/users/:id/reset-password",
   requirePermission("agency:users:manage"),
+  assertSectionModify("team"),
   async (req, res) => {
     try {
       const result = await resetSubUserPassword(req.userId!, req.params.id as string);

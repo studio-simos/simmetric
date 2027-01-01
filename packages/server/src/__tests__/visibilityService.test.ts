@@ -287,13 +287,15 @@ describe("visibilityService — Phase 219 modify domain (D-10 matrix)", () => {
   const path = require("path");
   const routesDir = path.join(__dirname, "../routes");
 
-  it("D-09: 13 gate call sites (providers x12 + agency x1); the requireAdmin routers carry ZERO", () => {
+  it("D-09: 18 gate call sites (providers x12 + agency x6); the requireAdmin routers carry ZERO", () => {
     const providers = fs.readFileSync(path.join(routesDir, "providers.ts"), "utf8");
     const agency = fs.readFileSync(path.join(routesDir, "agency.ts"), "utf8");
     // Phase 258 (PROV-07): the twelfth providers call site is `POST /api/providers/probe`,
     // the authenticated dry-run route (`provider:write` + section `llm`).
     expect((providers.match(/assertSectionModify\("llm"\)/g) ?? []).length).toBe(12);
-    expect((agency.match(/assertSectionModify\("team"\)/g) ?? []).length).toBe(1);
+    // Audit fix: every agency sub-user mutation carries the team gate
+    // (create + permissions + disable + enable + delete + reset-password).
+    expect((agency.match(/assertSectionModify\("team"\)/g) ?? []).length).toBe(6);
     for (const adminRouter of ["settings.ts", "system.ts", "mcp.ts", "connectors.ts", "dlpPatterns.ts", "templates.ts", "htmlSnippets.ts"]) {
       const text = fs.readFileSync(path.join(routesDir, adminRouter), "utf8");
       expect(text.includes("assertSectionModify")).toBe(false);

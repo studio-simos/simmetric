@@ -93,6 +93,25 @@ beforeEach(() => {
     organizationId: "org-life",
     roleInOrg: "member",
   });
+  // Audit fix: every agency sub-user mutation now carries the team section
+  // guard (assertSectionModify), which resolves the actor through
+  // visibilityService (user.findUnique) — empty visibility rows = fallback
+  // (modify allowed for the team section).
+  (p.user.findUnique as jest.Mock).mockImplementation(async (args: { where?: { id?: string } }) => {
+    if (args?.where?.id !== AGENCY_ID) return null;
+    return {
+      id: AGENCY_ID,
+      roles: [
+        {
+          role: {
+            menuSections: [],
+            sectionVisibilities: [],
+            permissions: [{ permissionName: "agency:users:manage" }],
+          },
+        },
+      ],
+    };
+  });
   (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue({
     id: "sp-life",
     subUserId: SUB_ID,

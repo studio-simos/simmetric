@@ -32,6 +32,9 @@ jest.mock("../utils/prisma", () => {
   const mock = {
     organizationMember: {
       findFirst: jest.fn().mockResolvedValue({ organizationId: "org-default" }),
+      // Audit fix: the delete route counts the target's live memberships in
+      // OTHER orgs (multi-org guard) — default 0 = single-org user.
+      count: jest.fn().mockResolvedValue(0),
     },
     userRole: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
     projectAccess: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
