@@ -423,7 +423,10 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
     privacyMode = "full";
     const res = await confirmImport();
     expect(res.status).toBe(200);
-    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "admin-1", importPayload, "generic", { userRoles: ["admin"] });
+    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "admin-1", importPayload, "generic", {
+      userRoles: ["admin"],
+      organizationId: "org-default",
+    });
   });
 
   it("granted editor proceeds to importChats", async () => {
@@ -431,7 +434,10 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
     grants.set("user-1:" + WS_ID, "editor");
     const res = await confirmImport();
     expect(res.status).toBe(200);
-    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic", { userRoles: [] });
+    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic", {
+      userRoles: [],
+      organizationId: "org-default",
+    });
   });
 
   it("none-mode admin without a grant mirrors explicit 404 'Workspace not found'", async () => {
@@ -457,6 +463,7 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
       expect(res.status).toBe(200);
       expect(importChatsMock).toHaveBeenLastCalledWith(WS_ID, "admin-1", importPayload, "generic", {
         userRoles: ["admin"],
+        organizationId: "org-default",
       });
     }
 
@@ -468,6 +475,7 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
       expect(res.status).toBe(200);
       expect(importChatsMock).toHaveBeenLastCalledWith(WS_ID, "user-1", importPayload, "generic", {
         userRoles: [],
+        organizationId: "org-default",
       });
     }
   });
@@ -531,6 +539,7 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — format vali
     expect(res.status).toBe(200);
     expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "chatgpt", {
       userRoles: [],
+      organizationId: "org-default",
     });
   });
 });
