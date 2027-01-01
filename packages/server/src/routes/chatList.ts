@@ -177,6 +177,45 @@ router.get("/:workspaceId/chats", async (req: Request, res: Response) => {
   }
 });
 
+// GET /api/workspaces/:workspaceId/chats/:chatId — single chat summary.
+// Audit fix: the sidebar list is paginated (100 per page), so a deep-link or
+// search hit to an older chat could not rely on the first page containing it.
+// Same access gate + non-enumerating 404 as the list/messages routes.
+router.get("/:workspaceId/chats/:chatId", async (req: Request, res: Response) => {
+  const workspaceId = req.params.workspaceId as string;
+  const chatId = req.params.chatId as string;
+  try {
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const chat = await prisma.chat.findFirst({
+      where: { id: chatId, workspaceId },
+      include: {
+        _count: { select: { messages: true } },
+        pins: { where: { userId: req.userId! } },
+        connectorSessions: {
+          include: { connector: { select: { platform: true } } },
+        },
+      },
+    });
+    if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
+      sendError(res, 404, "chat_not_found", "Chat not found");
+      return;
+    }
+    const { _count, pins, connectorSessions, ...rest } = chat;
+    res.json({
+      ...rest,
+      isPinned: pins.length > 0,
+      messageCount: _count.messages,
+      connectorPlatform: connectorSessions?.[0]?.connector?.platform ?? null,
+    });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
 // GET /api/workspaces/:workspaceId/chats/:chatId/messages — get chat messages
 router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;

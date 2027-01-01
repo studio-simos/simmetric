@@ -70,7 +70,7 @@ import {
   type ChatPrivacyTarget,
 } from "@/lib/console-privacy-window";
 import { queryKeys } from "@/lib/query-keys";
-import { useChatMessages, useChats, useUpdateChatModel } from "@/queries/use-chats";
+import { useChat, useChatMessages, useChats, useUpdateChatModel } from "@/queries/use-chats";
 import { useRegenerateLast } from "@/queries/use-chat-mutations";
 import {
   prependChatSummary,
@@ -253,7 +253,14 @@ export function ChatView({
   const chatsQuery = useChats(workspaceId);
   const chats = chatsQuery.data ?? [];
   const chatsLoading = chatsQuery.isLoading;
-  const chat = threadId ? chats.find((item) => item.id === threadId) : undefined;
+  const chatFromList = threadId ? chats.find((item) => item.id === threadId) : undefined;
+  // Audit fix: the sidebar list is paginated (100 per page) — a deep-linked
+  // chat beyond the first page resolves through the single-chat endpoint
+  // instead of being declared missing.
+  const needsChatLookup =
+    threadId !== undefined && chatFromList === undefined && !chatsLoading;
+  const chatDetailQuery = useChat(workspaceId, needsChatLookup ? (threadId ?? null) : null);
+  const chat = chatFromList ?? chatDetailQuery.data;
   const messagesQuery = useChatMessages(workspaceId, chat && threadId ? threadId : null);
   // D-04/D-07: synthetic image request cards, merged into the timeline by
   // request time — never ChatMessage rows. One read per chat; each card polls
@@ -847,13 +854,16 @@ export function ChatView({
     workspacesQuery.isLoading ||
     (threadId !== undefined &&
       !hasVisibleTurn &&
-      (chatsLoading || (Boolean(chat) && messagesQuery.isLoading)));
+      (chatsLoading ||
+        chatDetailQuery.isLoading ||
+        (Boolean(chat) && messagesQuery.isLoading)));
   // The server answers `200 []` for unknown or foreign chats, so membership in
-  // the active workspace's list is the only reliable not-found signal.
+  // the active workspace's list (or the single-chat lookup for a deep-link)
+  // is the reliable not-found signal.
   const notFound = isChatMissing({
     threadId,
-    chatsLoading: chatsLoading || workspacesQuery.isLoading,
-    chatsFetching: chatsQuery.isFetching,
+    chatsLoading: chatsLoading || workspacesQuery.isLoading || chatDetailQuery.isLoading,
+    chatsFetching: chatsQuery.isFetching || chatDetailQuery.isFetching,
     chatsSuccess: chatsQuery.isSuccess,
     chatFound: Boolean(chat),
   });
