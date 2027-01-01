@@ -40,7 +40,7 @@ import { Ollama } from "ollama";
 import type { ChatRequest, EmbedRequest, GenerateRequest } from "ollama";
 import { logger } from "../utils/logger";
 import { recordPrivacyLedgerEntry } from "./privacyLedgerService";
-import { isLocalDestination } from "@simmetric-chat/shared";
+import { isCloudModelName, isLocalDestination } from "@simmetric-chat/shared";
 
 /** Phase 221 (D-04): optional caller-declared ledger context (pipeline tag +
  * provenance ids). Absent → pipeline "other", no ids. */
@@ -129,7 +129,7 @@ function recordOllamaCall(
   streaming: boolean,
   firstArg: unknown,
 ): void {
-  const isCloud = typeof model === "string" && model.endsWith(":cloud");
+  const isCloud = isCloudModelName(model);
   const online = isCloud || !isLocalDestination(host);
   const { text, imageBytes } = ledgerTextPayload(firstArg);
   const bytes = Buffer.byteLength(text, "utf8") + imageBytes;

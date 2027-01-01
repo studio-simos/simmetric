@@ -27,7 +27,7 @@
  * whether to act on `fallback` and how to surface `log`. This is additive
  * in the existing fallback path — no new branch introduced (D-05).
  */
-import type { ProviderConfig } from "@simmetric-chat/shared";
+import { isCloudModelName, type ProviderConfig } from "@simmetric-chat/shared";
 
 import { getEnv } from "../config/env";
 import { deriveCapabilities } from "../services/providerService";
@@ -45,7 +45,7 @@ export function buildFallbackConfig(
   overrides: BuildFallbackConfigOverrides = {},
 ): ProviderConfig {
   const type = (env.LLM_PROVIDER || "ollama") as ProviderConfig["type"];
-  const isOllamaCloud = type === "ollama" && model.endsWith(":cloud");
+  const isOllamaCloud = type === "ollama" && isCloudModelName(model);
   // Phase 95 (D-01) — capability flag lives in capability derivation, not DB.
   // The env-var fallback path threads `nativeToolsReliable` so the same
   // gating applies whether the provider came from DB resolution or env

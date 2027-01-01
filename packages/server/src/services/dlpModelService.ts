@@ -25,6 +25,7 @@
 
 import {
   dlpModelSettingSchema,
+  isCloudModelName,
   isLocalDestination,
   type DlpModelOption,
   type DlpModelSetting,
@@ -68,7 +69,7 @@ export function classifyDlpModelCloud(
 ): boolean {
   return (
     providerType !== "ollama" ||
-    model.endsWith(":cloud") ||
+    isCloudModelName(model) ||
     !isLocalDestination(baseUrl)
   );
 }

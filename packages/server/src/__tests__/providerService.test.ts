@@ -1404,6 +1404,39 @@ describe("Phase 273 — Ollama model classification through refresh", () => {
     );
   });
 
+  it("maps -cloud variant tags (deepseek-v4.1-flash:1017-cloud, gpt-oss:120b-cloud) to isLocal false", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
+      id: "p-ollama",
+      type: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+      apiKey: null,
+      kind: "text",
+      isEnabled: true,
+      organizationId: "org-ollama",
+      models: [],
+    });
+    mockOllamaList.mockResolvedValue({
+      models: [
+        { name: "deepseek-v4.1-flash:1017-cloud" },
+        { name: "gpt-5:120b-cloud" },
+        { name: "gemma" },
+      ],
+    });
+
+    await refreshModels("p-ollama");
+
+    const upserts = (prisma.providerModel.upsert as jest.Mock).mock.calls.map((c) => c[0]);
+    const variant = upserts.find((u) => u.create.name === "deepseek-v4.1-flash:1017-cloud");
+    const variant2 = upserts.find((u) => u.create.name === "gpt-5:120b-cloud");
+    const local = upserts.find((u) => u.create.name === "gemma");
+    expect(variant?.create.isLocal).toBe(false);
+    expect(variant?.update.isLocal).toBe(false);
+    expect(variant2?.create.isLocal).toBe(false);
+    expect(variant2?.update.isLocal).toBe(false);
+    expect(local?.create.isLocal).toBe(true);
+    expect(local?.update.isLocal).toBe(true);
+  });
+
   it("passes the short timeout option through to discovery", async () => {
     (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
       id: "p-ollama",

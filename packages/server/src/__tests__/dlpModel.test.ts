@@ -84,8 +84,10 @@ describe("classifyDlpModelCloud (D-03 single predicate)", () => {
     expect(classifyDlpModelCloud("ollama", "llama3.2", "http://192.168.1.10:11434")).toBe(false);
   });
 
-  it("classifies an ollama :cloud model as cloud even on a local URL", () => {
+  it("classifies an ollama :cloud/-cloud model as cloud even on a local URL", () => {
     expect(classifyDlpModelCloud("ollama", "qwen3:cloud", "http://localhost:11434")).toBe(true);
+    expect(classifyDlpModelCloud("ollama", "deepseek-v4.1-flash:1017-cloud", "http://localhost:11434")).toBe(true);
+    expect(classifyDlpModelCloud("ollama", "gpt-oss:120b-cloud", "http://ollama:11434")).toBe(true);
   });
 
   it("classifies an ollama model with a non-local baseUrl as cloud", () => {

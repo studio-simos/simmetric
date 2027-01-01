@@ -25,7 +25,7 @@ import { buildGeminiRequestBody, extractGeminiText } from "./geminiRequest";
 // (the ollama arm rides the client-method wrapper — one row per call).
 import { recordProviderCall } from "./privacyLedgerService";
 import type { AbortableAsyncIterator, ProgressResponse } from "ollama";
-import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, IMAGE_MAX_DISCOVERED_MODELS, IMAGE_MAX_RESPONSE_BYTES, IMAGE_ENGINES, type ProviderConfig, type ProviderType, type EndpointType, type ImageModelCatalogEntry } from "@simmetric-chat/shared";
+import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, IMAGE_MAX_DISCOVERED_MODELS, IMAGE_MAX_RESPONSE_BYTES, IMAGE_ENGINES, isCloudModelName, type ProviderConfig, type ProviderType, type EndpointType, type ImageModelCatalogEntry } from "@simmetric-chat/shared";
 // Phase 263 (F7): model discovery is egress too. The shared destination-keyed
 // guard runs before any dispatch so an air-gapped install cannot discover
 // models over the network while generation is already blocked.
@@ -444,7 +444,7 @@ async function discoverOllamaModels(
 ): Promise<DiscoveredModel[]> {
   const response = await getOllamaClient(baseUrl, { timeoutMs, apiKey: apiKey ?? undefined }).list();
   const models: Array<{ name: string }> = response.models || [];
-  return models.map((m) => ({ name: m.name, isLocal: !m.name.endsWith(":cloud") }));
+  return models.map((m) => ({ name: m.name, isLocal: !isCloudModelName(m.name) }));
 }
 
 async function discoverOpenAIModels(
