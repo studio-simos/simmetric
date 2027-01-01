@@ -176,10 +176,17 @@ test.describe("Phase 293 UAT — 320px visual backstops", () => {
   test("marketplace sections, badges, notes and chips do not overflow at 320px (de/ru/zh)", async ({
     adminPage: page,
   }) => {
+    // The catalog query key carries the resolved workspaceId: the page can
+    // first fetch under workspaceId=null, then refetch under the real id once
+    // the workspaces query settles (the skeleton replaces the sections during
+    // that flip). Record the scoped fetch so the loop waits for it to settle
+    // before counting headings.
+    let workspaceScopedCatalogFetched = false;
     await page.route("**/api/mcp-marketplace**", (route) => {
       const url = new URL(route.request().url());
       const tail = url.pathname.split("/mcp-marketplace")[1] ?? "";
       if (tail === "" || tail === "/") {
+        if (url.searchParams.has("workspaceId")) workspaceScopedCatalogFetched = true;
         void route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -199,12 +206,19 @@ test.describe("Phase 293 UAT — 320px visual backstops", () => {
     await page.setViewportSize({ width: 320, height: 700 });
 
     for (const lang of ["de", "ru", "zh"]) {
+      workspaceScopedCatalogFetched = false;
       await openLocalized(page, "/mcp-marketplace", lang);
 
       await page.locator("#marketplace-category-software-development").waitFor({
         state: "visible",
         timeout: 15000,
       });
+      // Wait for the workspace-scoped catalog fetch (see above) and a heading
+      // again, so the count below never races the skeleton flip.
+      await expect
+        .poll(() => workspaceScopedCatalogFetched, { timeout: 15000 })
+        .toBe(true);
+      await expect(page.locator("section h2").first()).toBeVisible({ timeout: 15000 });
       await expectNoDocumentOverflow(page);
 
       const headings = page.locator("section h2");
