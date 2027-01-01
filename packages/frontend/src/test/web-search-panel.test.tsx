@@ -195,6 +195,26 @@ describe("WebSearchPanel", () => {
     expect(screen.getByRole("combobox")).toHaveTextContent(/google/i);
   });
 
+  it("un provider sconosciuto si può correggere in SearXNG e la correzione viene salvata", async () => {
+    stubFetch({
+      entries: [
+        { key: "web_search_provider", value: "google" },
+        { key: "searxng_url", value: "" },
+      ],
+    });
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole("combobox"));
+    fireEvent.click(await screen.findByRole("option", { name: "SearXNG" }));
+    fireEvent.click(screen.getByRole("button", { name: "Salva" }));
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    const [, init] = puts()[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      configs: [{ key: "web_search_provider", value: "searxng" }],
+    });
+  });
+
   it("salvare manda solo le chiavi cambiate", async () => {
     stubFetch({
       entries: [

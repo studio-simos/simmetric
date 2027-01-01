@@ -59,7 +59,9 @@ export function WebSearchPanel() {
   const providerReadOnly = providerEntry?.readOnly ?? false;
   const urlReadOnly = urlEntry?.readOnly ?? false;
   const resolved = resolveSearchProvider(storedProvider);
-  const resolvedStored = resolved.kind === "known" ? resolved.provider : "searxng";
+  // Keep the raw stored value for the dirty check: collapsing an unknown value
+  // to "searxng" would hide a correction from that value back to SearXNG.
+  const storedProviderValue = resolved.kind === "known" ? resolved.provider : resolved.value;
 
   // The form holds a draft only once the reader has touched it: until then it
   // mirrors the server, so a refetch re-seeds it and typing is never wiped.
@@ -129,9 +131,10 @@ export function WebSearchPanel() {
   const searchProvider: SearchProvider = unknown.kind === "known" ? unknown.provider : "searxng";
 
   const dirty: { key: string; value: string }[] = [];
-  // Compare like with like: an empty stored value already means SearXNG, so it
-  // must not read as "the reader changed something" the moment the panel opens.
-  if (!providerReadOnly && searchProvider !== resolvedStored) {
+  // Compare against the raw stored value (an empty value already resolves to
+  // SearXNG), so an unknown stored provider is shown as unchanged until the
+  // reader corrects it — and the correction is then written.
+  if (!providerReadOnly && provider !== storedProviderValue) {
     dirty.push({ key: PROVIDER_KEY, value: searchProvider });
   }
   // An emptied field is a value too: it means "use the environment's URL".
