@@ -92,11 +92,13 @@ jest.mock("fs", () => {
 // preserves real call arity (a fixed-arity wrapper would pad two-argument
 // calls and hide the pre-fix branch).
 const mockAttachHoldToDocument = jest.fn();
+const mockReleaseIngestHold = jest.fn();
 
 jest.mock("../services/costQuotaService", () => ({
   __esModule: true,
   ...jest.requireActual("../services/costQuotaService"),
   attachHoldToDocument: (...args: unknown[]) => mockAttachHoldToDocument(...args),
+  releaseIngestHold: (...args: unknown[]) => mockReleaseIngestHold(...args),
 }));
 
 import fs from "fs";
@@ -311,6 +313,24 @@ describe("dispatchRagLeg non-blocking RAG ingest (audit fix)", () => {
     resolveForward();
     await Promise.resolve();
     mockedForward.mockImplementation(() => Promise.resolve());
+  });
+});
+
+// Audit fix: a pre-dispatch failure (e.g. a concurrent row-create error) must
+// release the reserved ingest holds instead of stranding them until the reaper.
+describe("dispatchRagLeg hold release on pre-dispatch failure (audit fix)", () => {
+  it("releases the reserved hold when the Document row cannot be created", async () => {
+    mockReleaseIngestHold.mockReset().mockResolvedValue(undefined);
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValue({ id: "ws-1", name: "WS" });
+    (mockPrisma.document.create as jest.Mock).mockRejectedValueOnce(new Error("unique race"));
+
+    const hold = { costHoldId: "cost-h", tokenHoldId: "tok-h", dispatchId: "d-1" };
+    await expect(dispatchRagLeg(draftFixture({ mimeType: "image/png", originalName: "scan.png" }), hold)).rejects.toThrow(
+      "unique race",
+    );
+
+    expect(mockReleaseIngestHold).toHaveBeenCalledTimes(1);
+    expect(mockReleaseIngestHold).toHaveBeenCalledWith(hold);
   });
 });
 

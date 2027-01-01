@@ -24,7 +24,7 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { forwardToCollector } from "../routes/documents";
 import { dispatchUploadToArchive } from "./archiveImportService";
-import { attachHoldToDocument, type QuotaHoldAttach } from "./costQuotaService";
+import { attachHoldToDocument, releaseIngestHold, type QuotaHoldAttach } from "./costQuotaService";
 import { createOcrJob, cancelOcrJob } from "./ocrJobService";
 import { resolveArchiveOrganizationId } from "./archiveOrg";
 import { getSetting } from "./systemConfigService";
@@ -226,7 +226,24 @@ function deriveDocType(originalName: string): string {
  * Re-throws on any error — `Promise.allSettled` in `dispatchUploadDraft`
  * isolates per-leg failure; do NOT swallow here.
  */
-export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach): Promise<{ ragJobId: string }> {
+interface RagPreparedDispatch {
+  documentId: string;
+  workspaceName: string;
+  embeddingModel: string;
+  ocrModel: string;
+  docType: string;
+}
+
+/**
+ * Pre-dispatch half of the RAG leg: resolve settings, create the pending
+ * Document row, attach the reserved holds and persist the draft↔document
+ * link. Any throw here leaves the ingest undispatched — `dispatchRagLeg`
+ * releases the reserved holds in that case.
+ */
+async function prepareRagDispatch(
+  draft: UploadDraft,
+  hold?: QuotaHoldAttach,
+): Promise<RagPreparedDispatch> {
   const workspace = await prisma.workspace.findUnique({
     where: { id: draft.workspaceId },
     select: { id: true, name: true },
@@ -271,10 +288,6 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
     },
   });
 
-  // Await (unlike the legacy fire-and-forget call site at documents.ts:352)
-  // so allSettled sees the leg's terminal state. forwardToCollector updates
-  // Document.status to "processing" / "failed" internally.
-  //
   // 260829-fty: `deleteSourceOnFailure: false` — the staged file is
   // DRAFT-OWNED (storage/uploads/drafts/<A5-prefix>); if the collector leg
   // fails, forwardToCollector's WR-02 cleanup must NOT unlink it, or every
@@ -311,6 +324,28 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
     data: { ragJobId: document.id, ragEnabled: true },
   });
 
+  return {
+    documentId: document.id,
+    workspaceName: workspace.name,
+    embeddingModel,
+    ocrModel,
+    docType,
+  };
+}
+
+export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach): Promise<{ ragJobId: string }> {
+  let prepared: RagPreparedDispatch;
+  try {
+    prepared = await prepareRagDispatch(draft, hold);
+  } catch (err: unknown) {
+    // Audit fix: a pre-dispatch failure (concurrent row-create error, DB
+    // failure, missing workspace) must release the reserved holds — otherwise
+    // the estimate is stranded until the TTL reaper.
+    if (hold) await releaseIngestHold(hold);
+    throw err;
+  }
+  const { documentId, workspaceName, embeddingModel, ocrModel, docType } = prepared;
+
   // Audit fix: the RAG ingest is fire-and-forget, like the direct-upload call
   // site (documents.ts). `forwardToCollector` owns its own failure handling
   // (marks the Document failed, cleans temp files) and never rejects; awaiting
@@ -318,11 +353,11 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
   // finished embedding (minutes for large files). The client polls
   // GET /api/uploads/pending for the derived leg status.
   void forwardToCollector(
-    document.id,
+    documentId,
     draft.filePath,
     draft.originalName,
     draft.workspaceId,
-    workspace.name,
+    workspaceName,
     embeddingModel,
     docType,
     ocrModel,
@@ -341,12 +376,12 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
   ).catch((err: unknown) => {
     logger.error("[uploadDraft] RAG leg dispatch failed", {
       draftId: draft.id,
-      documentId: document.id,
+      documentId,
       error: err instanceof Error ? err.message : String(err),
     });
   });
 
-  return { ragJobId: document.id };
+  return { ragJobId: documentId };
 }
 
 /**
