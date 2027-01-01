@@ -432,10 +432,11 @@ added in this phase.
 - **Commands** (runbook-like, no secret values):
 
 ```bash
-# Start the pinned Ollama container on 11434.
-docker run --rm -d --name ollama-optin -p 11434:11434 ollama/ollama:0.40.26
+# Start the pinned Ollama container on loopback only (never 0.0.0.0 — the
+# Ollama daemon has no authentication).
+docker run --rm -d --name ollama-optin -p 127.0.0.1:11434:11434 ollama/ollama:0.40.26
 # Optional digest pin (linux/amd64):
-# docker run --rm -d --name ollama-optin -p 11434:11434 \
+# docker run --rm -d --name ollama-optin -p 127.0.0.1:11434:11434 \
 #   ollama/ollama@sha256:e9bc8a42cd42adeb2b53c7d8d0da89044b8f70e4a77980a6cf8093d0f61a96d0
 
 # Pull the models into the daemon.
@@ -444,7 +445,7 @@ docker exec ollama-optin ollama pull glm-ocr:latest
 
 # Export both gate variables.
 export RUN_OLLAMA_INTEGRATION=1
-export OLLAMA_BASE_URL=http://localhost:11434
+export OLLAMA_BASE_URL=http://127.0.0.1:11434
 
 # Native tool-calls suite (real PostgreSQL via jest.config.integration.js).
 pnpm --filter server exec jest --config jest.config.integration.js --forceExit \
@@ -454,6 +455,9 @@ pnpm --filter server exec jest --config jest.config.integration.js --forceExit \
 pnpm --filter server exec jest --config jest.config.integration-nodb.js \
   --cacheDirectory .jest-cache/server-nodb \
   -- src/__tests__/ocrReliability.integration.test.ts
+
+# Teardown when done (--rm removes the container and releases the port).
+docker stop ollama-optin
 ```
 
 - **Costs and times**: a bounded 30 s daemon probe, 45 s per native-tool
