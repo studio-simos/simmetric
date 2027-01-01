@@ -83,6 +83,7 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
 
 jest.mock("../services/oauthProviderRegistry", () => ({
   resolveProvider: jest.fn(),
+  hasRowOAuthClientCredentials: jest.fn(() => false),
 }));
 
 // Conditional auth middleware: supports admin and non-admin tokens
@@ -136,6 +137,7 @@ import { connectMCPServer, disconnectMCPServer, testMCPServerConnection } from "
 import { unregisterSkillsForConnection } from "../agent/skills";
 import { logEvent } from "../services/eventLogService";
 import { createPinnedMcpProbeTarget } from "../services/mcpProbe";
+import { hasRowOAuthClientCredentials } from "../services/oauthProviderRegistry";
 
 const app = createApp();
 
@@ -154,7 +156,9 @@ const mockCatalogEntry = {
   transportType: "sse",
   headers: '{"X-Api-Key":"my-secret-token"}',
   description: "An example MCP server for testing",
-  category: "utilities",
+  category: "other",
+  availabilityStatus: "available",
+  availabilityNote: null,
   version: "1.0.0",
   author: "Test Author",
   verified: false,
@@ -174,6 +178,10 @@ const mockConnection = {
   lastSyncAt: null,
   catalogEntryId: "550e8400-e29b-41d4-a716-446655440001",
   source: "marketplace",
+  authType: "none",
+  oauthProvider: null,
+  oauthClientId: null,
+  oauthClientSecretEncrypted: null,
   createdAt: new Date("2026-01-01T00:00:00.000Z"),
   updatedAt: new Date("2026-01-01T00:00:00.000Z"),
 };
@@ -1566,3 +1574,248 @@ describe("POST /api/mcp-marketplace/:entryId/test", () => {
 //
 // No new code is needed for MCP-04 -- the marketplace install/uninstall
 // endpoints complement but do not replace the toggle functionality.
+
+// ====================================================================
+// Phase 293 (MCP-03, D-14, T-293-07): honest availability gate on install
+// ====================================================================
+
+describe("Phase 293 — availability gate on POST /:entryId/install", () => {
+  const installUrl = "/api/mcp-marketplace/550e8400-e29b-41d4-a716-446655440001/install";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("returns 409 provider_unavailable with the stored note and creates nothing", async () => {
+    const note =
+      "Booking.com's MCP server is available only to approved Demand API partners.";
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue({
+      ...mockCatalogEntry,
+      availabilityStatus: "partner_gated",
+      availabilityNote: note,
+    });
+
+    const res = await request(app)
+      .post(installUrl)
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: note, code: "provider_unavailable" });
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+    // Gate runs before the duplicate lookup.
+    expect(prisma.mCPConnection.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("returns the fixed fallback message when the entry has no availabilityNote", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue({
+      ...mockCatalogEntry,
+      availabilityStatus: "unavailable",
+      availabilityNote: null,
+    });
+
+    const res = await request(app)
+      .post(installUrl)
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "This provider is not available for installation yet.",
+      code: "provider_unavailable",
+    });
+  });
+
+  it.each(["partner_gated", "self_hosted", "unavailable"])(
+    "refuses a %s entry with 409 provider_unavailable",
+    async (status) => {
+      (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue({
+        ...mockCatalogEntry,
+        availabilityStatus: status,
+        availabilityNote: "Not installable right now.",
+      });
+
+      const res = await request(app)
+        .post(installUrl)
+        .set(adminAuth())
+        .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("provider_unavailable");
+      expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("answers the availability 409 BEFORE the static-credential check", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue({
+      ...mockCatalogEntry,
+      authType: "static",
+      availabilityStatus: "partner_gated",
+      availabilityNote: "Partner access required.",
+    });
+
+    const res = await request(app)
+      .post(installUrl)
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "Partner access required.",
+      code: "provider_unavailable",
+    });
+    expect(prisma.mCPConnection.findFirst).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
+
+  it("answers the availability 409 BEFORE the duplicate-install check", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue({
+      ...mockCatalogEntry,
+      availabilityStatus: "self_hosted",
+      availabilityNote: "Self-hosted only.",
+    });
+    (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .post(installUrl)
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "Self-hosted only.",
+      code: "provider_unavailable",
+    });
+    expect(prisma.mCPConnection.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("still installs an available entry (201)", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue({
+      ...mockCatalogEntry,
+      availabilityStatus: "available",
+      availabilityNote: null,
+    });
+    (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .post(installUrl)
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+    expect(res.status).toBe(201);
+    expect(prisma.mCPConnection.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ====================================================================
+// Phase 293 (MCP-01 D-05 / MCP-03 D-19, T-293-09): install 201 leak pin
+// ====================================================================
+
+describe("Phase 293 — install 201 response exposes no credential columns", () => {
+  const installUrl = "/api/mcp-marketplace/550e8400-e29b-41d4-a716-446655440001/install";
+  const SECRET_SENTINEL = "SENTINEL_OAUTH_CLIENT_SECRET_CIPHERTEXT";
+  const CRED_SENTINEL = "SENTINEL_CREDENTIALS_CIPHERTEXT";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("strips oauthClientSecretEncrypted and returns booleans only", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue({
+      ...mockCatalogEntry,
+      authType: "oauth",
+      oauthProvider: "google",
+    });
+    (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      authType: "oauth",
+      oauthProvider: "google",
+      oauthStatus: "none",
+      oauthClientId: "row-client-id.apps.googleusercontent.com",
+      oauthClientSecretEncrypted: SECRET_SENTINEL,
+      credentialsEncrypted: CRED_SENTINEL,
+    });
+    (hasRowOAuthClientCredentials as jest.Mock).mockReturnValueOnce(true);
+
+    const res = await request(app)
+      .post(installUrl)
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+    expect(res.status).toBe(201);
+    expect("oauthClientSecretEncrypted" in res.body).toBe(false);
+    expect("credentialsEncrypted" in res.body).toBe(false);
+    expect(JSON.stringify(res.body)).not.toContain(SECRET_SENTINEL);
+    expect(JSON.stringify(res.body)).not.toContain(CRED_SENTINEL);
+    expect(res.body.hasOAuthClientSecret).toBe(true);
+    expect(res.body.clientConfigured).toBe(true);
+    expect(res.body.hasCredential).toBe(true);
+    expect(hasRowOAuthClientCredentials).toHaveBeenCalledWith("google", {
+      oauthClientId: "row-client-id.apps.googleusercontent.com",
+      oauthClientSecretEncrypted: SECRET_SENTINEL,
+    });
+  });
+
+  it("returns false booleans when no per-connection credentials exist", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue(mockCatalogEntry);
+    (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .post(installUrl)
+      .set(adminAuth())
+      .send({ workspaceId: "550e8400-e29b-41d4-a716-446655440003" });
+
+    expect(res.status).toBe(201);
+    expect(res.body.hasOAuthClientSecret).toBe(false);
+    expect(res.body.clientConfigured).toBe(false);
+    expect(res.body.hasCredential).toBe(false);
+    expect("oauthClientSecretEncrypted" in res.body).toBe(false);
+  });
+});
+
+// ====================================================================
+// Phase 293 (MCP-03 D-17): availability fields on GET list/detail
+// ====================================================================
+
+describe("Phase 293 — GET list/detail carry availability fields without secrets", () => {
+  const entryWithAvailability = {
+    ...mockCatalogEntry,
+    availabilityStatus: "partner_gated",
+    availabilityNote: "Partner access required.",
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("GET / exposes availabilityStatus/availabilityNote and no credential columns", async () => {
+    (prisma.mcpCatalogEntry.findMany as jest.Mock).mockResolvedValue([entryWithAvailability]);
+
+    const res = await request(app)
+      .get("/api/mcp-marketplace")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].availabilityStatus).toBe("partner_gated");
+    expect(res.body[0].availabilityNote).toBe("Partner access required.");
+    expect("oauthClientSecretEncrypted" in res.body[0]).toBe(false);
+    expect("credentialsEncrypted" in res.body[0]).toBe(false);
+  });
+
+  it("GET /:entryId exposes availabilityStatus/availabilityNote and no credential columns", async () => {
+    (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue(entryWithAvailability);
+
+    const res = await request(app)
+      .get(`/api/mcp-marketplace/${mockCatalogEntry.id}`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.availabilityStatus).toBe("partner_gated");
+    expect(res.body.availabilityNote).toBe("Partner access required.");
+    expect("oauthClientSecretEncrypted" in res.body).toBe(false);
+    expect("credentialsEncrypted" in res.body).toBe(false);
+  });
+});

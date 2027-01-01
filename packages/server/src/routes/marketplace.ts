@@ -30,6 +30,9 @@ import { createPinnedMcpProbeTarget, redactProbeError, type PinnedMcpProbeTarget
 // quick 261117-stu: a static entry's install credential is encrypted before it
 // reaches the row; the plaintext is never stored or returned.
 import { encrypt } from "../services/encryptionService";
+// Phase 293 (MCP-01 D-05 / MCP-03 D-19): row-aware client-configured boolean
+// for the install 201 projection (never exposes the secret).
+import { hasRowOAuthClientCredentials } from "../services/oauthProviderRegistry";
 
 const router = Router();
 
@@ -332,6 +335,20 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
       return;
     }
 
+    // Phase 293 (MCP-03, D-14, T-293-07): honest availability gate. It runs
+    // BEFORE the static-credential and duplicate checks so a non-available
+    // entry always answers the honest 409 regardless of credential/duplicate
+    // input; the flat { error, code } body is parsed by the frontend ApiError.
+    if (catalogEntry.availabilityStatus !== "available") {
+      res.status(409).json({
+        error:
+          catalogEntry.availabilityNote ??
+          "This provider is not available for installation yet.",
+        code: "provider_unavailable",
+      });
+      return;
+    }
+
     // quick 261117-stu: a static entry requires the write-only credential; a
     // credential on a non-static entry is spurious (rejected, never silently
     // ignored). The value is encrypted below and never echoed.
@@ -473,12 +490,27 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
     // asserts BOTH the connection-list AND the install response). The
     // non-secret oauth badge fields (authType/oauthStatus/oauthProvider)
     // stay — the UI renders from them.
-    const { credentialsEncrypted: _ce, oauthError: _oe, ...connectionPublic } = connection;
+    const {
+      credentialsEncrypted: _ce,
+      oauthClientSecretEncrypted: _ose,
+      oauthError: _oe,
+      ...connectionPublic
+    } = connection;
     res.status(201).json({
       ...connectionPublic,
       headers: JSON.parse(connection.headers),
       // quick 261117-stu: the only credential-derived response field.
       hasCredential: Boolean(connection.credentialsEncrypted),
+      // Phase 293 (MCP-01 D-05 / MCP-03 D-19, T-293-09): booleans only — the
+      // encrypted per-connection client secret never leaves the server.
+      hasOAuthClientSecret: typeof _ose === "string" && _ose.length > 0,
+      clientConfigured: hasRowOAuthClientCredentials(
+        connection.oauthProvider ?? "",
+        {
+          oauthClientId: connection.oauthClientId,
+          oauthClientSecretEncrypted: _ose,
+        },
+      ),
     });
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
