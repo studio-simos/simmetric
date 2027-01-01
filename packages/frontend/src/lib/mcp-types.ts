@@ -81,6 +81,10 @@ export interface McpConnection {
   oauthErrorSummary: string | null;
   tokenExpiresAt: string | null;
   oauthScopes: string[];
+  /** Phase 293 (MCP-01, D-05): non-secret per-connection client projection. */
+  oauthClientId: string | null;
+  clientConfigured: boolean;
+  hasOAuthClientSecret: boolean;
   updatedAt: string | null;
 }
 
@@ -107,6 +111,11 @@ export interface McpConnectionInput {
   /** Phase 270 (D-09): OAuth provider and space-separated scopes. */
   oauthProvider?: string;
   oauthScopes?: string;
+  /** Phase 293 (MCP-01, D-06): per-connection OAuth client credentials. */
+  oauthClientId?: string;
+  /** Write-only: an omitted/empty secret keeps the stored blob. */
+  oauthClientSecret?: string;
+  clearOAuthClientCredentials?: boolean;
 }
 
 export interface McpUpdateInput extends McpConnectionInput {
@@ -125,6 +134,8 @@ export interface McpTestResult {
 export interface McpOauthProviderReadiness {
   id: string;
   configured: boolean;
+  /** Phase 293 (MCP-02, D-09): public clients (`tokenAuthMethod: "none"`) need only a client id. */
+  requiresSecret?: boolean;
 }
 
 export interface McpOauthProvidersResponse {

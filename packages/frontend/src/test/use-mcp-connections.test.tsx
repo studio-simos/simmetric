@@ -95,6 +95,9 @@ const baseConnection: McpConnection = {
   oauthErrorSummary: null,
   tokenExpiresAt: null,
   oauthScopes: [],
+  oauthClientId: null,
+  clientConfigured: false,
+  hasOAuthClientSecret: false,
   updatedAt: "2026-12-15T12:00:00.000Z",
 };
 

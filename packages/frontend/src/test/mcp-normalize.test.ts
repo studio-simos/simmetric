@@ -57,6 +57,9 @@ describe("normalizeMcpConnection", () => {
       oauthErrorSummary: null,
       tokenExpiresAt: null,
       oauthScopes: [],
+      oauthClientId: null,
+      clientConfigured: false,
+      hasOAuthClientSecret: false,
       updatedAt: null,
     });
   });
@@ -248,6 +251,53 @@ describe("normalizeMcpConnection", () => {
     expect(normalized && "hintKey" in normalized).toBe(false);
     expect(normalized && "rawError" in normalized).toBe(false);
   });
+
+  // Phase 293 (MCP-01, D-05): non-secret per-connection credential projection.
+  it("legge oauthClientId trimato e i booleani solo su true letterale", () => {
+    const configured = normalizeMcpConnection({
+      ...row,
+      authType: "oauth",
+      oauthClientId: "  client-abc  ",
+      clientConfigured: true,
+      hasOAuthClientSecret: true,
+    });
+    expect(configured?.oauthClientId).toBe("client-abc");
+    expect(configured?.clientConfigured).toBe(true);
+    expect(configured?.hasOAuthClientSecret).toBe(true);
+
+    const empty = normalizeMcpConnection({
+      ...row,
+      oauthClientId: "   ",
+      clientConfigured: "yes",
+      hasOAuthClientSecret: 1,
+    });
+    expect(empty?.oauthClientId).toBeNull();
+    expect(empty?.clientConfigured).toBe(false);
+    expect(empty?.hasOAuthClientSecret).toBe(false);
+    expect(normalizeMcpConnection({ ...row, oauthClientId: 42 })?.oauthClientId).toBeNull();
+  });
+
+  it("non copia mai il segreto client né il blob cifrato", () => {
+    const normalized = normalizeMcpConnection({
+      ...row,
+      authType: "oauth",
+      oauthClientId: "client-abc",
+      clientConfigured: true,
+      hasOAuthClientSecret: true,
+      oauthClientSecret: "SENTINEL-CLIENT-SECRET",
+      oauthClientSecretEncrypted: "iv:tag:client-secret-blob",
+      unknownKey: "ignored",
+    });
+    expect(normalized).not.toBeNull();
+    const serialized = JSON.stringify(normalized);
+    expect(serialized).not.toContain("SENTINEL-CLIENT-SECRET");
+    expect(serialized).not.toContain("client-secret-blob");
+    expect(serialized).not.toContain("oauthClientSecret");
+    expect(serialized).not.toContain("oauthClientSecretEncrypted");
+    expect(normalized && "oauthClientSecret" in normalized).toBe(false);
+    expect(normalized && "oauthClientSecretEncrypted" in normalized).toBe(false);
+    expect(normalized && "unknownKey" in normalized).toBe(false);
+  });
 });
 
 describe("normalizeMcpOauthProviders", () => {
@@ -272,8 +322,8 @@ describe("normalizeMcpOauthProviders", () => {
 
     expect(result).toEqual({
       providers: [
-        { id: "google", configured: true },
-        { id: "microsoft", configured: false },
+        { id: "google", configured: true, requiresSecret: true },
+        { id: "microsoft", configured: false, requiresSecret: true },
       ],
       scopeOptions: {
         google: ["scope.one", "scope.two"],
@@ -300,6 +350,28 @@ describe("normalizeMcpOauthProviders", () => {
     expect(
       normalizeMcpOauthProviders({ desktop: { redirectUriConfigured: "yes" } }).desktop,
     ).toEqual({ redirectUriConfigured: false });
+  });
+
+  // Phase 293 (MCP-02, D-09): requiresSecret passes through when boolean and
+  // defaults to true (fail-safe) when missing or non-boolean.
+  it("copia requiresSecret solo quando booleano e default a true", () => {
+    const result = normalizeMcpOauthProviders({
+      providers: [
+        { id: "google", configured: true, requiresSecret: true },
+        { id: "slack_mcp", configured: false, requiresSecret: false },
+        { id: "dropbox", configured: true },
+        { id: "zoom", configured: true, requiresSecret: "false" },
+        { id: "canva", configured: true, requiresSecret: 0 },
+      ],
+      scopeOptions: {},
+    });
+    expect(result.providers).toEqual([
+      { id: "google", configured: true, requiresSecret: true },
+      { id: "slack_mcp", configured: false, requiresSecret: false },
+      { id: "dropbox", configured: true, requiresSecret: true },
+      { id: "zoom", configured: true, requiresSecret: true },
+      { id: "canva", configured: true, requiresSecret: true },
+    ]);
   });
 });
 

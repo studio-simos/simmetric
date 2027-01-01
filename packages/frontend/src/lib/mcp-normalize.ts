@@ -129,6 +129,12 @@ export function normalizeMcpConnection(raw: unknown): McpConnection | null {
     oauthErrorSummary: asErrorSummary(record["oauthErrorSummary"]),
     tokenExpiresAt: asTimestamp(record["tokenExpiresAt"]),
     oauthScopes: asScopes(record["oauthScopes"]),
+    // Phase 293 (MCP-01, D-05): non-secret per-connection client projection.
+    // Only the client id (trimmed) and literal-true booleans survive; the
+    // secret and its encrypted blob are never copied.
+    oauthClientId: asString(record["oauthClientId"]),
+    clientConfigured: record["clientConfigured"] === true,
+    hasOAuthClientSecret: record["hasOAuthClientSecret"] === true,
     updatedAt: asTimestamp(record["updatedAt"]),
   };
 }
@@ -203,7 +209,12 @@ export function normalizeMcpOauthProviders(raw: unknown): McpOauthProvidersRespo
       if (!provider) continue;
       const id = asString(provider["id"]);
       if (id && typeof provider["configured"] === "boolean") {
-        providers.push({ id, configured: provider["configured"] });
+        // Phase 293 (MCP-02, D-09): requiresSecret is additive; a missing or
+        // non-boolean value defaults to true (fail-safe: an unreadable payload
+        // requires a secret).
+        const requiresSecret =
+          typeof provider["requiresSecret"] === "boolean" ? provider["requiresSecret"] : true;
+        providers.push({ id, configured: provider["configured"], requiresSecret });
       }
     }
   }
