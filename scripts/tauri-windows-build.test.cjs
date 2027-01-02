@@ -459,7 +459,7 @@ try {
     );
     assert.match(
       publish,
-      /sha256sum \*\.deb \*\.AppImage \*\.exe(?: \*\.dmg)? > SHA256SUMS/,
+      /sha256sum \.\/\*\.deb \.\/\*\.AppImage \.\/\*\.exe(?: \.\/\*\.dmg)? > SHA256SUMS/,
       'tauri-bundles-publish must combine the checksums into dist/SHA256SUMS (macOS dmgs optional)',
     );
     assert.match(

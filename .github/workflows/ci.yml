@@ -748,7 +748,7 @@ jobs:
       - name: Assert the pgvector service is really usable
         working-directory: packages/collector
         run: |
-          node -e '
+          node <<'NODE'
             const { Pool } = require("pg");
             const pool = new Pool({ connectionString: process.env.PGVECTOR_TEST_URL, connectionTimeoutMillis: 5000 });
             pool.query("CREATE EXTENSION IF NOT EXISTS vector")
@@ -759,7 +759,7 @@ jobs:
               })
               .catch((e) => { console.log(`::error::pgvector probe failed: ${e.message}`); process.exit(1); })
               .finally(() => pool.end());
-          '
+          NODE
       - name: Collector integration suites (pgvector on 5433)
         run: pnpm --filter collector test:integration
     env:
@@ -1641,7 +1641,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
-          INSTALLER=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n 1)
+          INSTALLER=$(find src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*-setup.exe' | sort | head -n 1)
           case "$(basename "$INSTALLER")" in
             *"$VERSION"*) echo "installer $(basename "$INSTALLER") carries version $VERSION" ;;
             *) echo "::error::$(basename "$INSTALLER") does not carry the package version $VERSION"; exit 1 ;;
@@ -1657,7 +1657,7 @@ jobs:
             safe=$(printf '%s' "$f" | tr ' ' '.')
             [ "$f" = "$safe" ] || mv -- "$f" "$safe"
           done
-          sha256sum *-setup.exe > SHA256SUMS
+          sha256sum ./*-setup.exe > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: tauri-windows-bundles
@@ -1785,7 +1785,7 @@ jobs:
             echo "::error::Info.plist version $PLIST_VERSION does not match package version $VERSION"
             exit 1
           fi
-          DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)
+          DMG=$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | sort | head -n 1)
           case "$(basename "$DMG")" in
             *"$VERSION"*) echo "dmg $(basename "$DMG") carries version $VERSION" ;;
             *) echo "::error::$(basename "$DMG") does not carry the package version $VERSION"; exit 1 ;;
@@ -1802,7 +1802,7 @@ jobs:
             safe=$(printf '%s' "$f" | tr ' ' '.')
             [ "$f" = "$safe" ] || mv -- "$f" "$safe"
           done
-          sha256sum *.dmg > SHA256SUMS
+          sha256sum ./*.dmg > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: tauri-macos-bundles-${{ matrix.arch }}

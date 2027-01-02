@@ -652,7 +652,7 @@ try {
     );
     assert.match(
       publish,
-      /sha256sum \*\.deb \*\.AppImage \*\.exe \*\.dmg > SHA256SUMS/,
+      /sha256sum \.\/\*\.deb \.\/\*\.AppImage \.\/\*\.exe \.\/\*\.dmg > SHA256SUMS/,
       'tauri-bundles-publish checksums must include *.dmg',
     );
     assert.match(
@@ -1085,7 +1085,7 @@ try {
       'tauri-bundles-publish must keep staging the Windows installer',
     );
     assert.ok(
-      publish.includes('sha256sum *.deb *.AppImage *.exe *.dmg > SHA256SUMS'),
+      publish.includes('sha256sum ./*.deb ./*.AppImage ./*.exe ./*.dmg > SHA256SUMS'),
       'tauri-bundles-publish must keep the combined SHA256SUMS including *.exe',
     );
     assert.match(

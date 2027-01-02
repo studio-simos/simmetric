@@ -597,7 +597,7 @@ tests.push([
     )
     assert.match(
       job,
-      /sha256sum\s+\*\.deb\s+\*\.AppImage/,
+      /sha256sum\s+\.\/\*\.deb\s+\.\/\*\.AppImage/,
       'checksums must hash the staged asset files the publish job uploads'
     )
     assert.match(

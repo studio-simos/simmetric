@@ -49,6 +49,7 @@ jobs:
         env:
           TAG_VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          TAG_VERSION="${TAG_VERSION:?TAG_VERSION env is required}"
           PKG_VERSION=$(jq -r '.version' package.json)
           # D-01: compare major.minor components only — a two-part tag (v1.5)
           # must match a three-part package.json version (1.5.0). Mirrors
@@ -213,9 +214,11 @@ jobs:
         run: |
           OWNER=$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
           IMAGE="$MATRIX_IMAGE"
-          echo "image-lower=ghcr.io/${OWNER}/${IMAGE}" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "image-lower=ghcr.io/${OWNER}/${IMAGE}"
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and push image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
@@ -439,8 +442,8 @@ jobs:
         env:
           VERSION: ${{ needs.github-release.outputs.version }}
         run: |
-          DEB=$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)
-          APP=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
+          DEB=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | sort | head -n 1)
+          APP=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | sort | head -n 1)
           for f in "$DEB" "$APP"; do
             case "$(basename "$f")" in
               *"$VERSION"*) ;;
@@ -461,7 +464,7 @@ jobs:
             safe=$(printf '%s' "$f" | tr ' ' '.')
             [ "$f" = "$safe" ] || mv -- "$f" "$safe"
           done
-          sha256sum *.deb *.AppImage > SHA256SUMS
+          sha256sum ./*.deb ./*.AppImage > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: tauri-linux-bundles
@@ -571,7 +574,7 @@ jobs:
           VERSION: ${{ needs.github-release.outputs.version }}
         run: |
           set -euo pipefail
-          INSTALLER=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n 1)
+          INSTALLER=$(find src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*-setup.exe' | sort | head -n 1)
           case "$(basename "$INSTALLER")" in
             *"$VERSION"*) echo "installer $(basename "$INSTALLER") carries release version $VERSION" ;;
             *) echo "::error::$(basename "$INSTALLER") does not carry the release version $VERSION"; exit 1 ;;
@@ -597,7 +600,7 @@ jobs:
           else
             echo "ARTIFACT_LABEL=signed"
           fi
-          sha256sum *-setup.exe > SHA256SUMS
+          sha256sum ./*-setup.exe > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: tauri-windows-bundles
@@ -728,7 +731,13 @@ jobs:
             security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
             security import "$CERT_P12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
-            security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+            # Keep the existing user keychain list as an array (bash 3.2 on
+            # macOS runners has no mapfile); no word splitting on spaces.
+            EXISTING_KEYCHAINS=()
+            while IFS= read -r kc; do
+              if [ -n "$kc" ]; then EXISTING_KEYCHAINS+=("$kc"); fi
+            done < <(security list-keychains -d user | tr -d '"')
+            security list-keychains -d user -s "$KEYCHAIN" "${EXISTING_KEYCHAINS[@]}"
             security find-identity -v -p codesigning "$KEYCHAIN"
             # Inside-out: dylibs/.node bundles first, executables after with
             # entitlements; any non-zero codesign fails closed before build.
@@ -755,7 +764,7 @@ jobs:
             echo "::error::Info.plist version $PLIST_VERSION does not match the release version $VERSION"
             exit 1
           fi
-          DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)
+          DMG=$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | sort | head -n 1)
           case "$(basename "$DMG")" in
             *"$VERSION"*) echo "dmg $(basename "$DMG") carries the release version $VERSION" ;;
             *) echo "::error::$(basename "$DMG") does not carry the release version $VERSION"; exit 1 ;;
@@ -786,7 +795,7 @@ jobs:
             safe=$(printf '%s' "$f" | tr ' ' '.')
             [ "$f" = "$safe" ] || mv -- "$f" "$safe"
           done
-          sha256sum *.dmg > SHA256SUMS
+          sha256sum ./*.dmg > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: tauri-macos-bundles-${{ matrix.arch }}
@@ -848,7 +857,7 @@ jobs:
             rm -f dist/UNSIGNED.txt
           fi
           cd dist
-          sha256sum *.deb *.AppImage *.exe *.dmg > SHA256SUMS
+          sha256sum ./*.deb ./*.AppImage ./*.exe ./*.dmg > SHA256SUMS
           if [ -f UNSIGNED.txt ]; then
             sha256sum UNSIGNED.txt >> SHA256SUMS
           fi
