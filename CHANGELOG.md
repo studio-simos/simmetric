@@ -22,6 +22,8 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+## [v0.42.1] — 2027-01-02
+
 ### Changed
 - **CI workflow scripts are shellcheck-clean.** `ci.yml` and `release.yml` now use `find | sort | head` instead of `ls | head`, `./`-prefixed globs for the `sha256sum` asset lists, a quoted heredoc for the inline pgvector probe, grouped `$GITHUB_OUTPUT` writes, an explicit `TAG_VERSION` env assertion, and a bash-3.2-compatible array loop for the macOS keychain list, so the local pre-push `actionlint` step passes.
 
