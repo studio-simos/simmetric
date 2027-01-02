@@ -1,0 +1,16 @@
+# ============================================================
+# SearXNG — pinned upstream image with the repo-versioned config baked in
+# ============================================================
+# Used by docker/docker-compose.coolify.yml. The stock compose bind-mounts
+# docker/searxng/settings.yml + docker/searxng/limiter.toml read-only into
+# /etc/searxng (correct when compose runs from a repo checkout). Coolify's
+# file-copy of bind-mount sources is unreliable (same incident class as the
+# nginx.coolify.conf file mount: a missing source path is auto-created as a
+# DIRECTORY and SearXNG crash-loops with '"/etc/searxng/settings.yml" is a
+# directory'), so the Coolify compose builds this derived image instead: the
+# two tracked files stay the single source of truth and are COPYed in at
+# build time from the same `context: ..` (clone root) used by the four
+# application images.
+FROM searxng/searxng:2026.12.29-66aa12c6f
+COPY docker/searxng/settings.yml /etc/searxng/settings.yml
+COPY docker/searxng/limiter.toml /etc/searxng/limiter.toml

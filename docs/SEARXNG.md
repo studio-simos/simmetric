@@ -34,9 +34,15 @@ compose network only; it is never published to the host or to the internet.
 
 The SearXNG service is defined in both compose files:
 
-- `docker/docker-compose.yml` — stock multi-container deployment.
-- `docker/docker-compose.coolify.yml` — Coolify deployment (same image and
-  versioned config, mounted relative to `docker/`).
+- `docker/docker-compose.yml` — stock multi-container deployment: the pinned
+  upstream image plus read-only bind mounts of `docker/searxng/{settings.yml,limiter.toml}`.
+- `docker/docker-compose.coolify.yml` — Coolify deployment: builds a derived
+  image (`docker/Dockerfile.searxng`, `FROM searxng/searxng:2026.12.29-66aa12c6f`)
+  with the same two versioned files baked into `/etc/searxng/` at build time —
+  **no bind mount**. Coolify's file-copy of bind-mount sources is unreliable
+  (a missing relative source is auto-created as a **directory**, which makes
+  SearXNG crash-loop with `"/etc/searxng/settings.yml" is a directory`; same
+  incident class as the `nginx.coolify.conf` file mount).
 
 Key properties of the service:
 
@@ -44,8 +50,8 @@ Key properties of the service:
 |---|---|
 | Image | `searxng/searxng:2026.12.29-66aa12c6f` (pinned tag, never `:latest`) |
 | Exposure | `expose: "8080"` only — no `ports:`, no public domain |
-| Settings file | `./searxng/settings.yml:/etc/searxng/settings.yml:ro` |
-| Limiter file | `./searxng/limiter.toml:/etc/searxng/limiter.toml:ro` |
+| Settings file | stock: `./searxng/settings.yml:/etc/searxng/settings.yml:ro` · Coolify: baked into the derived image (`docker/Dockerfile.searxng`) |
+| Limiter file | stock: `./searxng/limiter.toml:/etc/searxng/limiter.toml:ro` · Coolify: baked into the derived image (`docker/Dockerfile.searxng`) |
 | Cache volume | `searxng-data:/var/cache/searxng` |
 | Secret | bare `SEARXNG_SECRET` passthrough (Section 4) |
 | Healthcheck | `wget --spider http://localhost:8080/healthz` |
@@ -54,10 +60,11 @@ Key properties of the service:
 What changed from the legacy layout:
 
 - **Configuration is now versioned in the repository.** The authoritative files
-  are `docker/searxng/settings.yml` and `docker/searxng/limiter.toml`. They are
-  bind-mounted **read-only** into `/etc/searxng/`, so the configuration is
-  reviewable in git and survives redeploys and image upgrades without manual
-  copies or `docker cp`.
+  are `docker/searxng/settings.yml` and `docker/searxng/limiter.toml`. The stock
+  compose bind-mounts them **read-only** into `/etc/searxng/`; the Coolify
+  compose bakes the same files into the derived image (Dockerfile.searxng) at
+  build time. Either way the configuration is reviewable in git and survives
+  redeploys and image upgrades without manual copies or `docker cp`.
 - **The legacy `searxng-config` named volume is no longer mounted.** If an older
   deployment created it with an operator-typed `settings.yml` (and possibly a
   generated secret), the volume is left untouched and preserved — it is not
@@ -76,7 +83,8 @@ What changed from the legacy layout:
 
 ## 3. Configuration
 
-`docker/searxng/settings.yml` is mounted read-only at `/etc/searxng/settings.yml`.
+`docker/searxng/settings.yml` is mounted read-only at `/etc/searxng/settings.yml`
+(stock compose) or baked at the same path into the Coolify derived image.
 It contains no real secrets. The effective settings:
 
 - `use_default_settings: true` — start from SearXNG's upstream defaults and
@@ -245,6 +253,14 @@ compose invocation; omit it if you invoke compose another way).
 
 Notes:
 
+- **`cp: '/etc/searxng/settings.yml' is a directory` / `is not a valid file`,
+  container in crash-loop** — the bind-mount source path did not exist on the
+  host (Docker auto-creates a directory at a missing bind source; Coolify's
+  file-copy of bind-mount sources makes this reproducible). The Coolify compose
+  therefore uses the derived image with no bind mount: rebuild/redeploy
+  `searxng` with `docker/docker-compose.coolify.yml`. On the stock compose,
+  run it from the repository root (`-f docker/docker-compose.yml`) so the
+  relative `./searxng/*` sources resolve to the tracked files.
 - On hosts where file ownership warnings from the container entrypoint are
   emitted for the read-only mounts, set `FORCE_OWNERSHIP=false` in the `searxng`
   service environment; the read-only bind mounts themselves are the intended
@@ -299,10 +315,14 @@ docker run --rm \
    cp -a "$HOME/backups/searxng-YYYY-MM-DD/." docker/searxng/
    ```
 
-2. Recreate the service so it reloads the files:
+2. Recreate the service so it reloads the files. Stock compose picks the files
+   up from the bind mount; the Coolify derived image must be **rebuilt** because
+   the files are baked in at build time:
 
    ```bash
    docker compose --env-file .env -f docker/docker-compose.yml up -d searxng
+   # Coolify compose (baked image): rebuild + recreate
+   docker compose --env-file .env -f docker/docker-compose.coolify.yml up -d --build searxng
    ```
 
 3. Verify `/healthz` and a JSON search (Section 7).
@@ -352,7 +372,8 @@ before proceeding.
 
 2. **Update the pin in every place that must stay in lockstep:**
    - `docker/docker-compose.yml` (`searxng` service `image:`)
-   - `docker/docker-compose.coolify.yml` (`searxng` service `image:`)
+   - `docker/Dockerfile.searxng` (`FROM searxng/searxng:<tag>` — the Coolify
+     compose builds this derived image; it has no `image:` line of its own)
    - the SearXNG row in the image table in [DEPLOYMENT.md](DEPLOYMENT.md)
    - the pinned-tag assertion in
      `packages/server/src/__tests__/deploy/composeSearxngConfig.test.ts`

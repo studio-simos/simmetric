@@ -15,7 +15,7 @@ Le operazioni **manuali** (fuori dal alcance di un compose) sono raccolte qui pa
 
 | Automazione | Come |
 |---|---|
-| Build di 4 immagini (server, frontend, collector, widget) | `build.context: ..` — Coolify esegue compose con `--project-directory` impostato alla **directory del compose** (`…/<uuid>/docker`), quindi `.` risolverebbe lì e `dockerfile: docker/Dockerfile.*` diventerebbe un path `docker/docker/…` inesistente; `..` è il clone root, da cui i Dockerfile copiano |
+| Build di 4 immagini (server, frontend, collector, widget) + `searxng` derivata | `build.context: ..` — Coolify esegue compose con `--project-directory` impostato alla **directory del compose** (`…/<uuid>/docker`), quindi `.` risolverebbe lì e `dockerfile: docker/Dockerfile.*` diventerebbe un path `docker/docker/…` inesistente; `..` è il clone root, da cui i Dockerfile copiano. `searxng` costruisce `docker/Dockerfile.searxng` (base pinnata `searxng/searxng:2026.12.29-66aa12c6f` + `docker/searxng/{settings.yml,limiter.toml}` copiati dentro): niente bind mount dei file di config, che su Coolify verrebbe auto-creato come **directory** e manderebbe SearXNG in crash-loop (`"/etc/searxng/settings.yml" is a directory`) |
 | Montaggio plugin Enterprise in `/simmetric-enterprise:ro` | `/opt/simmetric-enterprise` hardcoded (il clone Coolify non ha sibling; Coolify rifiuta `${...}` nei volumi) |
 | Montaggio plugin SaaS in `/simmetric-saas:ro` | `/opt/simmetric-saas` hardcoded — dir assente/vuota = `[saas] Community build — no SaaS package found (...) no-op` a log info = boot libero valido |
 | Risoluzione dipendenze plugin (`passport`, `node-saml`, … / SAAS billing) | `NODE_PATH` QUADRUPLO: `/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules:/simmetric-web-studio/node_modules` |
@@ -23,7 +23,7 @@ Le operazioni **manuali** (fuori dal alcance di un compose) sono raccolte qui pa
 | Provisioning `ENCRYPTION_KEY` + `API_KEY_HMAC_SECRET` | entrypoint → file nel volume `server-storage` (NON interpolare mai queste due — trappola documentata in `docker/docker-compose.coolify.yml:30-33` e, per `ENCRYPTION_KEY`, in `docker/docker-compose.yml:133-136`) |
 | Reverse proxy interno (SPA + `/api` + `/widget` + SSE) | nginx HTTP-only (`nginx.coolify.conf`) — il proxy Coolify termina il TLS davanti |
 | Secret obbligatori rifiutati se vuoti | sintassi `:?` — Coolify pre-compila e blocca il deploy se mancano |
-| Rete interna + nomi servizio (`postgres`, `redis`, `ollama`, …) | compose senza `container_name` per i servizi applicativi (Coolify li possiede; unica eccezione: `searxng` con `container_name: simmetric-chat-searxng`, riga 487) |
+| Rete interna + nomi servizio (`postgres`, `redis`, `ollama`, …) | compose senza `container_name` per i servizi applicativi (Coolify li possiede; unica eccezione: `searxng` con `container_name: simmetric-chat-searxng`, riga 495) |
 
 ---
 

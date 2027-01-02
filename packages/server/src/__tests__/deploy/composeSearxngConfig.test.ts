@@ -131,6 +131,11 @@ function extractEnvironmentEntries(block: string): EnvEntry[] {
 
 describe.each(COMPOSE_FILES)("SearXNG posture — %s", (composeRel) => {
   const text = readRepoFile(composeRel);
+  // Coolify builds a derived image (Dockerfile.searxng) instead of bind-mounting
+  // the config files: its file-copy of bind-mount sources is unreliable and a
+  // missing relative source is auto-created as a DIRECTORY, crash-looping
+  // SearXNG with '"/etc/searxng/settings.yml" is a directory'.
+  const isCoolifyCompose = composeRel === "docker/docker-compose.coolify.yml";
   const searxngBlock = extractServiceBlock(text, "searxng");
   const activeSearxng = stripComments(searxngBlock ?? "");
   const serverBlock = extractServiceBlock(text, "server");
@@ -138,12 +143,25 @@ describe.each(COMPOSE_FILES)("SearXNG posture — %s", (composeRel) => {
 
   it("pins the verified SearXNG image tag (no moving tag)", () => {
     expect(searxngBlock).not.toBeNull();
-    const imageLines = activeSearxng
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith("image:"));
-    expect(imageLines).toHaveLength(1);
-    expect(imageLines[0]).toBe(`image: ${EXPECTED_SEARXNG_TAG}`);
+    if (isCoolifyCompose) {
+      expect(activeSearxng).toMatch(/^\s+build:\s*$/m);
+      expect(activeSearxng).toContain("dockerfile: docker/Dockerfile.searxng");
+      expect(activeSearxng).toMatch(/^\s+context:\s+\.\.\s*$/m);
+      expect(activeSearxng).not.toMatch(/^\s+image:\s*/m);
+      const dockerfile = stripComments(readRepoFile("docker/Dockerfile.searxng"));
+      const fromLines = dockerfile
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("FROM "));
+      expect(fromLines).toEqual([`FROM ${EXPECTED_SEARXNG_TAG}`]);
+    } else {
+      const imageLines = activeSearxng
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("image:"));
+      expect(imageLines).toHaveLength(1);
+      expect(imageLines[0]).toBe(`image: ${EXPECTED_SEARXNG_TAG}`);
+    }
   });
 
   it("keeps the service expose-only: no host-port publish, no public domain", () => {
@@ -160,13 +178,21 @@ describe.each(COMPOSE_FILES)("SearXNG posture — %s", (composeRel) => {
     expect(activeSearxng).toMatch(/^\s+restart:\s+unless-stopped\s*$/m);
   });
 
-  it("mounts the repo-versioned config read-only and keeps the cache volume", () => {
-    expect(activeSearxng).toContain(
-      "./searxng/settings.yml:/etc/searxng/settings.yml:ro",
-    );
-    expect(activeSearxng).toContain(
-      "./searxng/limiter.toml:/etc/searxng/limiter.toml:ro",
-    );
+  it("provides the repo-versioned config and keeps the cache volume", () => {
+    if (isCoolifyCompose) {
+      // Coolify: the config rides the derived image — never a relative bind.
+      expect(activeSearxng).not.toContain("./searxng/settings.yml");
+      expect(activeSearxng).not.toContain("./searxng/limiter.toml");
+      expect(activeSearxng).not.toContain("/etc/searxng/settings.yml");
+      expect(activeSearxng).not.toContain("/etc/searxng/limiter.toml");
+    } else {
+      expect(activeSearxng).toContain(
+        "./searxng/settings.yml:/etc/searxng/settings.yml:ro",
+      );
+      expect(activeSearxng).toContain(
+        "./searxng/limiter.toml:/etc/searxng/limiter.toml:ro",
+      );
+    }
     expect(activeSearxng).toContain("searxng-data:/var/cache/searxng");
     // The legacy config volume is no longer mounted for config.
     expect(activeSearxng).not.toContain("searxng-config:/etc/searxng");
@@ -200,6 +226,24 @@ describe.each(COMPOSE_FILES)("SearXNG posture — %s", (composeRel) => {
     expect(urlEntries).toHaveLength(1);
     expect(urlEntries[0]?.raw).toBe("SEARXNG_URL=http://searxng:8080");
     expect(activeServer).not.toMatch(/SEARXNG_URL\s*=\s*\$\{/);
+  });
+});
+
+describe("docker/Dockerfile.searxng (Coolify derived image)", () => {
+  const dockerfile = readRepoFile("docker/Dockerfile.searxng");
+  const active = stripComments(dockerfile);
+
+  it("FROMs the pinned upstream SearXNG tag", () => {
+    const fromLines = active
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("FROM "));
+    expect(fromLines).toEqual([`FROM ${EXPECTED_SEARXNG_TAG}`]);
+  });
+
+  it("bakes both versioned config files under /etc/searxng", () => {
+    expect(active).toMatch(/^COPY docker\/searxng\/settings\.yml \/etc\/searxng\/settings\.yml$/m);
+    expect(active).toMatch(/^COPY docker\/searxng\/limiter\.toml \/etc\/searxng\/limiter\.toml$/m);
   });
 });
 

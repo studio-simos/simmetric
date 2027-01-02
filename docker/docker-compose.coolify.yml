@@ -465,9 +465,13 @@ services:
   # above. Compose startup order stays independent — the server does NOT
   # depends_on searxng — so SearXNG remains optional infrastructure.
   # Configuration is VERSIONED in this repo: docker/searxng/settings.yml and
-  # docker/searxng/limiter.toml are bind-mounted read-only under /etc/searxng
-  # (Coolify runs compose with project-directory docker/, so these relative
-  # paths resolve to the same tracked files as the stock compose).
+  # docker/searxng/limiter.toml are baked into a derived image at build time
+  # (docker/Dockerfile.searxng, same build.context: .. as the four app images).
+  # NO bind-mount of ./searxng/* — Coolify's file-copy of bind-mount sources is
+  # unreliable (same incident class as nginx.coolify.conf: a missing source
+  # path is auto-created as a DIRECTORY and SearXNG crash-loops with
+  # '"/etc/searxng/settings.yml" is a directory'). The stock compose keeps the
+  # read-only bind mounts (it runs from a repo checkout).
   # JSON API (/search?format=json) is enabled in search.formats; ahmia/torch
   # (onion) engines are inactive. server.secret_key holds a non-secret
   # placeholder overridden by SEARXNG_SECRET when that variable is present
@@ -483,13 +487,15 @@ services:
   # Exposure: expose "8080" ONLY — never publish a host port or a public
   # domain/VirtualHost (internal-only instance).
   searxng:
-    image: searxng/searxng:2026.12.29-66aa12c6f
+    # Derived image: pinned upstream base + docker/searxng/{settings.yml,
+    # limiter.toml} COPYed in at build time (see the header note above).
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.searxng
     container_name: simmetric-chat-searxng
     expose:
       - "8080"
     volumes:
-      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
-      - ./searxng/limiter.toml:/etc/searxng/limiter.toml:ro
       - searxng-data:/var/cache/searxng
     environment:
       # SEARXNG_SECRET is SearXNG's native override of server.secret_key,
@@ -525,7 +531,8 @@ volumes:
   redis-data:
   qdrant-storage:
   # Legacy SearXNG config volume — no longer mounted for config (config now
-  # ships in docker/searxng/ as read-only bind mounts). Kept declared so a
+  # ships in docker/searxng/ baked into the derived image / read-only bind
+  # mounts in the stock compose). Kept declared so a
   # pre-existing operator volume is preserved untouched rather than silently
   # deleted; note that `docker compose down -v` still removes it.
   searxng-config:
