@@ -148,7 +148,34 @@ function equalizeMissTiming(): void {
 }
 // Exported miss-timing work (Plan 208-02): the forgot-password miss arm
 // performs the same dummy hash+compare so hit/miss do equivalent work (the
-// authService T-DRD-04 idiom, sha256 tier).
+// authService T-DRD-04 idiom, sha256 tier). It also mirrors requestReset's
+// token generation (randomBytes + sha256) so the CPU work matches the hit arm.
 export function performDummyTimingWork(): void {
+  const dummyToken = crypto.randomBytes(TOKEN_BYTES).toString("hex");
+  sha256(dummyToken);
   equalizeMissTiming();
+}
+
+// Non-existent user id for the miss-arm no-op transaction: the FK is never
+// touched because updateMany matches zero rows.
+const DUMMY_RESET_USER_ID = "00000000-0000-4000-8000-000000000000";
+
+/**
+ * D-08 timing equalization, DB tier: the hit arm awaits requestReset() (one
+ * $transaction: updateMany + create). The miss arm runs a throwaway
+ * transaction on the same table with two keyed no-op writes, so the awaited
+ * database work keeps the same shape (BEGIN/COMMIT + two statements) without
+ * creating a row (an INSERT would need a real user row for the FK).
+ */
+export async function performDummyResetTransaction(): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.passwordResetToken.updateMany({
+      where: { userId: DUMMY_RESET_USER_ID, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    await tx.passwordResetToken.updateMany({
+      where: { tokenHash: getDummyTokenHash(), usedAt: null },
+      data: { usedAt: new Date() },
+    });
+  });
 }

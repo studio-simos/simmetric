@@ -91,6 +91,7 @@ import authRoutes, {
 } from "../routes/auth";
 
 const mockedPrisma = prisma as unknown as {
+  $transaction: jest.Mock;
   user: { findFirst: jest.Mock; findUnique: jest.Mock; update: jest.Mock };
   systemConfig: { findFirst: jest.Mock };
   passwordResetToken: { updateMany: jest.Mock; create: jest.Mock };
@@ -149,6 +150,39 @@ describe("Phase 208 forgot/reset endpoints (AUTH-01/02, D-08/D-15)", () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ message: UNIFORM_MESSAGE });
+    expect(deliverResetLink).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("hit arm answers without waiting for mail delivery (fire-and-forget, timing equalized)", async () => {
+    mockedPrisma.user.findFirst.mockResolvedValue({ id: USER_ID });
+    (deliverResetLink as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+
+    const res = await request(app)
+      .post("/api/auth/forgot-password")
+      .set("X-Forwarded-For", uniqueIp(21))
+      .send({ identifier: "user@example.com" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: UNIFORM_MESSAGE });
+    expect(deliverResetLink).toHaveBeenCalledTimes(1);
+    expect(mockedPrisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("miss arm runs the equalized throwaway transaction — no mail, no audit, no token row", async () => {
+    mockedPrisma.user.findFirst.mockResolvedValue(null);
+
+    const res = await request(app)
+      .post("/api/auth/forgot-password")
+      .set("X-Forwarded-For", uniqueIp(22))
+      .send({ identifier: "ghost@example.com" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: UNIFORM_MESSAGE });
+    // Same awaited DB shape as the hit arm's requestReset() transaction.
+    expect(mockedPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockedPrisma.passwordResetToken.create).not.toHaveBeenCalled();
+    expect(mockedPrisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
     expect(deliverResetLink).not.toHaveBeenCalled();
     expect(logEvent).not.toHaveBeenCalled();
   });

@@ -22,6 +22,16 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Changed
+- **CI workflow scripts are shellcheck-clean.** `ci.yml` and `release.yml` now use `find | sort | head` instead of `ls | head`, `./`-prefixed globs for the `sha256sum` asset lists, a quoted heredoc for the inline pgvector probe, grouped `$GITHUB_OUTPUT` writes, an explicit `TAG_VERSION` env assertion, and a bash-3.2-compatible array loop for the macOS keychain list, so the local pre-push `actionlint` step passes.
+
+### Fixed
+- **Coolify no longer crash-loops on the SearXNG config mount.** `docker/docker-compose.coolify.yml` now builds a derived SearXNG image (`docker/Dockerfile.searxng`: the pinned upstream `searxng/searxng:2026.12.29-66aa12c6f` with `docker/searxng/settings.yml` and `docker/searxng/limiter.toml` copied into `/etc/searxng/` at build time) instead of bind-mounting `./searxng/*`. Coolify's file-copy of bind-mount sources auto-created a directory at the missing path, and the container failed with `"/etc/searxng/settings.yml" is a directory`; the stock compose keeps the read-only bind mounts (it runs from a repo checkout). `docs/SEARXNG.md`, `docs/DEPLOYMENT.md` and `docs/COOLIFY.md` document the split and the troubleshooting signature.
+- **Forced first-login password rotation followed by an MFA challenge no longer dead-ends in the UI.** After `POST /auth/set-initial-password` revokes the first-login token, the forced-rotation screen signs in with the new password; when that login answers with a core MFA factor it now renders the native TOTP challenge (`MfaLoginStep`) or the enrollment step (`MfaEnrollRequiredStep`) in place instead of staying on the old form. Plugin-gated arms and cancelled MFA steps clear the revoked session so the login screen owns the plugin challenge.
+
+### Security
+- **Forgot-password response timing is equalized between known and unknown identifiers.** `requestPasswordReset` now keeps mail delivery and the audit `logEvent` off the response path (fire-and-forget, fail-soft) and gives the miss arm the same awaited work shape as the hit arm: dummy token generation + hash/compare plus a throwaway two-statement transaction on `password_reset_tokens` (`performDummyResetTransaction`).
+
 ## [v0.42.0] — 2027-01-01
 
 ### Added

@@ -21,7 +21,13 @@ import { createChallenge } from "./mfaChallengeService";
 // Phase 279 (SEC-04, D-16/D-18): the shared login/register policy gate.
 import { evaluateMfaGate } from "./mfaPolicyService";
 // Phase 208 (AUTH-01/02, D-05..D-09) — reset lifecycle seams
-import { consumeToken, performDummyTimingWork, requestReset, sha256 } from "./resetTokenService";
+import {
+  consumeToken,
+  performDummyResetTransaction,
+  performDummyTimingWork,
+  requestReset,
+  sha256,
+} from "./resetTokenService";
 import { deliverResetLink, sendMail } from "./mailService";
 import { logEvent } from "./eventLogService";
 // Phase 208 (CLOUD-05, D-11/D-14) — registration policy + ceiling.
@@ -831,10 +837,13 @@ export interface ResetFlowResult {
 /**
  * D-05..D-08: forgot-password seam. Resolves the identifier (username OR
  * email — same semantics as register()'s uniqueness check); the hit arm
- * mints a single-use token, builds the Host-header-proof link and hands it
- * to mailService (SMTP email or operator WARN-log carrier). The miss arm
- * performs equivalent work (dummy sha256 + compare) and answers NOTHING —
- * the response arm is owned by the route (uniform non-enumerating 200).
+ * mints a single-use token and hands the Host-header-proof link to
+ * mailService (SMTP email or operator WARN-log carrier) plus the audit event
+ * — both fire-and-forget, OFF the response path so the HTTP timing does not
+ * depend on SMTP. The miss arm performs the same awaited work shape (dummy
+ * token generation + hash/compare and a throwaway two-statement transaction
+ * on password_reset_tokens) and answers NOTHING — the response arm is owned
+ * by the route (uniform non-enumerating 200).
  */
 export async function requestPasswordReset(rawIdentifier: string): Promise<void> {
   const identifier = rawIdentifier.trim();
@@ -848,14 +857,21 @@ export async function requestPasswordReset(rawIdentifier: string): Promise<void>
     const { token } = await requestReset(user.id);
     const baseUrl = (getEnv().SERVER_URL || "").replace(/\/+$/, "");
     const link = `${baseUrl}/reset-password?token=${token}`;
-    await deliverResetLink(user.id, link);
+    // Equalization: mail delivery (an SMTP round-trip when configured) and the
+    // audit write stay off the response path — a hit answers as fast as the
+    // timing-equalized miss arm. Both are fire-and-forget and fail-soft.
+    void deliverResetLink(user.id, link).catch(() => undefined);
     // D-16: audited — reset requests are security-relevant events.
-    await logEvent("user", user.id, "password_reset_requested", user.id, undefined);
+    void logEvent("user", user.id, "password_reset_requested", user.id, undefined).catch(
+      () => undefined,
+    );
     return;
   }
 
-  // D-08 miss arm: no email, no row — but equivalent timing work.
+  // D-08 miss arm: no email, no row, no event — but the same awaited shape as
+  // the hit arm: dummy token work plus the throwaway transaction.
   performDummyTimingWork();
+  await performDummyResetTransaction();
 }
 
 /**
